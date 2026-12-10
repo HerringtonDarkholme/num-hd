@@ -1,0 +1,50 @@
+## Joining arrays: `concatenate` along an existing axis, `stack` along a
+## new one.
+
+use std.contract.require
+use pkg.array.Array
+
+## The arrays joined along `axis`. Their other axes must match.
+pub fn concatenate[T](arrays: &List[Array[T]], axis: usize) -> Array[T]:
+    require("at least one array"):
+        arrays.len() >= 1
+    first := arrays[0].shape()
+    rank := first.len()
+    require("the axis exists"):
+        axis < rank
+    let total = 0
+    for a in arrays:
+        dims := a.shape()
+        require("same number of axes"):
+            dims.len() == rank
+        for k in 0..rank:
+            require("the other axes match"):
+                k == axis || dims[k] == first[k]
+        total += dims[axis]
+    # Each array, seen as (outer, its block): the outer axes come first in
+    # row-major order, so the result interleaves the arrays' blocks.
+    let outer = 1
+    for k in 0..axis:
+        outer = outer * first[k]
+    let mut shape = first
+    shape[axis] = total
+    if outer == 0:
+        return Array::from_list([], shape)
+    blocks := [for a in arrays => a.reshape([outer, a.len() / outer]).to_standard().to_list()]
+    let mut out: List[T] = []
+    for o in 0..outer:
+        for b in 0..arrays.len():
+            width := blocks[b].len() / outer
+            for k in o * width..(o + 1) * width:
+                out.push(blocks[b][k])
+    Array::from_list(out, shape)
+
+## The arrays, all of one shape, stacked along a new axis at `axis`.
+pub fn stack[T](arrays: &List[Array[T]], axis: usize) -> Array[T]:
+    require("at least one array"):
+        arrays.len() >= 1
+    shape := arrays[0].shape()
+    for a in arrays:
+        require("every array has the same shape"):
+            a.shape() == shape
+    concatenate(&[for a in arrays => a.expand_dims(axis)], axis)

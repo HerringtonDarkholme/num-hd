@@ -1,0 +1,27 @@
+## The printed form: nested brackets, as NumPy prints an array's values.
+
+## `texts`, the elements in row-major order, nested by `shape`:
+## `[[1, 2], [3, 4]]`. A 0-d array prints its one element.
+pub fn nested(texts: &List[string], shape: &List[usize]) -> string:
+    let mut out = ""
+    let mut next = 0
+    write(texts, shape, 0, &mut next, &mut out)
+    out
+
+fn write(
+    texts: &List[string],
+    shape: &List[usize],
+    axis: usize,
+    next: &mut usize,
+    out: &mut string,
+) -> void:
+    if axis == shape.len():
+        *out = *out + texts[*next]
+        *next = *next + 1
+        return
+    *out = *out + "["
+    for i in 0..shape[axis]:
+        if i > 0:
+            *out = *out + ", "
+        write(texts, shape, axis + 1, next, out)
+    *out = *out + "]"

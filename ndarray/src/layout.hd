@@ -1,0 +1,93 @@
+## Shape arithmetic: element counts, row-major strides, broadcasting,
+## and the walk over a strided layout.
+
+use std.contract.require
+use std.ops.FnMut
+
+pub fn product(shape: &List[usize]) -> usize:
+    let n = 1
+    for d in shape:
+        n = n * d
+    n
+
+pub fn row_major(shape: &List[usize]) -> List[i64]:
+    rank := shape.len()
+    let mut steps = [for _ in 0..rank => 1i64]
+    let step: i64 = 1
+    let axis = rank
+    while axis > 0:
+        axis -= 1
+        steps[axis] = step
+        step = step * i64(shape[axis])
+    steps
+
+## Calls `visit` with `start + Σ index·step` for every index of `dims`, in
+## row-major order. The last axis is the inner loop.
+pub fn walk_layout[F < ?Copy & FnMut(usize) -> void](
+    dims: &List[usize],
+    steps: &List[i64],
+    start: usize,
+    mut visit: F,
+) -> void:
+    rank := dims.len()
+    if product(dims) == 0:
+        return
+    if rank == 0:
+        visit(start)
+        return
+    last := rank - 1
+    inner := dims[last]
+    step := steps[last]
+    let mut index = [for _ in 0..rank => 0usize]
+    let base: i64 = i64(start)
+    while true:
+        let at = base
+        for _ in 0..inner:
+            visit(usize(at))
+            at += step
+        let axis = last
+        while true:
+            if axis == 0:
+                return
+            axis -= 1
+            index[axis] += 1
+            base += steps[axis]
+            if index[axis] < dims[axis]:
+                break
+            base -= steps[axis] * i64(dims[axis])
+            index[axis] = 0
+
+## The shape two arrays broadcast to: NumPy's rule, aligning from the
+## right; on each axis the lengths are equal or one of them is 1.
+pub fn broadcast_shape(a: &List[usize], b: &List[usize]) -> List[usize]:
+    rank := if a.len() > b.len(): a.len() else: b.len()
+    let mut out: List[usize] = []
+    for k in 0..rank:
+        x := if k + a.len() >= rank: a[k + a.len() - rank] else: 1
+        y := if k + b.len() >= rank: b[k + b.len() - rank] else: 1
+        require("the shapes broadcast: each axis is equal or 1"):
+            x == y || x == 1 || y == 1
+        out.push(if x == 1: y else: x)
+    out
+
+pub fn clip(i: usize, n: usize) -> usize:
+    if i > n: n else: i
+
+## Where each row starts: `start + Σ index·step` over every axis but the
+## last, in row-major order. A caller walks a row itself, `dims[last]`
+## elements `steps[last]` apart, in a plain loop. For a 0-d layout this is
+## `[start]`, one row of one element.
+pub fn row_starts(dims: &List[usize], steps: &List[i64], start: usize) -> List[usize]:
+    rank := dims.len()
+    if rank <= 1:
+        return if product(dims) == 0: [] else: [start]
+    outer := [for k in 0..rank - 1 => dims[k]]
+    let mut out: List[usize] = []
+    out.reserve(product(&outer))
+    walk_layout(&outer, &[for k in 0..rank - 1 => steps[k]], start, fn(at: usize): out.push(at))
+    out
+
+## The last axis's length and step, 1 and 0 for a 0-d layout.
+pub fn row_shape(dims: &List[usize], steps: &List[i64]) -> (usize, i64):
+    rank := dims.len()
+    if rank == 0: (1, 0) else: (dims[rank - 1], steps[rank - 1])

@@ -1,0 +1,125 @@
+# Small worked examples, each matching what NumPy prints for the same call.
+
+use pkg.{Array, arange, broadcast_shape, concatenate, eye, linspace, ones, stack, zeros}
+
+fn grid() -> Array[i64]:
+    arange::[i64](12).reshape([3, 4])
+
+it("reshape and print"):
+    assert_equal(grid().to_string(), "[[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]]")
+    assert_equal(grid().shape(), [3, 4])
+    assert_equal(grid().strides(), [4, 1])
+
+it("transpose is a view with swapped strides"):
+    t := grid().transpose()
+    assert_equal(t.shape(), [4, 3])
+    assert_equal(t.strides(), [1, 4])
+    assert_equal(t.to_string(), "[[0, 4, 8], [1, 5, 9], [2, 6, 10], [3, 7, 11]]")
+    assert(!t.is_standard_layout())
+
+it("slices, steps and flips"):
+    # a[:, 1:4:2]
+    assert_equal(grid().slice_axis(1, 1..4, step=2).to_string(), "[[1, 3], [5, 7], [9, 11]]")
+    # a[::-1, ::-2]
+    assert_equal(
+        grid().flip(0).flip(1).slice_axis(1, 0..4, step=2).to_string(),
+        "[[11, 9], [7, 5], [3, 1]]",
+    )
+    # a[1], a[:, 2]
+    assert_equal(grid().index_axis(0, 1).to_list(), [4, 5, 6, 7])
+    assert_equal(grid().index_axis(1, 2).to_list(), [2, 6, 10])
+    # Out-of-range bounds clip, as in Python.
+    assert_equal(grid().slice_axis(0, 2..10).shape(), [1, 4])
+    assert_equal(grid().slice_axis(0, 5..10).shape(), [0, 4])
+
+it("indexing through a view"):
+    t := grid().transpose()
+    assert_equal(t[[3, 1]], 7)
+    assert_equal(t.get(&[0, 2]), 8)
+
+it("writing a view copies; the parent is unchanged"):
+    a := grid()
+    let mut row = a.index_axis(0, 1)
+    row.set(&[0], 100)
+    assert_equal(row.to_list(), [100, 5, 6, 7])
+    assert_equal(a.get(&[1, 0]), 4)
+
+it("broadcasting"):
+    assert_equal(broadcast_shape(&[3, 1], &[4]), [3, 4])
+    col := arange::[i64](3).reshape([3, 1])
+    row := arange::[i64](4) * 10
+    assert_equal((col + row).to_string(), "[[0, 10, 20, 30], [1, 11, 21, 31], [2, 12, 22, 32]]")
+    b := Array::vector([1, 2]).broadcast_to(&[3, 2])
+    assert_equal(b.strides(), [0, 1])
+    assert_equal(b.to_list(), [1, 2, 1, 2, 1, 2])
+
+it("writing a broadcast array gives it its own elements"):
+    let mut b = Array::vector([1, 2]).broadcast_to(&[3, 2])
+    b.set(&[0, 0], 9)
+    assert_equal(b.to_list(), [9, 2, 1, 2, 1, 2])
+
+it("reductions"):
+    assert_equal(grid().sum(), 66)
+    assert_equal(grid().sum_axis(0).to_list(), [12, 15, 18, 21])
+    assert_equal(grid().sum_axis(1).to_list(), [6, 22, 38])
+    assert_equal(grid().transpose().sum_axis(1).to_list(), [12, 15, 18, 21])
+    assert_equal(grid().max_axis(0).to_list(), [8, 9, 10, 11])
+    assert_equal(grid().min_axis(1).to_list(), [0, 4, 8])
+    assert_equal(grid().product_axis(1).to_list(), [0, 840, 7920])
+    assert_equal(grid().argmax(), 11)
+    assert_equal(grid().flip(1).argmin(), 3)
+    assert_equal(arange::[f64](4).mean(), 1.5)
+    assert_equal(grid().map(fn(x: i64) -> f64: f64(x)).mean_axis(1).to_list(), [1.5, 5.5, 9.5])
+
+it("NaN in min and max, as NumPy"):
+    nan := 0.0 / 0.0
+    a := Array::vector([1.0, nan, -1.0])
+    assert(a.min() != a.min())
+    assert(a.max() != a.max())
+    assert_equal(a.argmax(), 1)
+    assert_equal(Array::vector([3.0, -1.0, 2.0]).min(), -1.0)
+
+it("constructors"):
+    assert_equal(zeros::[f64]([2, 2]).to_list(), [0.0, 0.0, 0.0, 0.0])
+    assert_equal(ones::[i64]([3]).sum(), 3)
+    assert_equal(eye::[i64](3).to_string(), "[[1, 0, 0], [0, 1, 0], [0, 0, 1]]")
+    assert_equal(linspace(0.0, 1.0, 5).to_list(), [0.0, 0.25, 0.5, 0.75, 1.0])
+    assert_equal(
+        Array::from_fn([2, 3], fn(i: &List[usize]) -> usize: 10 * i[0] + i[1]).to_list(),
+        [0, 1, 2, 10, 11, 12],
+    )
+    scalar := Array::from_list([7], [])
+    assert_equal(scalar.ndim(), 0)
+    assert_equal(scalar.to_string(), "7")
+    assert_equal(scalar.sum(), 7)
+
+it("squeeze and expand_dims"):
+    a := arange::[i64](3).expand_dims(0).expand_dims(2)
+    assert_equal(a.shape(), [1, 3, 1])
+    assert_equal(a.squeeze().shape(), [3])
+
+it("concatenate and stack"):
+    a := arange::[i64](4).reshape([2, 2])
+    b := (arange::[i64](2) + 10).reshape([2, 1])
+    assert_equal(concatenate(&[a, b], 1).to_string(), "[[0, 1, 10], [2, 3, 11]]")
+    assert_equal(
+        concatenate(&[a, a.transpose()], 0).to_string(),
+        "[[0, 1], [2, 3], [0, 2], [1, 3]]",
+    )
+    assert_equal(stack(&[a, a], 2).shape(), [2, 2, 2])
+    assert_equal(stack(&[a, a], 0).to_list(), [0, 1, 2, 3, 0, 1, 2, 3])
+    assert_equal(stack(&[a, a], 2).to_list(), [0, 0, 1, 1, 2, 2, 3, 3])
+
+it("kernels along an axis"):
+    # A kernel that changes the lane's length: first differences.
+    diff := fn(lane: &List[i64]) -> List[i64]: [for k in 1..lane.len() => lane[k] - lane[k - 1]]
+    assert_equal(grid().map_lanes(0, diff).to_string(), "[[4, 4, 4, 4], [4, 4, 4, 4]]")
+    assert_equal(grid().map_lanes(1, diff).shape(), [3, 3])
+    let mut a = grid()
+    a.update_lanes(0, fn(lane: &mut List[i64]): lane.reverse())
+    assert_equal(a.to_string(), "[[8, 9, 10, 11], [4, 5, 6, 7], [0, 1, 2, 3]]")
+
+it("equality ignores layout"):
+    assert(grid().transpose().transpose() == grid())
+    assert(grid().transpose().to_standard() == grid().transpose())
+    assert(grid() != grid().reshape([4, 3]))

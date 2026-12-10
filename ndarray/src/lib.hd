@@ -1,5 +1,19 @@
-## The n-dimensional array: element type, shape, strides, views and slicing, broadcasting, element-wise arithmetic, reductions along an axis, and applying a list kernel along an axis. Other packages take plain lists; this one wraps them without copying.
+## The n-dimensional array: shape, strides, views and slicing,
+## broadcasting, element-wise arithmetic, reductions along an axis, and
+## running a list kernel along an axis.
 ##
-## Counterpart: `numpy.ndarray`.
+## Counterpart: `numpy.ndarray`. Other packages take plain lists; this
+## one wraps them. Design: docs/DESIGN.md and docs/research/ndarray.md.
 ##
-## Not started. The plan is in docs/DESIGN.md at the repository root.
+## ```hd
+## use pkg.{Array, arange}
+##
+## a := arange::[f64](6).reshape([2, 3])     # [[0, 1, 2], [3, 4, 5]]
+## assert_equal(a.transpose().shape(), [3, 2])
+## assert_equal((a + Array::vector([10.0, 20.0, 30.0])).sum(), 15.0 + 120.0)
+## assert_equal(a.sum_axis(0).to_list(), [3.0, 5.0, 7.0])
+## ```
+
+pub use self.array.{Array, arange, eye, linspace, ones, zeros}
+pub use self.combine.{concatenate, stack}
+pub use self.layout.{broadcast_shape}

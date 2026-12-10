@@ -1,0 +1,295 @@
+# Properties: chains of views agree with arrays built element by element
+# from an index mapping; broadcasting, reductions, joins and lane kernels
+# agree with direct loops. Elements are distinct integers, so a wrong
+# stride or offset changes the result.
+
+use pkg.{Array, arange, broadcast_shape, concatenate, stack}
+use std.testing.{Choices, it_prop_with}
+
+@derive(Debug)
+enum Op:
+    Transpose
+    Permute(axes: List[usize])
+    Slice(axis: usize, from: usize, to: usize, step: usize)
+    Flip(axis: usize)
+    Index(axis: usize, at: usize)
+    Expand(axis: usize)
+    Broadcast(lead: usize)
+    Squeeze
+
+fn shape(c: &mut Choices) -> List[usize]:
+    rank := c.int(0usize..=4)
+    [for _ in 0..rank => c.int(0usize..=4)]
+
+fn op(c: &mut Choices, dims: &List[usize]) -> Op:
+    rank := dims.len()
+    pick := c.int(0..=7)
+    if rank == 0 || pick == 0:
+        return if c.bool(): .Expand(0) else: .Broadcast(c.int(1usize..=3))
+    axis := c.int(0usize..=rank - 1)
+    match pick:
+        1 => .Transpose
+        2 =>
+            let mut axes = [for k in 0..rank => k]
+            for k in 0..rank:
+                j := c.int(k..=rank - 1)
+                t := axes[k]
+                axes[k] = axes[j]
+                axes[j] = t
+            .Permute(axes)
+        3 => .Slice(axis, c.int(0usize..=5), c.int(0usize..=6), c.int(1usize..=3))
+        4 => .Flip(axis)
+        5 =>
+            if dims[axis] > 0: .Index(axis, c.int(0usize..=dims[axis] - 1)) else: .Flip(axis)
+        6 => .Expand(c.int(0usize..=rank))
+        _ => .Squeeze
+
+# The op as a view.
+fn view(a: &Array[i64], o: &Op) -> Array[i64]:
+    match *o:
+        .Transpose => a.transpose()
+        .Permute(axes) => a.permute_axes(&axes)
+        .Slice(axis, from, to, step) => a.slice_axis(axis, from..to, step=step)
+        .Flip(axis) => a.flip(axis)
+        .Index(axis, at) => a.index_axis(axis, at)
+        .Expand(axis) => a.expand_dims(axis)
+        .Broadcast(lead) =>
+            let mut target = [lead]
+            for d in a.shape():
+                target.push(d)
+            a.broadcast_to(&target)
+        .Squeeze => a.squeeze()
+
+# The op built element by element: the result's shape, and for each of its
+# indices the source index, worked out from NumPy's definitions.
+fn built(a: &Array[i64], o: &Op) -> Array[i64]:
+    dims := a.shape()
+    rank := dims.len()
+    match *o:
+        .Transpose =>
+            Array::from_fn(
+                [for k in 0..rank => dims[rank - 1 - k]],
+                fn(i: &List[usize]) -> i64: a.get(&[for k in 0..rank => i[rank - 1 - k]])
+            )
+        .Permute(axes) =>
+            Array::from_fn([for k in 0..rank => dims[axes[k]]], fn(i: &List[usize]) -> i64:
+                let mut src = [for _ in 0..rank => 0usize]
+                for k in 0..rank:
+                    src[axes[k]] = i[k]
+                a.get(&src)
+            )
+        .Slice(axis, from, to, step) =>
+            # Python's range(from, to, step) clipped to the axis.
+            end := if to > dims[axis]: dims[axis] else: to
+            let mut kept: List[usize] = []
+            let mut p = from
+            while p < end:
+                kept.push(p)
+                p += step
+            let mut out_dims = dims
+            out_dims[axis] = kept.len()
+            Array::from_fn(out_dims, fn(i: &List[usize]) -> i64:
+                let mut src = *i
+                src[axis] = kept[i[axis]]
+                a.get(&src)
+            )
+        .Flip(axis) =>
+            Array::from_fn(dims, fn(i: &List[usize]) -> i64:
+                let mut src = *i
+                src[axis] = dims[axis] - 1 - i[axis]
+                a.get(&src)
+            )
+        .Index(axis, at) =>
+            Array::from_fn([for k in 0..rank if k != axis => dims[k]], fn(i: &List[usize]) -> i64:
+                let mut src = *i
+                src.insert(axis, at)
+                a.get(&src)
+            )
+        .Expand(axis) =>
+            let mut out_dims = dims
+            out_dims.insert(axis, 1)
+            Array::from_fn(out_dims, fn(i: &List[usize]) -> i64:
+                let mut src = *i
+                src.remove(axis)
+                a.get(&src)
+            )
+        .Broadcast(lead) =>
+            let mut out_dims = [lead]
+            for d in dims:
+                out_dims.push(d)
+            Array::from_fn(
+                out_dims,
+                fn(i: &List[usize]) -> i64: a.get(&[for k in 1..rank + 1 => i[k]])
+            )
+        .Squeeze =>
+            Array::from_fn([for d in dims if d != 1 => d], fn(i: &List[usize]) -> i64:
+                let mut src: List[usize] = []
+                let mut j = 0
+                for d in dims:
+                    if d == 1:
+                        src.push(0)
+                    else:
+                        src.push(i[j])
+                        j += 1
+                a.get(&src)
+            )
+
+fn distinct(dims: List[usize]) -> Array[i64]:
+    let mut n = 1
+    for d in dims:
+        n = n * d
+    arange::[i64](n).reshape(dims)
+
+fn chain(c: &mut Choices) -> (List[usize], List[Op]):
+    start := shape(c)
+    let mut dims = start
+    let mut ops: List[Op] = []
+    for _ in 0..c.int(1usize..=6):
+        o := op(c, &dims)
+        dims = view(&distinct(dims), &o).shape()
+        if dims.len() > 6:
+            break
+        ops.push(o)
+    (start, ops)
+
+it_prop_with("a chain of views equals the arrays built element by element", gen=chain, cases=400, prop=fn!(
+    input: (List[usize], List[Op]),
+):
+    let (start, ops) = input
+    let mut fast = distinct(start)
+    let mut slow = distinct(start)
+    for o in ops:
+        fast = view(&fast, &o)
+        slow = built(&slow, &o)
+        assert_equal(fast.shape(), slow.shape(), reason=debug(o))
+        assert_equal(fast.to_list(), slow.to_list(), reason=debug(o))
+    # Element access through the view's strides, too.
+    dims := fast.shape()
+    if fast.len() > 0:
+        last := [for d in dims => d - 1]
+        assert_equal(fast.get(&last), slow.get(&last))
+    # Reshaping keeps the row-major order, view or copy.
+    assert_equal(fast.flatten().to_list(), slow.to_list())
+    assert_equal(fast.to_standard().strides(), slow.strides())
+)
+
+# Two shapes that broadcast: one from the other with some axes set to 1
+# and some leading axes dropped.
+fn pair(c: &mut Choices) -> (List[usize], List[usize], List[Op]):
+    full := [for _ in 0..c.int(0usize..=4) => c.int(0usize..=4)]
+    let mut other = [for d in full => if c.bool(): d else: 1]
+    let drop = c.int(0usize..=other.len())
+    for _ in 0..drop:
+        other.remove(0)
+    let mut a = full
+    let mut b = other
+    if c.bool():
+        a = other
+        b = full
+    # A view on one side, so layouts differ.
+    ops := if a.len() >= 1 && c.bool(): [Op.Flip(0)] else: []
+    (a, b, ops)
+
+it_prop_with("broadcast arithmetic equals the element-by-element definition", gen=pair, cases=300, prop=fn!(
+    input: (List[usize], List[usize], List[Op]),
+):
+    let (da, db, ops) = input
+    let mut a = distinct(da)
+    for o in ops:
+        a = view(&a, &o)
+    b := distinct(db) * 100
+    shape := broadcast_shape(&da, &db)
+    got := a - b
+    rank := shape.len()
+    want := Array::from_fn(shape, fn(i: &List[usize]) -> i64:
+        # Align from the right; a length-1 axis reads index 0.
+        ia := [for k in 0..da.len() => if da[k] == 1: 0 else: i[k + rank - da.len()]]
+        ib := [for k in 0..db.len() => if db[k] == 1: 0 else: i[k + rank - db.len()]]
+        a.get(&ia) - b.get(&ib)
+    )
+    assert(got == want, reason="${debug(da)} - ${debug(db)}: got ${got}, want ${want}")
+)
+
+fn viewed(c: &mut Choices) -> (List[usize], List[Op], usize):
+    let (start, ops) = chain(c)
+    let mut dims = start
+    for o in ops:
+        dims = view(&distinct(dims), &o).shape()
+    axis := if dims.len() == 0: 0 else: c.int(0usize..=dims.len() - 1)
+    (start, ops, axis)
+
+fn apply_chain(start: &List[usize], ops: &List[Op]) -> Array[i64]:
+    let mut a = distinct(*start)
+    for o in ops:
+        a = view(&a, &o)
+    a
+
+it_prop_with("axis reductions equal loops over the lanes", gen=viewed, cases=300, prop=fn!(
+    input: (List[usize], List[Op], usize),
+):
+    let (start, ops, axis) = input
+    a := apply_chain(&start, &ops)
+    dims := a.shape()
+    if dims.len() == 0:
+        assert_equal(a.sum(), a.to_list()[0])
+        return
+    rest := [for k in 0..dims.len() if k != axis => dims[k]]
+    lane_sum := fn(i: &List[usize]) -> i64:
+        let mut s = 0
+        for j in 0..dims[axis]:
+            let mut src = *i
+            src.insert(axis, j)
+            s += a.get(&src)
+        s
+    assert(a.sum_axis(axis) == Array::from_fn(rest, lane_sum))
+    assert(a.fold_axis(axis, 0, fn(s: i64, x: i64) -> i64: s + x) == Array::from_fn(rest, lane_sum))
+    let mut total = 0
+    for x in a.to_list():
+        total += x
+    assert_equal(a.sum(), total)
+    if dims[axis] > 0:
+        assert(
+            a.max_axis(axis)
+            == a.map_lanes(axis, fn(l: &List[i64]) -> List[i64]:
+                let mut m = l[0]
+                for x in l:
+                    if x > m:
+                        m = x
+                [m]
+            )
+                .index_axis(axis, 0)
+        )
+)
+
+it_prop_with("lane kernels: the identity changes nothing; reversing equals flip", gen=viewed, cases=300, prop=fn!(
+    input: (List[usize], List[Op], usize),
+):
+    let (start, ops, axis) = input
+    a := apply_chain(&start, &ops)
+    if a.ndim() == 0:
+        return
+    assert(a.map_lanes(axis, fn(l: &List[i64]) -> List[i64]: *l) == a)
+    let mut b = a
+    b.update_lanes(axis, fn(l: &mut List[i64]): l.reverse())
+    assert(b == a.flip(axis))
+    # The original is untouched: b got its own buffer.
+    assert(a == apply_chain(&start, &ops))
+)
+
+it_prop_with("concatenate then slice gives the parts back", gen=viewed, cases=300, prop=fn!(
+    input: (List[usize], List[Op], usize),
+):
+    let (start, ops, axis) = input
+    a := apply_chain(&start, &ops)
+    if a.ndim() == 0:
+        return
+    b := a.flip(axis) * 1000
+    joined := concatenate(&[a, b, a], axis)
+    n := a.shape()[axis]
+    assert(joined.slice_axis(axis, 0..n) == a)
+    assert(joined.slice_axis(axis, n..2 * n) == b)
+    assert(joined.slice_axis(axis, 2 * n..3 * n) == a)
+    stacked := stack(&[a, b], axis)
+    assert(stacked.index_axis(axis, 0) == a)
+    assert(stacked.index_axis(axis, 1) == b)
+)

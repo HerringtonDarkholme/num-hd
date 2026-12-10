@@ -1,0 +1,92 @@
+# Views, broadcasting, reductions and their rounding and NaN rules against
+# NumPy outputs that reference/ndarray_fixtures.py wrote to
+# tests/data/numpy.json.
+
+use pkg.{Array, arange, linspace}
+use std.encoding.json.{Json, parse}
+use std.fs.read_text
+use std.path.Path
+
+fn number(j: Json) -> f64:
+    match j.as_f64():
+        .Some(x) => x
+        .None => 0.0 / 0.0 # "nan"
+
+fn numbers(j: Json) -> List[f64]:
+    let mut out: List[f64] = []
+    let mut i = 0
+    while true:
+        match j.at(i):
+            .Some(v) => out.push(number(v))
+            .None => break
+        i += 1
+    out
+
+fn sizes(j: Json) -> List[usize]:
+    [for x in numbers(j) => usize(x)]
+
+fn int(j: Json, i: usize) -> usize:
+    usize(number(j.at(i).unwrap()))
+
+fn apply(a: Array[f64], op: Json) -> Array[f64]:
+    kind := op.at(0).unwrap().as_text().unwrap()
+    match kind:
+        "slice" => a.slice_axis(int(op, 1), int(op, 2)..int(op, 3), step=int(op, 4))
+        "flip" => a.flip(int(op, 1))
+        "index" => a.index_axis(int(op, 1), int(op, 2))
+        "transpose" => a.transpose()
+        "sum_axis" => a.sum_axis(int(op, 1))
+        "min_axis" => a.min_axis(int(op, 1))
+        "max_axis" => a.max_axis(int(op, 1))
+        "mean_axis" => a.mean_axis(int(op, 1))
+        "add_shape" =>
+            shape := sizes(op.at(1).unwrap())
+            n := Array::full(shape, 0.0).len()
+            a + arange::[f64](n).reshape(shape) * 100.0
+        "argmax" => Array::from_list([f64(a.argmax())], [])
+        "argmin" => Array::from_list([f64(a.argmin())], [])
+        "linspace" => linspace(number(op.at(1).unwrap()), number(op.at(2).unwrap()), int(op, 3))
+        _ => panic("unknown op $kind")
+
+fn same(x: f64, y: f64) -> bool:
+    if x != x || y != y:
+        return x != x && y != y
+    x == y
+
+it("matches NumPy"):
+    text := read_text!(Path("tests/data/numpy.json"))
+        .expect("reference/ndarray_fixtures.py writes tests/data/numpy.json")
+    fixtures := parse(text).expect("the fixture file parses")
+    cases := fixtures.get("cases").unwrap()
+    let mut count = 0
+    let mut i = 0
+    while true:
+        c := match cases.at(i):
+            .Some(c) => c
+            .None => break
+        i += 1
+        name := c.get("name").unwrap().as_text().unwrap()
+        shape := sizes(c.get("start").unwrap())
+        values := c.get("values").unwrap()
+        let mut a = if values.is_null():
+            arange::[f64](Array::full(shape, 0.0).len()).reshape(shape)
+        else:
+            Array::from_list(numbers(values), shape)
+        ops := c.get("ops").unwrap()
+        let mut k = 0
+        while true:
+            match ops.at(k):
+                .Some(op) => a = apply(a, op)
+                .None => break
+            k += 1
+        assert_equal(a.shape(), sizes(c.get("shape").unwrap()), reason=name)
+        want := numbers(c.get("out").unwrap())
+        got := a.to_list()
+        for j in 0..want.len():
+            # Exact: the pairwise sum rounds as NumPy's does.
+            assert(
+                same(got[j], want[j]),
+                reason="$name: element $j is ${got[j]}, NumPy has ${want[j]}",
+            )
+        count += 1
+    assert_equal(count, 22)

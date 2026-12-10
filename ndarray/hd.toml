@@ -1,2 +1,6 @@
 [package]
 name = "ndarray"
+
+# NumPy fixtures under tests/data, written by reference/ndarray_fixtures.py.
+[dev-capabilities]
+FsRead = ["tests/data"]
