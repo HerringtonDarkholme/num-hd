@@ -1,0 +1,102 @@
+## Complex numbers over `f32` or `f64`, and `Real`, the float operations
+## generic numeric code needs beyond std's `Float`.
+##
+## This package is meant to freeze at 1.0: `fft` and `dsp` expose
+## `Complex[T]` in their APIs, so any breaking change here breaks them.
+
+use std.num.Float
+use std.ops.{Add, Mul, Neg, Sub}
+
+## A floating-point type with the operations generic numeric code needs:
+## std's `Float` has arithmetic and ordering, but no `sqrt`, `sin` or `cos`.
+pub trait Real < Float:
+    fn from_f64(x: f64) -> Self
+    fn to_f64(self) -> f64
+    fn sqrt(self) -> Self
+    fn sin(self) -> Self
+    fn cos(self) -> Self
+    fn atan2(self, x: Self) -> Self
+
+impl Real for f64:
+    fn from_f64(x: f64) -> f64:
+        x
+    fn to_f64(self) -> f64:
+        self
+    fn sqrt(self) -> f64:
+        f64.sqrt(self)
+    fn sin(self) -> f64:
+        f64.sin(self)
+    fn cos(self) -> f64:
+        f64.cos(self)
+    fn atan2(self, x: f64) -> f64:
+        f64.atan2(self, x)
+
+impl Real for f32:
+    fn from_f64(x: f64) -> f32:
+        f32(x)
+    fn to_f64(self) -> f64:
+        f64(self)
+    fn sqrt(self) -> f32:
+        f32.sqrt(self)
+    fn sin(self) -> f32:
+        f32.sin(self)
+    fn cos(self) -> f32:
+        f32.cos(self)
+    fn atan2(self, x: f32) -> f32:
+        f32.atan2(self, x)
+
+## `re + im·i`.
+@derive(Eq, Debug)
+pub struct Complex[T < Real]:
+    pub re: T
+    pub im: T
+
+impl[T < Real] Complex[T]:
+    pub fn new(re: T, im: T) -> Complex[T]:
+        Complex { re, im }
+    pub fn zero() -> Complex[T]:
+        Complex { re: T::zero(), im: T::zero() }
+    ## `r·(cos θ + i·sin θ)`.
+    pub fn from_polar(r: T, theta: T) -> Complex[T]:
+        Complex { re: r * theta.cos(), im: r * theta.sin() }
+    pub fn conj(self) -> Complex[T]:
+        Complex { re: self.re, im: -self.im }
+    pub fn scale(self, k: T) -> Complex[T]:
+        Complex { re: self.re * k, im: self.im * k }
+    ## `|z|²`, without the square root.
+    pub fn norm_sqr(self) -> T:
+        self.re * self.re + self.im * self.im
+    pub fn abs(self) -> T:
+        self.norm_sqr().sqrt()
+    pub fn arg(self) -> T:
+        self.im.atan2(self.re)
+
+impl[T < Real] Add for Complex[T]:
+    type Out = Complex[T]
+    fn add(self, rhs: Complex[T]) -> Complex[T]:
+        Complex { re: self.re + rhs.re, im: self.im + rhs.im }
+
+impl[T < Real] Sub for Complex[T]:
+    type Out = Complex[T]
+    fn sub(self, rhs: Complex[T]) -> Complex[T]:
+        Complex { re: self.re - rhs.re, im: self.im - rhs.im }
+
+impl[T < Real] Mul for Complex[T]:
+    type Out = Complex[T]
+    fn mul(self, rhs: Complex[T]) -> Complex[T]:
+        Complex { re: self.re * rhs.re - self.im * rhs.im, im: self.re * rhs.im + self.im * rhs.re }
+
+impl[T < Real] Neg for Complex[T]:
+    type Out = Complex[T]
+    fn neg(self) -> Complex[T]:
+        Complex { re: -self.re, im: -self.im }
+
+tests:
+    it("multiplies by i to rotate a quarter turn"):
+        i := Complex::new(0.0, 1.0)
+        assert_equal(Complex::new(2.0, 3.0) * i, Complex::new(-3.0, 2.0))
+
+    it("works over f32"):
+        z := Complex::new(3.0f32, 4.0f32)
+        assert_equal(z.abs(), 5.0f32)
+        assert_equal(z.conj(), Complex::new(3.0f32, -4.0f32))

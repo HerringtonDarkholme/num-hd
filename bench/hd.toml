@@ -1,0 +1,7 @@
+# Excluded from the workspace. Run with `cd bench && hd run --release`.
+[package]
+name = "bench"
+
+[capabilities]
+Console = true
+Clock = true

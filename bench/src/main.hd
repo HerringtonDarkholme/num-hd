@@ -1,0 +1,106 @@
+use std.collections.UniqList
+use std.simd.Simd
+use std.time.{Clock, Duration, elapsed, monotonic}
+
+fn poly(x: &List[f64]) -> List[f64]:
+    [for v in x => 0.5 * v * v + 2.0 * v + 1.0]
+
+fn poly_into(x: &List[f64], out: &mut List[f64]) -> void:
+    let mut i = 0
+    while i < x.len():
+        v := x[i]
+        out[i] = 0.5 * v * v + 2.0 * v + 1.0
+        i += 1
+
+fn poly_simd(x: &UniqList[f64], out: &mut UniqList[f64]) -> void:
+    half := Simd::[f64, 2]::splat(0.5)
+    two := Simd::[f64, 2]::splat(2.0)
+    one := Simd::[f64, 2]::splat(1.0)
+    let mut i = 0
+    while i + 2 <= x.len():
+        v := Simd::[f64, 2]::load(x, i)
+        (half * v * v + two * v + one).store(out, i)
+        i += 2
+
+fn sum(x: &List[f64]) -> f64:
+    let mut total = 0.0
+    for v in x:
+        total += v
+    total
+
+fn sum_simd(x: &UniqList[f64]) -> f64:
+    let mut a = Simd::[f64, 2]::splat(0.0)
+    let mut b = Simd::[f64, 2]::splat(0.0)
+    let mut c = Simd::[f64, 2]::splat(0.0)
+    let mut d = Simd::[f64, 2]::splat(0.0)
+    let mut i = 0
+    while i + 8 <= x.len():
+        a = a + Simd::[f64, 2]::load(x, i)
+        b = b + Simd::[f64, 2]::load(x, i + 2)
+        c = c + Simd::[f64, 2]::load(x, i + 4)
+        d = d + Simd::[f64, 2]::load(x, i + 6)
+        i += 8
+    (a + b + c + d).reduce_sum()
+
+fn one_pole(x: &List[f64], a: f64) -> List[f64]:
+    let mut y = []
+    y.reserve(x.len())
+    let mut prev = 0.0
+    for v in x:
+        prev = a * prev + v
+        y.push(prev)
+    y
+
+fn small_many(x: &List[f64], times: usize) -> f64:
+    let mut total = 0.0
+    for _ in 0..times:
+        y := [for v in x => v * 2.0 + 1.0]
+        total += y[3]
+    total
+
+fn matmul(a: &List[f64], b: &List[f64], n: usize) -> List[f64]:
+    let mut c = [for _ in 0..n * n => 0.0]
+    for i in 0..n:
+        for k in 0..n:
+            aik := a[i * n + k]
+            for j in 0..n:
+                c[i * n + j] += aik * b[k * n + j]
+    c
+
+fn best(label: string, runs: usize, work: fn() -> f64) -> void $ Clock + Console:
+    let mut fastest: Duration? = .None
+    let mut check = 0.0
+    for _ in 0..runs:
+        t := monotonic()
+        check = work()
+        took := elapsed(t)
+        fastest = match fastest:
+            .Some(f) => if took < f: .Some(took) else: .Some(f)
+            .None => .Some(took)
+    println("$label ${fastest.unwrap()}  $check")
+
+pub fn main() -> void $ Clock + Console:
+    n := 10_000_000
+    x := [for i in 0..n => f64(i % 1000) * 0.001]
+    ux := UniqList::from_list(x)
+    best("poly (comprehension)", 5, fn(): poly(&x)[n - 1])
+    let mut out = [for _ in 0..n => 0.0]
+    let mut into = fn() -> f64:
+        poly_into(&x, &mut out)
+        out[n - 1]
+    best("poly (into buffer)  ", 5, into)
+    let mut uout = UniqList::from_list(out)
+    let mut simd = fn() -> f64:
+        poly_simd(&ux, &mut uout)
+        uout[n - 1]
+    best("poly (simd)         ", 5, simd)
+    best("sin                 ", 5, fn(): [for v in x => v.sin()][n - 1])
+    best("sum (loop)          ", 5, fn(): sum(&x))
+    best("sum (simd x4)       ", 5, fn(): sum_simd(&ux))
+    best("iir one-pole        ", 5, fn(): one_pole(&x, 0.99)[n - 1])
+    small := [for i in 0..64 => f64(i)]
+    best("small x100k         ", 5, fn(): small_many(&small, 100_000))
+    m := 256
+    a := [for i in 0..m * m => f64(i % 7) * 0.5]
+    b := [for i in 0..m * m => f64(i % 5) * 0.25]
+    best("matmul 256 (naive)  ", 3, fn(): matmul(&a, &b, m)[m * m - 1])

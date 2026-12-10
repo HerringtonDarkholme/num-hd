@@ -1,0 +1,6 @@
+# Numeric libraries for hd. Each member is its own package, released with its
+# own tag (`hd release` inside the member creates `NAME/vX.Y.Z`) and added by
+# consumers as `OWNER/num-hd/NAME`. See docs/DESIGN.md.
+[workspace]
+members = ["complex", "fft", "signal"]
+exclude = ["bench"]

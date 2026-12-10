@@ -1,0 +1,46 @@
+## Fast Fourier transforms over `f32` or `f64`.
+##
+## Not built yet: the planned interface is in docs/DESIGN.md at the repo root (a `Planner`
+## that hands out reusable plans, in-place transforms with caller scratch,
+## real-input transforms with n/2+1 outputs). For now this package holds
+## only the direct DFT, which stays as the reference the fast paths are
+## tested against.
+
+pub use dep.complex.{Complex, Real}
+
+## The discrete Fourier transform by its definition, in O(n²):
+## `X[k] = Σ x[j]·e^(−2πi·jk/n)`, unscaled.
+pub fn dft[T < Real](x: &List[Complex[T]]) -> List[Complex[T]]:
+    n := x.len()
+    tau := T::from_f64(-2.0 * f64::pi()) / T::from_f64(f64(n))
+    [for k in 0..n => x.enumerate()
+        .fold(
+            Complex::zero(),
+            fn(sum, pair):
+                (
+                    sum
+                    + pair._1 * Complex::from_polar(
+                        T::one(),
+                        tau * T::from_f64(f64((pair._0 * k) % n)),
+                    )
+                )
+        )]
+
+tests:
+    it("transforms an impulse to a flat spectrum"):
+        let mut x = [
+            Complex::new(0.0, 0.0),
+            Complex::new(0.0, 0.0),
+            Complex::new(0.0, 0.0),
+            Complex::new(0.0, 0.0),
+        ]
+        x[0] = Complex::new(1.0, 0.0)
+        assert_equal(
+            dft(&x),
+            [
+                Complex::new(1.0, 0.0),
+                Complex::new(1.0, 0.0),
+                Complex::new(1.0, 0.0),
+                Complex::new(1.0, 0.0),
+            ],
+        )

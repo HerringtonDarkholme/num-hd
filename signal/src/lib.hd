@@ -1,0 +1,6 @@
+## Signal processing on plain lists of samples: filter design and
+## filtering, convolution, windows, resampling and short-time transforms.
+##
+## Not built yet; the plan is in docs/DESIGN.md at the repo root. Nothing
+## here knows about audio files or images: callers pass `List[T]` or `Span[T]`
+## for one channel at a time.
