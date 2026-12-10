@@ -1,0 +1,99 @@
+# Properties of the one-call transforms and the norms, in f64: every norm
+# round trips, Ortho keeps energy, and the three norms differ only by
+# their scale. tests/numpy.hd checks the same functions against NumPy.
+
+use pkg.{Complex, Norm, fft, ifft, irfft, rfft}
+use std.testing.{Choices, it_prop_with}
+
+NORMS := [Norm.Backward, Norm.Ortho, Norm.Forward]
+
+# A short or a long signal and a norm. Long signals draw a seed: a case
+# may draw at most 256 values.
+fn case(c: &mut Choices) -> (List[Complex[f64]], Norm):
+    n := if c.bool(): c.int(1..=40) else: c.choose([64, 97, 100, 128, 255, 1000])
+    let mut xs: List[Complex[f64]] = []
+    if n <= 40:
+        for _ in 0..n:
+            xs.push(Complex::new(c.float(-1.0..=1.0), c.float(-1.0..=1.0)))
+    else:
+        let mut state: u64 = c.int(1u64..=0xffff_ffff_ffff)
+        for _ in 0..n:
+            state = state ^ (state << 13)
+            state = state ^ (state >> 7)
+            state = state ^ (state << 17)
+            re := f64(state >> 11) / 4503599627370496.0 - 1.0
+            xs.push(Complex::new(re, f64((state >> 3) % 2001) / 1000.0 - 1.0))
+    (xs, c.choose(NORMS))
+
+fn l1(x: &List[Complex[f64]]) -> f64:
+    let mut total = 0.0
+    for z in x:
+        total += z.abs()
+    total
+
+fn max_diff(a: &List[Complex[f64]], b: &List[Complex[f64]]) -> f64:
+    assert_equal(a.len(), b.len())
+    let mut worst = 0.0
+    for i in 0..a.len():
+        d := (a[i] - b[i]).abs()
+        if d > worst:
+            worst = d
+    worst
+
+# Relative to the input's size; generous in n, tight in ε.
+fn tol(x: &List[Complex[f64]]) -> f64:
+    1.0e-14 * (l1(x) + 1.0) * (f64(x.len()).ln() + 4.0)
+
+fn reals(x: &List[Complex[f64]]) -> List[f64]:
+    [for z in x => z.re]
+
+it_prop_with("ifft(fft(x)) = x under every norm", gen=case, cases=60, prop=fn!(
+    input: (List[Complex[f64]], Norm),
+):
+    let (x, norm) = input
+    back := ifft(&fft(&x, norm=norm), norm=norm)
+    err := max_diff(&back, &x)
+    assert(err <= tol(&x), reason="n = ${x.len()} ${debug(norm)}: error $err")
+)
+
+it_prop_with("irfft(rfft(x), n) = x under every norm", gen=case, cases=60, prop=fn!(
+    input: (List[Complex[f64]], Norm),
+):
+    let (z, norm) = input
+    x := reals(&z)
+    n := x.len()
+    back := irfft(&rfft(&x, norm=norm), n, norm=norm)
+    wide := [for v in back => Complex::new(v, 0.0)]
+    err := max_diff(&wide, &[for v in x => Complex::new(v, 0.0)])
+    assert(err <= tol(&z), reason="n = $n ${debug(norm)}: error $err")
+)
+
+it_prop_with("Ortho keeps energy", gen=case, cases=60, prop=fn!(input: (List[Complex[f64]], Norm)):
+    let (x, _) = input
+    let mut before = 0.0
+    for z in x:
+        before += z.norm_sqr()
+    let mut after = 0.0
+    for z in fft(&x, norm=.Ortho):
+        after += z.norm_sqr()
+    err := (after - before).abs()
+    assert(err <= 1.0e-13 * (before + 1.0), reason="n = ${x.len()}: $before became $after")
+)
+
+it_prop_with("the norms differ by their scale only", gen=case, cases=60, prop=fn!(
+    input: (List[Complex[f64]], Norm),
+):
+    let (x, _) = input
+    n := f64(x.len())
+    backward := fft(&x)
+    ortho := fft(&x, norm=.Ortho)
+    forward := fft(&x, norm=.Forward)
+    big := l1(&x) + 1.0
+    assert(max_diff(&[for z in backward => z.scale(1.0 / n.sqrt())], &ortho) <= 1.0e-14 * big)
+    assert(max_diff(&[for z in backward => z.scale(1.0 / n)], &forward) <= 1.0e-14 * big)
+    # And the inverse scales the other way: ifft with Forward divides by nothing.
+    assert(
+        max_diff(&[for z in ifft(&x, norm=.Forward) => z.scale(1.0 / n)], &ifft(&x))
+        <= 1.0e-14 * big,
+    )
+)
