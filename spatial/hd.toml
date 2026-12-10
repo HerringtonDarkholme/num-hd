@@ -1,0 +1,5 @@
+[package]
+name = "spatial"
+
+[dependencies]
+linalg = { path = "../linalg", version = "0.0.1" }

@@ -1,6 +1,25 @@
-# Numeric libraries for hd. Each member is its own package, released with its
-# own tag (`hd release` inside the member creates `NAME/vX.Y.Z`) and added by
-# consumers as `OWNER/num-hd/NAME`. See docs/DESIGN.md.
+# Numeric and data libraries for hd: the jobs NumPy, SciPy and pandas do,
+# one package each.
+# Each member is released with its own tag (`hd release` inside the member
+# creates `NAME/vX.Y.Z`) and added as `OWNER/num-hd/NAME`. See docs/DESIGN.md.
 [workspace]
-members = ["complex", "fft", "signal"]
+members = [
+    "complex",
+    "ndarray",
+    "random",
+    "fft",
+    "linalg",
+    "poly",
+    "special",
+    "signal",
+    "stats",
+    "optimize",
+    "integrate",
+    "interpolate",
+    "ndimage",
+    "spatial",
+    "sparse",
+    "cluster",
+    "frame",
+]
 exclude = ["bench"]

@@ -1,0 +1,7 @@
+[package]
+name = "cluster"
+
+[dependencies]
+spatial = { path = "../spatial", version = "0.0.1" }
+linalg = { path = "../linalg", version = "0.0.1" }
+random = { path = "../random", version = "0.0.1" }

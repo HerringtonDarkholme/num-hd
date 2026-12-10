@@ -1,25 +1,90 @@
 # num-hd design
 
-Numeric libraries for hd: the role NumPy's numeric core plays in Python,
-plus the parts of SciPy that people actually need, as small packages that
-each stand alone.
+Numeric and data libraries for hd: the jobs NumPy, SciPy and pandas do in
+Python, as one workspace of small packages that each stand alone and are
+released on their own.
 
 Research behind it, with sources: [research/fft.md](research/fft.md) (how
 rustfft, realfft, gonum, numpy/scipy and JS libraries design FFTs) and
 [research/dsp.md](research/dsp.md) (filters, convolution, resampling,
-loudness across the same ecosystems).
+loudness across the same ecosystems). The other packages have no research
+notes yet; each gets them before its design is settled.
 
 ## Packages
 
+No package is called `numpy`, `scipy` or `pandas`. Where NumPy and SciPy
+both have a module for a job (`fft`, `linalg`), hd has one package.
+
+| Layer | Package | Job | Python counterpart | Status |
+|---|---|---|---|---|
+| NumPy | `complex` | `Complex[T]`, `Real` | built-in `complex` | done; meant to move into std ([hd-lang#3013](https://github.com/HerringtonDarkholme/hd-lang/issues/3013)) |
+| NumPy | `ndarray` | n-d array: shape, strides, views, broadcasting, element-wise ops, reductions, apply a kernel along an axis | `numpy.ndarray` | not started |
+| NumPy | `random` | seeded generators (PCG64), distribution sampling; state is a value | `numpy.random` | not started |
+| NumPy + SciPy | `fft` | complex and real FFT, plans; later DCT/DST | `numpy.fft`, `scipy.fft` | reference DFT only |
+| NumPy + SciPy | `linalg` | dense linear algebra on buffers with shape and stride | `numpy.linalg`, `scipy.linalg` | not started |
+| NumPy | `poly` | polynomials in several bases: evaluate, fit, roots | `numpy.polynomial` | not started |
+| SciPy | `special` | gamma, beta, erf, Bessel, incomplete gamma/beta, ... | `scipy.special` | not started |
+| SciPy | `signal` | filter design and filtering, convolution, windows, resampling, STFT | `scipy.signal` | not started; first after `fft` |
+| SciPy | `stats` | descriptive statistics, distributions, tests | `scipy.stats` | not started |
+| SciPy | `optimize` | roots, minimization, least squares, curve fitting | `scipy.optimize` | not started |
+| SciPy | `integrate` | quadrature, ODE solvers, numerical differentiation | `scipy.integrate`, `scipy.differentiate` | not started |
+| SciPy | `interpolate` | 1-D interpolation, splines, scattered n-D | `scipy.interpolate` | not started |
+| SciPy | `ndimage` | n-d filters, morphology, labelling, transforms | `scipy.ndimage` | not started |
+| SciPy | `spatial` | KD-tree, distances, rotations, hulls, Delaunay | `scipy.spatial` | not started |
+| SciPy | `sparse` | sparse matrices, iterative solvers, graph algorithms | `scipy.sparse` | not started |
+| SciPy | `cluster` | k-means, hierarchical clustering | `scipy.cluster` | not started |
+| pandas | `frame` | typed columns with missing values, `DataFrame`, select/filter/sort/group-by/join/pivot, rolling windows, CSV and JSON at the edge | pandas, designed after Polars | not started |
+
+Left out: `scipy.io` (audio and image files belong to the media libraries),
+`scipy.constants` and `scipy.datasets` (small, and better as plain
+constants or test fixtures), `scipy.odr` (niche).
+
+### Dependencies
+
+Every member's `hd.toml` already declares these, so hd checks the graph
+has no cycles. Arrows point at what a package uses.
+
 ```
-complex ← fft ← signal
+complex   ndarray   random   special          (no dependencies)
+fft ─→ complex
+linalg ─→ complex
+poly ─→ complex, linalg
+signal ─→ complex, fft, linalg, poly, special
+optimize, integrate, interpolate, spatial, sparse ─→ linalg
+stats ─→ special, random, optimize, linalg
+cluster ─→ spatial, linalg, random
+ndimage ─→ ndarray, fft, linalg
+frame                                          (no dependencies)
 ```
 
-| Package | Owns | Modelled on | Status |
-|---|---|---|---|
-| `complex` | `Complex[T]`, `Real` | num-complex, Python/Go/Julia built-ins | done; meant to move into std (below) |
-| `fft` | `Planner[T]`, `Fft[T]`, `RealFft[T]`, `Direction`, `Norm`, `next_fast_len`; later DCT/DST | rustfft 6, realfft, `scipy.fft` | reference DFT only |
-| `signal` | filter design to SOS, `sosfilt`/`lfilter` with state, `convolve`/`fftconvolve` + streaming convolver, windows, resampling, STFT | `scipy.signal`, rubato, fft-convolver | empty |
+**Kernels don't depend on `ndarray`.** In Python everything takes an
+`ndarray`. Here the kernel packages take plain lists, or a buffer with a
+shape and stride, and `ndarray` wraps them: `apply_along(axis, kernel)`
+runs any list kernel along any axis without copying. So `fft` or `signal`
+are usable without the array package, and `ndarray` can change without
+breaking them. `ndimage` is the exception: n dimensions are its job.
+
+**`frame` is its own island.** pandas is built on NumPy arrays; `frame` is
+built on typed columns (`Column[T]` with a validity mask), as Polars and
+Apache Arrow are. Statistics over a column are plain-list calls into
+`stats`, made by the user or by a later adapter, not a dependency.
+
+### The pandas layer: Polars' design, not pandas'
+
+pandas' own regrets, and what `frame` does instead:
+
+| pandas | `frame` |
+|---|---|
+| `NaN` doubles as "missing", so integer columns with a gap become floats | every column has an explicit validity mask; `Column[i64]` stays `i64` |
+| the `object` dtype holds anything, slowly | columns are typed; a mixed column is an enum the user declares |
+| a row index on every frame, with implicit alignment on every operation | no row index; joins and alignment are explicit |
+| years of "view or copy?" warnings until copy-on-write became the default in pandas 3.0 | hd values already copy on write: a selection is never a view that writes back |
+| eager evaluation only | eager first; a lazy query plan, as Polars has, only if measurements call for it |
+
+`@derive` can map a struct of rows to columns and back, which gives typed
+access that pandas can't: `frame.rows::[Trade]()`.
+
+### Other repositories
 
 Media libraries (audio, codecs, images) are a separate repository that
 depends on these by version. Audio-specific processing, such as loudness
@@ -33,11 +98,10 @@ wrappers that run `signal` kernels per channel.
 fifteen years steering users between them. There is one `fft` package and
 `signal` builds on it; nothing re-implements a "basic" version.
 
-**Plain buffers are the interchange format.** NumPy's real contribution is
-the shared `ndarray`; hd has none. Every public function takes and returns
+**Plain buffers are the interchange format.** Every kernel takes and returns
 `List[T]` or `Span[T]`, plus explicit length, shape or stride where needed,
-never a private container. A future n-dimensional array package can then
-wrap these functions without copying.
+never a private container. `ndarray` and `frame` wrap these buffers; they are
+not a prerequisite for using a kernel.
 
 **Generic over `f32` and `f64`.** Bound on `Real`. NumPy 2.0 had to add native
 float32 computation after years of silently upcasting.
@@ -50,8 +114,10 @@ convenience function wraps it.
 **Contract violations are preconditions.** A wrong buffer length or scratch
 size is a caller bug: `require`, not a `Result`.
 
-**No effects.** Everything here is pure computation and runs unchanged on
-Wasmtime, Node and in the browser.
+**No effects in computation.** Every kernel is pure and runs unchanged on
+Wasmtime, Node and in the browser. The only I/O is `frame` reading and
+writing files, and it lives in one `io` module over pure parsers, so CSV
+from a string needs no capability.
 
 ## Where `complex` belongs
 
@@ -102,11 +168,11 @@ What this says:
 
 ```
 num-hd/
-  hd.toml            workspace: complex, fft, signal; bench excluded
+  hd.toml            workspace: the members above; bench excluded
   docs/              this file, research notes
   bench/             hd vs NumPy benchmarks; not a member
   reference/         (later) Python that writes test fixtures; never run by hd test
-  complex/  fft/  signal/
+  complex/  ndarray/  fft/  ...  frame/   one folder per package
 ```
 
 Each package has `hd.toml`, `src/lib.hd` (the public interface, as
@@ -133,14 +199,9 @@ stays internal.
   `tests/data/`, written by `reference/`.
 - Every SIMD path equals its scalar path.
 
-## Beyond `signal`
+## Build order
 
-Ported on demand, not up front, as separate packages:
-special functions (gamma, erf, log-gamma), 1-D interpolation and splines,
-descriptive statistics and a few distributions, scalar root finding and
-minimization. LAPACK-grade linear algebra, sparse solvers, stiff ODE solvers,
-linear programming and computational geometry are decades of tuned native
-code; bind them through `@host` if ever needed rather than port them.
-
-Most of SciPy assumes an n-dimensional array with broadcasting. Whether hd
-should have one is a separate, larger decision; nothing above needs it.
+1. `fft`, then `signal` (what the media libraries need first).
+2. `special`, `linalg`, `poly`: what `signal`'s filter design and window functions lean on.
+3. `ndarray`, `random`, `stats`, `frame`.
+4. The rest on demand. LAPACK-grade decompositions, stiff ODE solvers, sparse direct solvers and computational geometry are decades of tuned native code: start with the simple, well-understood algorithms, and bind a native library through `@host` where hd can't compete.

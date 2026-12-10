@@ -1,0 +1,5 @@
+## Descriptive statistics, probability distributions (pdf, cdf, quantile, sampling, fitting) and common tests.
+##
+## Counterpart: `scipy.stats` (SciPy layer).
+##
+## Not started. The plan is in docs/DESIGN.md at the repository root.

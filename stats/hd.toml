@@ -1,0 +1,8 @@
+[package]
+name = "stats"
+
+[dependencies]
+special = { path = "../special", version = "0.0.1" }
+random = { path = "../random", version = "0.0.1" }
+optimize = { path = "../optimize", version = "0.0.1" }
+linalg = { path = "../linalg", version = "0.0.1" }

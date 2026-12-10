@@ -1,0 +1,5 @@
+## Sparse matrices (COO, CSR, CSC), products, iterative solvers (CG, GMRES), graph algorithms.
+##
+## Counterpart: `scipy.sparse` (SciPy layer).
+##
+## Not started. The plan is in docs/DESIGN.md at the repository root.

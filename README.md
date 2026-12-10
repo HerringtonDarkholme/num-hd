@@ -1,13 +1,15 @@
 # num-hd
 
-Numeric libraries for [hd](https://github.com/HerringtonDarkholme/hd-lang):
-complex numbers, FFT and signal processing, one package each.
+Numeric and data libraries for [hd](https://github.com/HerringtonDarkholme/hd-lang):
+the jobs NumPy, SciPy and pandas do in Python, one package each.
 
-| Package | Status |
-|---|---|
-| [`complex`](complex) | `Complex[T]` and `Real` over `f32`/`f64` |
-| [`fft`](fft) | reference DFT only; the planner is next |
-| [`signal`](signal) | empty; filters, convolution, resampling planned |
+| Layer | Packages | Status |
+|---|---|---|
+| NumPy | `complex`, `ndarray`, `random`, `fft`, `linalg`, `poly` | `complex` done; `fft` has the reference DFT; the rest not started |
+| SciPy | `special`, `signal`, `stats`, `optimize`, `integrate`, `interpolate`, `ndimage`, `spatial`, `sparse`, `cluster` | not started |
+| pandas | `frame` | not started |
+
+Where NumPy and SciPy overlap (`fft`, `linalg`) there is one package.
 
 Design, principles and measurements against NumPy: [docs/DESIGN.md](docs/DESIGN.md).
 

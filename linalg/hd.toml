@@ -1,0 +1,5 @@
+[package]
+name = "linalg"
+
+[dependencies]
+complex = { path = "../complex", version = "0.0.1" }

@@ -1,0 +1,5 @@
+## Polynomials in power, Chebyshev, Legendre, Laguerre and Hermite bases: evaluation, arithmetic, fitting, roots.
+##
+## Counterpart: `numpy.polynomial` (NumPy layer).
+##
+## Not started. The plan is in docs/DESIGN.md at the repository root.

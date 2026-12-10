@@ -1,0 +1,5 @@
+## Dense linear algebra on row-major buffers with shape and stride: products, solve, LU, QR, Cholesky, SVD, eigenvalues, least squares, norms, matrix functions. One package for both NumPy's and SciPy's versions.
+##
+## Counterpart: `numpy.linalg`, `scipy.linalg` (NumPy + SciPy layer).
+##
+## Not started. The plan is in docs/DESIGN.md at the repository root.

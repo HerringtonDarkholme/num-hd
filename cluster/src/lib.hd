@@ -1,0 +1,5 @@
+## k-means and hierarchical clustering.
+##
+## Counterpart: `scipy.cluster` (SciPy layer).
+##
+## Not started. The plan is in docs/DESIGN.md at the repository root.

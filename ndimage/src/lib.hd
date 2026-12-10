@@ -1,0 +1,5 @@
+## N-dimensional image processing: filters, morphology, labelling and measurements, geometric transforms. Works on `ndarray`; the media libraries' `imageproc` covers 2-D images with color.
+##
+## Counterpart: `scipy.ndimage` (SciPy layer).
+##
+## Not started. The plan is in docs/DESIGN.md at the repository root.

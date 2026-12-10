@@ -1,0 +1,6 @@
+[package]
+name = "poly"
+
+[dependencies]
+complex = { path = "../complex", version = "0.0.1" }
+linalg = { path = "../linalg", version = "0.0.1" }
