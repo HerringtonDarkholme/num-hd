@@ -27,7 +27,7 @@ package.
 | Foundation | `ndarray` | n-d array: shape, strides, views, broadcasting, element-wise ops, reductions, apply a kernel along an axis | `numpy.ndarray` | not started |
 | Foundation | `random` | seeded generators (PCG64), distribution sampling; state is a value | `numpy.random` | not started |
 | Foundation | `special` | gamma, beta, erf, Bessel, incomplete gamma/beta, ... | `scipy.special` | not started |
-| Foundation | `fft` | complex and real FFT, plans; later DCT/DST | `scipy.fft`, `numpy.fft` | reference DFT only |
+| Foundation | `fft` | complex and real FFT, plans; later DCT/DST | `scipy.fft`, `numpy.fft` | done: plans, mixed radix 2/3/4/5, Bluestein, real FFT, norms; no SIMD path yet |
 | Foundation | `linalg` | dense linear algebra on buffers with shape and stride | `scipy.linalg`, `numpy.linalg` | not started |
 | Algorithms | `poly` | polynomials in several bases: evaluate, fit, roots | `numpy.polynomial` | not started |
 | Algorithms | `signal` | filter design and filtering, convolution, windows, resampling, STFT | `scipy.signal` | not started; first after `fft` |
@@ -101,6 +101,77 @@ depends on these by version. Audio-specific processing, such as loudness
 meters and processors over whole audio buffers, lives there, as thin
 wrappers that run `signal` kernels per channel.
 
+### `fft`: what was built
+
+The rules below, applied to one package. Signatures are in `fft/src/lib.hd`
+and `hd doc`; this is the shape and the reasons.
+
+```
+Planner[T]::new()                       -> Planner[T]
+planner.plan(len, Direction)            -> *dyn Fft[T]        (also plan_forward, plan_inverse)
+planner.plan_real(len)                  -> *dyn RealFft[T]
+Fft[T]:     len, direction, scratch_len, make_scratch,
+            process(&mut data, &mut scratch), process_into(&input, &mut output, &mut scratch)
+RealFft[T]: len, spectrum_len, scratch_len, make_scratch,
+            forward(&List[T] -> &mut List[Complex[T]], &mut scratch)
+            inverse(&List[Complex[T]] -> &mut List[T], &mut scratch)
+Norm (Backward, Ortho, Forward); norm_scale, normalize, normalize_real
+fft, ifft, rfft, irfft(x, n)            one-call forms, NumPy's scaling, `norm=` optional
+next_fast_len, fftfreq, rfftfreq, fftshift, ifftshift, zeros, dft (the O(n²) reference)
+```
+
+- **Algorithms** (private, `src/algo/`): an in-place decimation-in-time
+  mixed radix for lengths whose prime factors are 2, 3 and 5 (radix 4,
+  then 2, 3, 5). The digit-reversal permutation is computed once per plan
+  and applied by cycles in place, or folded into the copy by
+  `process_into`. So smooth lengths need **no scratch at all**
+  (`scratch_len() == 0`). Every other length, large primes included, uses
+  Bluestein over the next smooth length `>= 2n − 1`, with one flat scratch
+  region of that length.
+- **Scratch is one plain list.** Bluestein reads its input from one list,
+  convolves in the scratch list, and writes to a third, so no algorithm
+  needs two mutable regions of one list. hd has no `split_at_mut`, and this
+  layout needs none. The real inverse uses the same trick, so it takes its
+  input by `&` and leaves it alone: realfft clobbers it.
+- **Real FFT.** Even `n` packs sample pairs into a complex transform of
+  `n/2`; odd `n` runs a complex transform of `n` in scratch. The plan keeps
+  `n`, so `inverse` never confuses odd and even, and `irfft` takes `n` as a
+  required argument for the same reason. The inverse ignores the imaginary
+  part of bin 0 and of bin `n/2`, as NumPy does.
+- **Batches**: a buffer whose length is a multiple of the plan's is
+  transformed chunk by chunk, as in rustfft.
+- **Plan sharing.** A plan is immutable once made: every method takes
+  `&self` and works only in caller buffers. The planner returns it boxed,
+  as `*dyn Fft[T]`, and caches it by `(len, direction)`. Copying the box
+  shares the plan, so the cache, a convolver and an STFT can hold the
+  same one. The planner also caches the engines under the plans: the
+  complex plan of length `n` and the real plan of length `2n` share one
+  set of twiddles, and Bluestein's inner transform is an ordinary cached
+  mixed-radix plan. `dyn` is there so later backends (a SIMD engine, DCT
+  plans over the real engine) can come back from the same planner calls.
+  It costs one indirect call per `process`, not per element: a whole call
+  at n = 1 is about 0.08 µs, under 2% of a 1024-point transform.
+- **Not shareable across threads.** hd's `List` is not `Sync`, so a
+  `*dyn Fft[T]` is not `Send`: each thread makes its own planner. rustfft
+  needed `Arc<dyn Fft + Send + Sync>` for this; hd has no equivalent yet.
+- **Leaves room for DCT/DST.** They would be `Planner.plan_dct(len, kind)`
+  returning a trait object of their own, built on the real engine, with
+  `Norm` reused. Nothing about them is built.
+
+Where it departs from the rules below:
+
+- `process` and friends take `&List` / `&mut List`, not `Span`: the
+  internals index lists, and a span would add a type without a use yet.
+- `require` checks read buffer lengths into locals first. A `require` that
+  reads a buffer directly makes a later write through it panic with a
+  false `borrow-conflict` when the caller's list is boxed or captured by a
+  closure ([hd-lang#3017](https://github.com/HerringtonDarkholme/hd-lang/issues/3017)).
+- No `Simd[f64, 2]` path. `Simd` loads and stores only `UniqList` of the
+  lane type, and the public buffers are `List[Complex[T]]`. A SIMD path
+  would need either an internal copy into a `UniqList[f64]` per call or a
+  second buffer type in the API. Neither fits the plain-buffer rule, so
+  it waits for a way to view a `List[Complex[f64]]` as `f64` lanes.
+
 ## Principles
 
 **One API per job.** Python has three FFT modules (`numpy.fft`,
@@ -155,6 +226,28 @@ Reproduce with `cd bench && hd run --release` and
 | 64-element op, 100 000 times | 82 ms (per-call overhead) | 6.4–6.8 ms | — | hd 12x faster |
 | 256×256 matrix multiply | 0.09 ms (BLAS / Apple Accelerate) | 13–16 ms (naive triple loop) | — | NumPy about 150x faster |
 
+FFT of complex f64, µs per transform: one call, input to a new output
+(`process_into` for hd, `numpy.fft.fft` / `scipy.fft.fft`); and a batch of
+1000 in one call (`process` on 1000 chunks, `fft(b, axis=1)`), which leaves
+out Python's per-call cost.
+
+| Transform | NumPy | SciPy | hd (`fft` plans) | Result |
+|---|---|---|---|---|
+| 1024 points, one call | 6.5 | 5.4 | 6.5 | level with NumPy, SciPy 1.2x faster |
+| 1024 points, batch of 1000 | 2.7 | 2.8 | 5.6 | pocketfft 2x faster |
+| 4096 points, one call | 22.7 (70 in a noisier run) | 18.3 | 31.0 | SciPy 1.7x faster |
+| 4096 points, batch of 1000 | 17.2 | 13.2 | 30.5 | pocketfft 1.8–2.3x faster |
+| real, 1024 samples | 4.8 | 4.3 | 4.3 | level |
+| real, 4096 samples | 13.1 | 12.0 | 19.3 | pocketfft 1.5–1.6x faster |
+| 4099 points (prime, Bluestein) | 155 | 85 | 180 | SciPy 2.1x faster |
+
+The first version was 2–5x slower than these numbers. Its radix-4 pass wrote
+outputs through a `&mut List` handed to an inlined helper, which leaves the
+copy-on-write check, the length reload and the bounds checks inside the loop
+([hd-lang#3018](https://github.com/HerringtonDarkholme/hd-lang/issues/3018)).
+Returning the outputs and storing them in the loop gave 2.4x. What remains
+is scalar complex arithmetic against pocketfft's vectorized kernels.
+
 What this says:
 
 - **hd wins whenever NumPy has to go through Python:** small arrays, many
@@ -169,6 +262,10 @@ What this says:
   functions, unrolled reductions, and above all BLAS. Wasm SIMD is 128-bit
   (two f64 lanes), against NEON/AVX/AMX in NumPy's native kernels. Matrix
   multiply is out of reach without binding a native BLAS.
+- **FFT:** per call, hd is level with NumPy at 1024 points, because NumPy
+  pays Python's call overhead. Kernel against kernel, pocketfft is about 2x
+  faster, from SIMD. In a loop of many small transforms driven from Python,
+  hd wins, as in the 64-element row above.
 - **The library rule follows:** hot kernels take `&mut` output buffers and
   get a `Simd` path after the scalar one is correct and tested. Building a new
   list with a comprehension is 1.5–2x slower than filling an existing one,
@@ -181,7 +278,7 @@ num-hd/
   hd.toml            workspace: the members above; bench excluded
   docs/              this file, research notes
   bench/             hd vs NumPy benchmarks; not a member
-  reference/         (later) Python that writes test fixtures; never run by hd test
+  reference/         Python that writes test fixtures; never run by hd test
   complex/  ndarray/  fft/  ...  frame/   one folder per package
 ```
 
@@ -205,8 +302,14 @@ stays internal.
 - `it_prop` carries the weight: the fast FFT matches the reference DFT;
   inverse(forward(x)) ≈ n·x; Parseval; linearity; batches equal separate
   transforms; real FFT equals complex FFT on real input.
-- Filter designs and filter outputs match SciPy fixtures committed under
-  `tests/data/`, written by `reference/`.
+- Fixtures from NumPy and SciPy are committed under `tests/data/`, written
+  by `reference/` (`fft` has them: norms, `irfft`, frequency axes). A test
+  reads them with `FsRead` granted to `tests/data` in `[dev-capabilities]`
+  only. Filter designs and outputs will follow the same way.
+- A property test may draw at most 256 values per case. Past that,
+  std.testing drops the case without a word and draws another
+  ([hd-lang#3016](https://github.com/HerringtonDarkholme/hd-lang/issues/3016)).
+  Long inputs draw a seed and expand it, as `fft/tests/props.hd` does.
 - Every SIMD path equals its scalar path.
 
 ## Build order
