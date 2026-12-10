@@ -9,3 +9,4 @@ Clock = true
 [dependencies]
 complex = { path = "../complex", version = "0.0.1" }
 fft = { path = "../fft", version = "0.0.1" }
+ndarray = { path = "../ndarray", version = "0.0.1" }

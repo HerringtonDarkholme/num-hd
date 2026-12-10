@@ -52,3 +52,23 @@ for n in (1024, 4096):
 z=signal(4099)
 us,r=per_call(lambda: np.fft.fft(z), 500, 5); print(f"fft 4099 numpy        {us:9.2f} µs  {r[1].real}")
 us,r=per_call(lambda: sf.fft(z), 500, 5); print(f"fft 4099 scipy        {us:9.2f} µs  {r[1].real}")
+# ndarray: 1000 x 1000 f64, then an FFT along each axis of 1000 x 1024.
+n=1000
+a=np.arange(n*n,dtype=float).reshape(n,n)*0.001
+b=np.ascontiguousarray(a.T)
+row=np.arange(n,dtype=float)
+ms,r=best(lambda: a+b, 7); print(f"nd a + b            {ms:8.3f} ms  {r[1,2]}")
+ms,r=best(lambda: a+row, 7); print(f"nd a + row (bcast)  {ms:8.3f} ms  {r[1,2]}")
+ms,r=best(lambda: a*2.0, 7); print(f"nd a * 2.0          {ms:8.3f} ms  {r[1,2]}")
+ms,r=best(lambda: a.T+b, 7); print(f"nd a.T + b          {ms:8.3f} ms  {r[1,2]}")
+ms,r=best(lambda: a.sum(), 7); print(f"nd sum              {ms:8.3f} ms  {r}")
+ms,r=best(lambda: a.sum(axis=0), 7); print(f"nd sum axis 0       {ms:8.3f} ms  {r[3]}")
+ms,r=best(lambda: a.sum(axis=1), 7); print(f"nd sum axis 1       {ms:8.3f} ms  {r[3]}")
+ms,r=best(lambda: np.ascontiguousarray(a.T), 7); print(f"nd a.T copy         {ms:8.3f} ms  {r[1,2]}")
+m=1024
+i=np.arange(n*m)
+z=((i%17)*0.25-2.0 + 1j*((i%5)*0.5)).reshape(n,m)
+ms,r=best(lambda: np.fft.fft(z,axis=1), 5); print(f"nd fft axis 1 numpy {ms:8.3f} ms  {r[0,1].real}")
+ms,r=best(lambda: sf.fft(z,axis=1), 5); print(f"nd fft axis 1 scipy {ms:8.3f} ms  {r[0,1].real}")
+ms,r=best(lambda: np.fft.fft(z,axis=0), 5); print(f"nd fft axis 0 numpy {ms:8.3f} ms  {r[1,0].real}")
+ms,r=best(lambda: sf.fft(z,axis=0), 5); print(f"nd fft axis 0 scipy {ms:8.3f} ms  {r[1,0].real}")

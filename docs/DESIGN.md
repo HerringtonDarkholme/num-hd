@@ -24,7 +24,7 @@ package.
 | Tier | Package | Job | Python counterpart | Status |
 |---|---|---|---|---|
 | Foundation | `complex` | `Complex[T]`, `Real` | built-in `complex` | done; meant to move into std ([hd-lang#3013](https://github.com/HerringtonDarkholme/hd-lang/issues/3013)) |
-| Foundation | `ndarray` | n-d array: shape, strides, views, broadcasting, element-wise ops, reductions, apply a kernel along an axis | `numpy.ndarray` | not started |
+| Foundation | `ndarray` | n-d array: shape, strides, views, broadcasting, element-wise ops, reductions, apply a kernel along an axis | `numpy.ndarray` | done: views, broadcasting, operators, reductions, lane kernels; no fancy indexing yet |
 | Foundation | `random` | seeded generators (PCG64), distribution sampling; state is a value | `numpy.random` | not started |
 | Foundation | `special` | gamma, beta, erf, Bessel, incomplete gamma/beta, ... | `scipy.special` | not started |
 | Foundation | `fft` | complex and real FFT, plans; later DCT/DST | `scipy.fft`, `numpy.fft` | done: plans, mixed radix 2/3/4/5, Bluestein, real FFT, norms; no SIMD path yet |
@@ -177,6 +177,61 @@ Where it departs from the rules below:
   Once that is fixed, the SIMD path goes behind the same plans, and a
   property test checks it against the scalar path.
 
+### `ndarray`: what was built
+
+Research: [research/ndarray.md](research/ndarray.md). Signatures are in
+`ndarray/src/array.hd` and `hd doc`.
+
+```
+Array[T]: from_list(data, shape), vector, full, from_fn(shape, f)
+          shape, ndim, len, strides, is_standard_layout, get, set, fill, a[[i, j]]
+          to_list, to_standard
+  views:  transpose, permute_axes, swap_axes, slice_axis(axis, a..b, step),
+          index_axis, flip, expand_dims, squeeze, broadcast_to, reshape, flatten
+  math:   map, map_in_place, zip_with (broadcasting); + - * / with an array
+          (broadcasting) or a scalar on the right; unary -
+  reduce: fold, fold_axis; sum, product, min, max, argmin, argmax, mean,
+          each with an _axis form
+  lanes:  map_lanes(axis, kernel), update_lanes(axis, kernel)
+zeros, ones, arange, linspace, eye, concatenate, stack, broadcast_shape
+```
+
+- **One type.** `Array[T]` is a `List[T]` buffer, a shape, strides in
+  elements (`i64`, negative when flipped, 0 when broadcast) and an
+  offset. Rank is a runtime value, as in NumPy. hd has no const generics,
+  so a rank in the type would mean a type per rank. A wrong rank or index
+  is a `require` failure.
+- **Views without view types.** Every view shares the buffer and copies
+  nothing. Writing to any array first gives it a buffer of its own: hd
+  lists copy on write, and `set` on a view or a broadcast array copies
+  just that array's elements. No write shows through to another array.
+  This is pandas 3.0's copy-on-write rule. Rust's ndarray needs five
+  storage types for the same.
+- **The cost of that rule:** writing one region of a large array goes
+  through the parent (`set`, `fill`, `update_lanes`), not through a
+  slice of it. An `assign(region, values)` is the next addition if users
+  need it.
+- **Element types.** Structure works for any `T`. Operators need only that
+  operator on `T`, so `Array[Complex[f64]]` adds and multiplies.
+  Reductions need `std.num.Num`, and `mean` needs `Float`. One element
+  type per array: a conversion is an explicit `map`, never a promotion.
+- **NumPy's numbers, exactly.** `sum` is pairwise over contiguous data.
+  Along a leading axis it adds whole rows in memory order. These are
+  NumPy's two methods, so sums match NumPy bit for bit, which the
+  fixtures check. `min` and `max` return NaN when any element is NaN, as
+  NumPy's do. `argmin`/`argmax` give the first NaN, then the first
+  extreme. `linspace` uses NumPy's `start + i·step`.
+- **Kernels along an axis.** `update_lanes(axis, kernel)` runs a list
+  kernel, such as an FFT plan's `process`, on every lane in place. It
+  reuses one lane list, so a kernel that doesn't allocate keeps the loop
+  allocation-free. A leading axis is first moved last by one transposed
+  copy, then moved back by a second, because two copies cost less than
+  gathering every lane across the buffer. `map_lanes` does the same for
+  a kernel that returns a new list, of any fixed length.
+- **Not built:** index arrays and boolean masks ("fancy indexing"),
+  `assign` to a region, `matmul` (it belongs in `linalg`), sorting, and
+  printing with NumPy's line wrapping and `...` elision.
+
 ## Principles
 
 **One API per job.** Python has three FFT modules (`numpy.fft`,
@@ -253,6 +308,22 @@ copy-on-write check, the length reload and the bounds checks inside the loop
 Returning the outputs and storing them in the loop gave 2.4x. What remains
 is scalar complex arithmetic against pocketfft's vectorized kernels.
 
+`ndarray` on 1000 × 1000 f64 (ms per call), then an FFT along each axis of
+a 1000 × 1024 complex array: `update_lanes` with a plan's `process`
+against `numpy.fft.fft(z, axis=k)` / `scipy.fft.fft`.
+
+| Operation | NumPy | hd (`ndarray`) | Result |
+|---|---|---|---|
+| `a + b` | 0.22 | 1.42 | NumPy 6.5x faster |
+| `a + row` (broadcast) | 0.35 | 1.82 | NumPy 5x faster |
+| `a * 2.0` | 0.15 | 1.13 | NumPy 7.5x faster |
+| `a.T + b` | 0.70 | 2.03 | NumPy 3x faster |
+| `a.sum()` | 0.13 | 0.28 | NumPy 2.2x faster |
+| sum along axis 0 / 1 | 0.14 / 0.13 | 0.75 / 0.28 | NumPy 5x / 2.1x faster |
+| `a.T` copied | 0.65 | 1.06 | NumPy 1.6x faster |
+| FFT along axis 1 | 2.8 (SciPy 2.7) | 9.4 | pocketfft 3.4x faster |
+| FFT along axis 0 | 7.2 (SciPy 6.6) | 19.4 | pocketfft 2.7–2.9x faster |
+
 What this says:
 
 - **hd wins whenever NumPy has to go through Python:** small arrays, many
@@ -267,6 +338,13 @@ What this says:
   functions, unrolled reductions, and above all BLAS. Wasm SIMD is 128-bit
   (two f64 lanes), against NEON/AVX/AMX in NumPy's native kernels. Matrix
   multiply is out of reach without binding a native BLAS.
+- **ndarray:** element-wise operations run 4–8x slower than NumPy, at
+  about 1 ns per element against NumPy's 0.15–0.35. The loops reload
+  their inputs' headers and store the output length on every element
+  ([hd-lang#3020](https://github.com/HerringtonDarkholme/hd-lang/issues/3020)),
+  and wasm SIMD has two lanes. Reductions are 2–5x slower. In code that
+  calls NumPy from Python per small array, hd wins, as the 64-element row
+  shows.
 - **FFT:** per call, hd is level with NumPy at 1024 points, because NumPy
   pays Python's call overhead. Kernel against kernel, pocketfft is about 2x
   faster, from SIMD. In a loop of many small transforms driven from Python,

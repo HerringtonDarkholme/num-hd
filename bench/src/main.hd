@@ -1,4 +1,5 @@
 use dep.fft.{Complex, Fft, Planner, RealFft, zeros}
+use dep.ndarray.{Array, arange}
 use std.collections.UniqList
 use std.simd.Simd
 use std.time.{Clock, Duration, elapsed, monotonic}
@@ -142,8 +143,44 @@ fn fft_bench() -> void $ Clock + Console:
         out[1].re
     per_transform("fft 4099 (prime)      ", 5, 500, prime)
 
+# 1000 × 1000 f64 arrays: element-wise, broadcasting, reductions along
+# each axis, a transposed copy; then an FFT along each axis of 1000 × 1024.
+fn ndarray_bench() -> void $ Clock + Console:
+    n := 1000
+    a := arange::[f64](n * n).reshape([n, n]) * 0.001
+    b := a.transpose().to_standard()
+    row := arange::[f64](n)
+    best("nd a + b            ", 7, fn(): (a + b).get(&[1, 2]))
+    best("nd a + row (bcast)  ", 7, fn(): (a + row).get(&[1, 2]))
+    best("nd a * 2.0          ", 7, fn(): (a * 2.0).get(&[1, 2]))
+    best("nd a.T + b          ", 7, fn(): (a.transpose() + b).get(&[1, 2]))
+    best("nd sum              ", 7, fn(): a.sum())
+    best("nd sum axis 0       ", 7, fn(): a.sum_axis(0).get(&[3]))
+    best("nd sum axis 1       ", 7, fn(): a.sum_axis(1).get(&[3]))
+    best("nd a.T copy         ", 7, fn(): a.transpose().to_standard().get(&[1, 2]))
+    m := 1024
+    z := Array::from_list(
+        [for i in 0..n * m => Complex::new(f64(i % 17) * 0.25 - 2.0, f64(i % 5) * 0.5)],
+        [n, m],
+    )
+    plan := Planner::[f64]::new().plan_forward(m)
+    tall := Planner::[f64]::new().plan_forward(n)
+    let mut scratch = plan.make_scratch()
+    let mut along_1 = fn() -> f64:
+        let mut w = z
+        w.update_lanes(1, fn(lane: &mut List[Complex[f64]]): plan.process(lane, &mut scratch))
+        w.get(&[0, 1]).re
+    best("nd fft axis 1       ", 5, along_1)
+    let mut tall_scratch = tall.make_scratch()
+    let mut along_0 = fn() -> f64:
+        let mut w = z
+        w.update_lanes(0, fn(lane: &mut List[Complex[f64]]): tall.process(lane, &mut tall_scratch))
+        w.get(&[1, 0]).re
+    best("nd fft axis 0       ", 5, along_0)
+
 pub fn main() -> void $ Clock + Console:
     fft_bench()
+    ndarray_bench()
     n := 10_000_000
     x := [for i in 0..n => f64(i % 1000) * 0.001]
     ux := UniqList::from_list(x)
