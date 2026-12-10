@@ -1,0 +1,318 @@
+## Bit generators: the 128-bit PCG generators NumPy ships, `PCG64` (its
+## default) and `PCG64DXSM` (its recommended successor), with NumPy's
+## seeding, 32-bit buffering and jump-ahead, so streams match NumPy's.
+##
+## hd has no 128-bit integer, so the state is two u64 words and the
+## multiply goes through 32-bit halves, as NumPy's portable C does.
+
+use std.meta.inline
+use pkg.seed.SeedSequence
+
+# 0x2360ED051FC65DA4_4385DF649FCCF645, PCG's default 128-bit multiplier.
+MULT_HI := u64(0x2360ED051FC65DA4)
+MULT_LO := u64(0x4385DF649FCCF645)
+# The 64-bit multiplier of the DXSM variant.
+CHEAP := u64(0xDA942042E4DD58B5)
+# (φ − 1)·2¹²⁸, NumPy's `jumped` step.
+JUMP_HI := u64(0x9E3779B97F4A7C15)
+JUMP_LO := u64(0xF39CC0605CEDC835)
+
+## What a generator needs to supply: raw 64- and 32-bit draws, and seeds
+## for independent children.
+pub trait BitGenerator:
+    ## 64 random bits.
+    fn next_u64(&mut self) -> u64
+
+    ## 32 random bits. NumPy's PCG generators split one 64-bit draw into
+    ## two, low half first.
+    fn next_u32(&mut self) -> u32
+
+    ## The generator started from `seq`.
+    fn from_sequence(seq: SeedSequence) -> Self
+
+    ## `n` new seed sequences, children of this generator's.
+    fn spawn_sequences(&mut self, n: usize) -> List[SeedSequence]
+
+## PCG64: a 128-bit LCG with the XSL-RR output (NumPy's `PCG64` and the
+## generator behind `default_rng`).
+@derive(Eq, Debug)
+pub struct Pcg64:
+    state_hi: u64
+    state_lo: u64
+    inc_hi: u64
+    inc_lo: u64
+    has_u32: bool
+    spare: u32
+    seq: SeedSequence
+
+## PCG64 with the DXSM output and a 64-bit multiplier (NumPy's
+## `PCG64DXSM`): faster, and free of the PCG64 weakness NumPy documents
+## for many streams that start close together.
+@derive(Eq, Debug)
+pub struct Pcg64Dxsm:
+    state_hi: u64
+    state_lo: u64
+    inc_hi: u64
+    inc_lo: u64
+    has_u32: bool
+    spare: u32
+    seq: SeedSequence
+
+impl Pcg64:
+    ## The generator for an integer seed, as `np.random.PCG64(seed)`.
+    pub fn from_seed(seed: u64) -> Pcg64:
+        Pcg64::new(SeedSequence::new(seed))
+
+    pub fn new(seq: SeedSequence) -> Pcg64:
+        v := seq.generate_state64(4)
+        let (inc_hi, inc_lo) = odd_increment(v[2], v[3])
+        let mut g = Pcg64 {
+            state_hi: 0,
+            state_lo: 0,
+            inc_hi,
+            inc_lo,
+            has_u32: false,
+            spare: 0,
+            seq,
+        }
+        g.step()
+        let (h, l) = add128(g.state_hi, g.state_lo, v[0], v[1])
+        g.state_hi = h
+        g.state_lo = l
+        g.step()
+        g
+
+    ## The state as NumPy reports it: `(state, inc)` as high and low
+    ## words, and the buffered half of the last 64-bit draw.
+    pub fn state(&self) -> (u64, u64, u64, u64, u32?):
+        (
+            self.state_hi,
+            self.state_lo,
+            self.inc_hi,
+            self.inc_lo,
+            if self.has_u32: .Some(self.spare) else: .None
+        )
+
+    ## Moves the stream ahead by `delta` 64-bit draws (`delta_hi·2⁶⁴ +
+    ## delta_lo`) in O(log delta) steps, dropping a buffered 32-bit half,
+    ## as `advance(delta)`.
+    pub fn advance(&mut self, delta_hi: u64, delta_lo: u64) -> void:
+        let (h, l) = advance_lcg(
+            self.state_hi,
+            self.state_lo,
+            delta_hi,
+            delta_lo,
+            MULT_HI,
+            MULT_LO,
+            self.inc_hi,
+            self.inc_lo,
+        )
+        self.state_hi = h
+        self.state_lo = l
+        self.has_u32 = false
+        self.spare = 0
+
+    ## A copy moved ahead by `jumps`·(φ − 1)·2¹²⁸ draws, as
+    ## `jumped(jumps)`: a stream that won't overlap this one in practice.
+    pub fn jumped(&self, jumps: u64 = 1) -> Pcg64:
+        let mut g = *self
+        let (h, l) = mul128(JUMP_HI, JUMP_LO, 0, jumps)
+        g.advance(h, l)
+        g
+
+    @inline
+    fn step(&mut self) -> void:
+        let (h, l) = mul128(self.state_hi, self.state_lo, MULT_HI, MULT_LO)
+        let (sh, sl) = add128(h, l, self.inc_hi, self.inc_lo)
+        self.state_hi = sh
+        self.state_lo = sl
+
+impl BitGenerator for Pcg64:
+    fn next_u64(&mut self) -> u64:
+        self.step()
+        hi := self.state_hi
+        (hi ^ self.state_lo).rotate_right(u32(hi >> 58))
+
+    fn next_u32(&mut self) -> u32:
+        if self.has_u32:
+            self.has_u32 = false
+            return self.spare
+        v := self.next_u64()
+        self.has_u32 = true
+        self.spare = u32(v >> 32)
+        u32(v)
+
+    fn from_sequence(seq: SeedSequence) -> Pcg64:
+        Pcg64::new(seq)
+
+    fn spawn_sequences(&mut self, n: usize) -> List[SeedSequence]:
+        self.seq.spawn(n)
+
+impl Pcg64Dxsm:
+    ## The generator for an integer seed, as `np.random.PCG64DXSM(seed)`.
+    pub fn from_seed(seed: u64) -> Pcg64Dxsm:
+        Pcg64Dxsm::new(SeedSequence::new(seed))
+
+    pub fn new(seq: SeedSequence) -> Pcg64Dxsm:
+        v := seq.generate_state64(4)
+        let (inc_hi, inc_lo) = odd_increment(v[2], v[3])
+        # NumPy seeds DXSM with PCG64's own initialization, default
+        # multiplier included; only the steps after it use CHEAP.
+        let mut p = Pcg64 {
+            state_hi: 0,
+            state_lo: 0,
+            inc_hi,
+            inc_lo,
+            has_u32: false,
+            spare: 0,
+            seq,
+        }
+        p.step()
+        let (h, l) = add128(p.state_hi, p.state_lo, v[0], v[1])
+        p.state_hi = h
+        p.state_lo = l
+        p.step()
+        Pcg64Dxsm {
+            state_hi: p.state_hi,
+            state_lo: p.state_lo,
+            inc_hi,
+            inc_lo,
+            has_u32: false,
+            spare: 0,
+            seq: p.seq,
+        }
+
+    pub fn state(&self) -> (u64, u64, u64, u64, u32?):
+        (
+            self.state_hi,
+            self.state_lo,
+            self.inc_hi,
+            self.inc_lo,
+            if self.has_u32: .Some(self.spare) else: .None
+        )
+
+    pub fn advance(&mut self, delta_hi: u64, delta_lo: u64) -> void:
+        let (h, l) = advance_lcg(
+            self.state_hi,
+            self.state_lo,
+            delta_hi,
+            delta_lo,
+            0,
+            CHEAP,
+            self.inc_hi,
+            self.inc_lo,
+        )
+        self.state_hi = h
+        self.state_lo = l
+        self.has_u32 = false
+        self.spare = 0
+
+    pub fn jumped(&self, jumps: u64 = 1) -> Pcg64Dxsm:
+        let mut g = *self
+        let (h, l) = mul128(JUMP_HI, JUMP_LO, 0, jumps)
+        g.advance(h, l)
+        g
+
+    @inline
+    fn step(&mut self) -> void:
+        # state·CHEAP + inc, the multiplier's high word being zero.
+        hi := mul_hi(self.state_lo, CHEAP).wrapping_add(self.state_hi.wrapping_mul(CHEAP))
+        lo := self.state_lo.wrapping_mul(CHEAP)
+        let (sh, sl) = add128(hi, lo, self.inc_hi, self.inc_lo)
+        self.state_hi = sh
+        self.state_lo = sl
+
+impl BitGenerator for Pcg64Dxsm:
+    fn next_u64(&mut self) -> u64:
+        # DXSM reads the state before stepping.
+        let hi = self.state_hi
+        lo := self.state_lo | 1
+        hi = hi ^ (hi >> 32)
+        hi = hi.wrapping_mul(CHEAP)
+        hi = hi ^ (hi >> 48)
+        hi = hi.wrapping_mul(lo)
+        self.step()
+        hi
+
+    fn next_u32(&mut self) -> u32:
+        if self.has_u32:
+            self.has_u32 = false
+            return self.spare
+        v := self.next_u64()
+        self.has_u32 = true
+        self.spare = u32(v >> 32)
+        u32(v)
+
+    fn from_sequence(seq: SeedSequence) -> Pcg64Dxsm:
+        Pcg64Dxsm::new(seq)
+
+    fn spawn_sequences(&mut self, n: usize) -> List[SeedSequence]:
+        self.seq.spawn(n)
+
+# (seq << 1) | 1 over 128 bits.
+fn odd_increment(hi: u64, lo: u64) -> (u64, u64):
+    ((hi << 1) | (lo >> 63), (lo << 1) | 1)
+
+# The high word of a·b.
+@inline
+pub fn mul_hi(a: u64, b: u64) -> u64:
+    mask := u64(0xFFFFFFFF)
+    a0 := a & mask
+    a1 := a >> 32
+    b0 := b & mask
+    b1 := b >> 32
+    w0 := a0 * b0
+    t := a1 * b0 + (w0 >> 32)
+    w1 := (t & mask) + a0 * b1
+    a1 * b1 + (t >> 32) + (w1 >> 32)
+
+# a·b mod 2¹²⁸.
+@inline
+fn mul128(ah: u64, al: u64, bh: u64, bl: u64) -> (u64, u64):
+    hi := mul_hi(al, bl).wrapping_add(ah.wrapping_mul(bl)).wrapping_add(al.wrapping_mul(bh))
+    (hi, al.wrapping_mul(bl))
+
+# a + b mod 2¹²⁸.
+@inline
+fn add128(ah: u64, al: u64, bh: u64, bl: u64) -> (u64, u64):
+    lo := al.wrapping_add(bl)
+    carry := if lo < al: u64(1) else: u64(0)
+    (ah.wrapping_add(bh).wrapping_add(carry), lo)
+
+# The LCG state·mult + plus applied `delta` times, by squaring (Brown's
+# method, as NumPy's `pcg_advance_lcg_128`).
+fn advance_lcg(
+    sh: u64,
+    sl: u64,
+    dh: u64,
+    dl: u64,
+    mh: u64,
+    ml: u64,
+    ph: u64,
+    pl: u64,
+) -> (u64, u64):
+    let (acc_mh, acc_ml) = (u64(0), u64(1))
+    let (acc_ph, acc_pl) = (u64(0), u64(0))
+    let (cur_mh, cur_ml) = (mh, ml)
+    let (cur_ph, cur_pl) = (ph, pl)
+    let (delta_h, delta_l) = (dh, dl)
+    while delta_h > 0 || delta_l > 0:
+        if delta_l & 1 == 1:
+            let (m1, m0) = mul128(acc_mh, acc_ml, cur_mh, cur_ml)
+            acc_mh = m1
+            acc_ml = m0
+            let (t1, t0) = mul128(acc_ph, acc_pl, cur_mh, cur_ml)
+            let (p1, p0) = add128(t1, t0, cur_ph, cur_pl)
+            acc_ph = p1
+            acc_pl = p0
+        let (s1, s0) = add128(cur_mh, cur_ml, 0, 1)
+        let (q1, q0) = mul128(s1, s0, cur_ph, cur_pl)
+        cur_ph = q1
+        cur_pl = q0
+        let (c1, c0) = mul128(cur_mh, cur_ml, cur_mh, cur_ml)
+        cur_mh = c1
+        cur_ml = c0
+        delta_l = (delta_l >> 1) | (delta_h << 63)
+        delta_h = delta_h >> 1
+    let (r1, r0) = mul128(acc_mh, acc_ml, sh, sl)
+    add128(r1, r0, acc_ph, acc_pl)

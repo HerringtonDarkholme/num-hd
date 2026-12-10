@@ -1,5 +1,27 @@
-## Seeded, reproducible generators (PCG64 and a stream splitter) and sampling from common distributions. Pure: the state is a value, not the `Random` capability.
+## Seeded, reproducible random numbers: NumPy's `numpy.random.Generator`,
+## stream for stream.
 ##
-## Counterpart: `numpy.random`.
+## Counterpart: `numpy.random`. A seed gives the numbers NumPy gives:
+## `default_rng(42).standard_normal()` here equals
+## `np.random.default_rng(42).standard_normal()`, and so does every other
+## distribution, because the bit generators (PCG64 and PCG64DXSM), the
+## seeding (`SeedSequence`) and each sampling algorithm are NumPy's. Floats
+## agree to a few ulps, where libm functions round differently.
 ##
-## Not started. The plan is in docs/DESIGN.md at the repository root.
+## Pure: the state is a value, never the `Random` capability or a global.
+## Copy a generator to replay it; `spawn` gives independent children.
+##
+## ```hd
+## use pkg.{default_rng}
+##
+## let mut rng = default_rng(42)
+## x := rng.standard_normal()
+## die := rng.integers(1, 6, true)
+## assert(die >= 1 && die <= 6)
+## # The same seed replays the same stream.
+## assert_equal(default_rng(42).standard_normal(), x)
+## ```
+
+pub use self.bits.{BitGenerator, Pcg64, Pcg64Dxsm}
+pub use self.generator.{Generator, default_rng}
+pub use self.seed.{SeedSequence}

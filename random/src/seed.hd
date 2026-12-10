@@ -1,0 +1,134 @@
+## Turning a seed into well-mixed generator state, and splitting one seed
+## into independent child seeds: NumPy's `SeedSequence`, word for word,
+## so `Pcg64::from_seed(s)` starts where `np.random.PCG64(s)` does.
+
+use std.contract.require
+
+POOL_SIZE := 4
+INIT_A := u32(0x43b0d7e5)
+MULT_A := u32(0x931e8875)
+INIT_B := u32(0x8b51f9dd)
+MULT_B := u32(0x58f38ded)
+MIX_MULT_L := u32(0xca01f9dd)
+MIX_MULT_R := u32(0x4973f715)
+
+## A seed's entropy, mixed into a pool of four 32-bit words, and the path
+## of spawns that led to it (NumPy's `SeedSequence`).
+@derive(Eq, Debug)
+pub struct SeedSequence:
+    entropy: List[u32]
+    spawn_key: List[u32]
+    pool: List[u32]
+    children: u32
+
+impl SeedSequence:
+    ## The sequence for an integer seed, as `SeedSequence(seed)`.
+    pub fn new(seed: u64) -> SeedSequence:
+        SeedSequence::from_words(int_words(seed))
+
+    ## The sequence for several integer seeds, as `SeedSequence([a, b,
+    ## ...])`: each is split into 32-bit words on its own.
+    pub fn from_seeds(seeds: &List[u64]) -> SeedSequence:
+        let mut words: List[u32] = []
+        for s in seeds:
+            for w in int_words(s):
+                words.push(w)
+        SeedSequence::from_words(words)
+
+    ## The sequence for raw 32-bit entropy words, as
+    ## `SeedSequence(np.array(words, dtype=np.uint32))`. A seed larger
+    ## than 64 bits is its words, least significant first.
+    pub fn from_words(entropy: List[u32]) -> SeedSequence:
+        SeedSequence::with_key(entropy, [], 0)
+
+    fn with_key(entropy: List[u32], spawn_key: List[u32], children: u32) -> SeedSequence:
+        let mut assembled = entropy
+        if spawn_key.len() > 0:
+            # Pad the run entropy to the pool size so spawn keys can't
+            # collide with longer seeds.
+            while assembled.len() < POOL_SIZE:
+                assembled.push(0u32)
+            for w in spawn_key:
+                assembled.push(w)
+        SeedSequence { entropy, spawn_key, pool: mix_entropy(&assembled), children }
+
+    ## The spawn path: child `i` of child `j` has key `[j, i]`.
+    pub fn spawn_key(&self) -> List[u32]:
+        self.spawn_key
+
+    ## `n` 32-bit words of state drawn from the pool
+    ## (`generate_state(n, np.uint32)`).
+    pub fn generate_state(&self, n: usize) -> List[u32]:
+        let hash = INIT_B
+        let mut out: List[u32] = []
+        out.reserve(n)
+        for i in 0..n:
+            let v = self.pool[i % POOL_SIZE] ^ hash
+            hash = hash.wrapping_mul(MULT_B)
+            v = v.wrapping_mul(hash)
+            out.push(v ^ (v >> 16))
+        out
+
+    ## `n` 64-bit words, each two 32-bit words little end first
+    ## (`generate_state(n, np.uint64)`).
+    pub fn generate_state64(&self, n: usize) -> List[u64]:
+        w := self.generate_state(2 * n)
+        [for i in 0..n => u64(w[2 * i]) | (u64(w[2 * i + 1]) << 32)]
+
+    ## `n` children with keys `spawn_key + [i]`, counting on from the
+    ## children already spawned, as `spawn(n)`.
+    pub fn spawn(&mut self, n: usize) -> List[SeedSequence]:
+        let mut out: List[SeedSequence] = []
+        for i in 0..n:
+            let mut key = self.spawn_key
+            key.push(self.children + u32(i))
+            out.push(SeedSequence::with_key(self.entropy, key, 0))
+        self.children += u32(n)
+        out
+
+# A non-negative integer as 32-bit words, least significant first; zero
+# is one word.
+fn int_words(seed: u64) -> List[u32]:
+    if seed == 0:
+        return [0u32]
+    let mut words: List[u32] = []
+    let s = seed
+    while s > 0:
+        words.push(u32(s))
+        s = s >> 32
+    words
+
+fn mix_entropy(entropy: &List[u32]) -> List[u32]:
+    require("entropy fits the pool or extends it"):
+        POOL_SIZE >= 1
+    let hash = INIT_A
+    let mut pool = [for _ in 0..POOL_SIZE => 0u32]
+    for i in 0..POOL_SIZE:
+        let (v, h) = hashmix(if i < entropy.len(): entropy[i] else: 0u32, hash)
+        pool[i] = v
+        hash = h
+    # Mix every word into every other, so late words reach early ones.
+    for src in 0..POOL_SIZE:
+        for dst in 0..POOL_SIZE:
+            if src != dst:
+                let (v, h) = hashmix(pool[src], hash)
+                hash = h
+                pool[dst] = mix(pool[dst], v)
+    # Entropy beyond the pool, each word mixed into each pool word.
+    for src in POOL_SIZE..entropy.len():
+        for dst in 0..POOL_SIZE:
+            let (v, h) = hashmix(entropy[src], hash)
+            hash = h
+            pool[dst] = mix(pool[dst], v)
+    pool
+
+# Returns the mixed value and the next hash constant.
+fn hashmix(value: u32, hash: u32) -> (u32, u32):
+    let v = value ^ hash
+    next := hash.wrapping_mul(MULT_A)
+    v = v.wrapping_mul(next)
+    (v ^ (v >> 16), next)
+
+fn mix(x: u32, y: u32) -> u32:
+    r := MIX_MULT_L.wrapping_mul(x).wrapping_sub(MIX_MULT_R.wrapping_mul(y))
+    r ^ (r >> 16)

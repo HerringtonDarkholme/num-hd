@@ -1,0 +1,26 @@
+# Usage, and the error a draw can return.
+
+use dep.linalg.{LinalgError, Matrix}
+use pkg.{Generator, Pcg64Dxsm, SeedSequence, default_rng}
+
+it("independent streams for workers, from one seed"):
+    let mut root = default_rng(2026)
+    let mut workers = root.spawn(4)
+    sums := [for w in 0..4 => workers[w].normal(0.0, 1.0) + workers[w].normal(0.0, 1.0)]
+    # Spawning again from the same seed gives the same workers.
+    let mut again = default_rng(2026).spawn(4)
+    for w in 0..4:
+        assert_equal(again[w].normal(0.0, 1.0) + again[w].normal(0.0, 1.0), sums[w])
+
+it("PCG64DXSM from a seed sequence, and a list built by a comprehension"):
+    let mut g = Generator::new(Pcg64Dxsm::new(SeedSequence::from_seeds(&[1, 2, 3])))
+    xs := [for _ in 0..1000 => g.uniform(10.0, 20.0)]
+    for x in xs:
+        assert(x >= 10.0 && x < 20.0)
+
+it("a covariance that is not positive definite is an error"):
+    let mut g = default_rng(1)
+    cov := Matrix::from_list(2, 2, [1.0, 2.0, 2.0, 1.0])
+    match g.multivariate_normal(&[0.0, 0.0], &cov):
+        .Err(e) => assert_equal(e, LinalgError.NotPositiveDefinite)
+        .Ok(x) => assert(false, reason="got ${debug(x)}")

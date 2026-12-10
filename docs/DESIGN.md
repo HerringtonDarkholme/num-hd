@@ -12,7 +12,9 @@ loudness across the same ecosystems),
 Julia's arrays), [research/special.md](research/special.md) (Cephes,
 Boost.Math, SciPy and statrs) and [research/linalg.md](research/linalg.md)
 (LAPACK through NumPy and SciPy, nalgebra, faer, gonum, JAMA) and
-[research/poly.md](research/poly.md) (numpy.polynomial, Chebfun, Boost). The other
+[research/poly.md](research/poly.md) (numpy.polynomial, Chebfun, Boost) and
+[research/random.md](research/random.md) (NumPy, Rust's rand, Julia, Go,
+JAX and C++ random numbers). The other
 packages have no research notes yet; each gets them before its design is
 settled.
 
@@ -31,7 +33,7 @@ package.
 |---|---|---|---|---|
 | Foundation | `complex` | `Complex[T]`, `Real` | built-in `complex` | done; meant to move into std ([hd-lang#3013](https://github.com/HerringtonDarkholme/hd-lang/issues/3013)) |
 | Foundation | `ndarray` | n-d array: shape, strides, views, broadcasting, element-wise ops, reductions, apply a kernel along an axis | `numpy.ndarray` | done: views, broadcasting, operators, reductions, lane kernels; no fancy indexing yet |
-| Foundation | `random` | seeded generators (PCG64), distribution sampling; state is a value | `numpy.random` | not started |
+| Foundation | `random` | seeded generators (PCG64), distribution sampling; state is a value | `numpy.random` | done: NumPy's streams exactly: `SeedSequence`, PCG64 and PCG64DXSM, 31 scalar distributions, multinomial, Dirichlet, multivariate normal, shuffle and `choice` |
 | Foundation | `special` | gamma, beta, erf, Bessel, incomplete gamma/beta, ... | `scipy.special` | done: gamma family, erf and inverses, incomplete gamma/beta, I₀ I₁ J₀ J₁, logistic; f64 only |
 | Foundation | `fft` | complex and real FFT, plans; later DCT/DST | `scipy.fft`, `numpy.fft` | done: plans, mixed radix 2/3/4/5, Bluestein, real FFT, norms; no SIMD path yet |
 | Foundation | `linalg` | dense linear algebra on buffers with shape and stride | `scipy.linalg`, `numpy.linalg` | done: `Matrix[T]`, LU, Cholesky, QR, least squares, symmetric eigen, general eigenvalues, SVD, pinv, norms; real matrices only |
@@ -61,9 +63,10 @@ Every member's `hd.toml` already declares these, so hd checks the graph
 has no cycles. Arrows point at what a package uses.
 
 ```
-complex   ndarray   random   special          (no dependencies)
+complex   ndarray   special                   (no dependencies)
 fft ─→ complex
 linalg ─→ complex
+random ─→ linalg
 poly ─→ complex, linalg
 signal ─→ complex, fft, linalg, poly, special
 optimize, integrate, interpolate, spatial, sparse ─→ linalg
@@ -407,6 +410,64 @@ welch, periodogram, hilbert, detrend
   `coherence`, `oaconvolve`, `decimate`, `savgol_filter`, `medfilt`,
   `find_peaks`, waveforms, and loudness (BS.1770), which belongs with
   the media libraries.
+
+### `random`: what was built
+
+Research: [research/random.md](research/random.md).
+
+```
+SeedSequence: new, from_seeds, from_words, generate_state, generate_state64, spawn
+BitGenerator (trait): next_u64, next_u32, from_sequence, spawn_sequences
+Pcg64, Pcg64Dxsm: from_seed, new, state, advance, jumped
+Generator[B < BitGenerator], default_rng: random, random_f32, uniform,
+  integers, bytes, spawn
+  normal, standard_normal, exponential, standard_exponential, gamma,
+  standard_gamma, beta, chisquare, noncentral_chisquare, f, noncentral_f,
+  standard_t, standard_cauchy, lognormal, laplace, logistic, gumbel,
+  weibull, pareto, power, rayleigh, wald, vonmises, triangular
+  poisson, binomial, negative_binomial, geometric, hypergeometric, zipf,
+  logseries
+  multinomial, dirichlet, multivariate_normal
+  shuffle, permutation, choice, choice_weighted
+```
+
+- **NumPy's numbers, from the same seed.** The seeding, both bit
+  generators and every sampler are ports of NumPy 2.5.5's C, tables
+  included (generated from NumPy's sources by
+  `reference/random_tables.py`). Integer results equal NumPy's; floats
+  agree to 4 ulps, except von Mises, where `acos` near ±1 turns a
+  one-ulp `cos` difference into 1e-14.
+- **NumPy's own arm64 build rounds differently.** Its wheel fuses
+  `n*r + r` in BTPE into an FMA, which moves the binomial's mode for
+  some (n, p). hd follows the C source, one rounding per operation. The
+  fixture script checks those rows against a Python port of that source
+  and records where NumPy's build differs (2 of 20 multinomial rows).
+- **State is a value.** No globals and no effects: copy a generator to
+  replay it, `spawn` for independent children (NumPy's spawn tree).
+  `Generator` is generic over its bit generator, so draws dispatch
+  statically.
+- **Methods, not `size=`.** Arrays of draws come from comprehensions,
+  `[for _ in 0..n => g.normal(0.0, 1.0)]`, which draw the same values
+  NumPy's fills do.
+- **Tests:** NumPy fixtures for seeding, both bit generators (including
+  advance and jumped), each distribution over its algorithm's branches
+  (BTPE, PTRS, HRUA, the gamma and beta paths), and the multivariate and
+  permutation methods. Properties check jump-ahead against stepping,
+  integer bounds at the 32/64-bit switch, distinctness without
+  replacement, and 27 sample means within five standard errors.
+- **Speed** (ms per 1M draws, hd release vs NumPy 2.5.5): raw PCG64
+  4.9 vs 4.0; `random` 6.2 vs 3.9; `standard_normal` 14.2 vs 4.4;
+  `standard_exponential` 8.6 vs 4.5; gamma(2.5) 34 vs 11; `integers`
+  19.8 vs 2.1; poisson(30) 80 vs 34; binomial 59 vs 28. NumPy fills a
+  buffer in one C loop; hd pays a call per draw. Two hd costs dominate:
+  the emulated 64×64 high multiply, 5.0 ns of a 5.3 ns draw
+  ([hd-lang#3023](https://github.com/HerringtonDarkholme/hd-lang/issues/3023)),
+  and `require`, which allocates its closure even in release builds
+  ([hd-lang#3022](https://github.com/HerringtonDarkholme/hd-lang/issues/3022))
+  and is 14 of `integers`' 19.8 ns.
+- **Not built:** the legacy `RandomState` and MT19937, Philox and
+  SFC64, `multivariate_hypergeometric`, `permuted`, the `out=` and
+  `dtype=` variants, and f32 ziggurats.
 
 ## Principles
 

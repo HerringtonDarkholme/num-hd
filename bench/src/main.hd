@@ -1,6 +1,7 @@
 use dep.fft.{Complex, Fft, Planner, RealFft, zeros}
 use dep.linalg.{Matrix, eigh, eigvals, inv, qr, solve, svd}
 use dep.ndarray.{Array, arange}
+use dep.random.{BitGenerator, Generator, Pcg64Dxsm, default_rng}
 use dep.signal.{Method, Mode, butter, convolve, filtfilt, lfilter, resample_poly, sosfilt, welch}
 use std.collections.UniqList
 use std.simd.Simd
@@ -218,7 +219,33 @@ fn signal_bench() -> void $ Clock + Console:
     best("sig resample 160/147", 5, fn(): resample_poly(&x, 160, 147)[5])
     best("sig welch 1M        ", 5, fn(): welch(&x, 48000.0)._1[5])
 
+# 1M draws from one generator each; the result is the last draw.
+fn random_bench() -> void $ Clock + Console:
+    n := 1_000_000
+    let mut g = default_rng(42)
+    best("rng raw u64 1M      ", 5, fn():
+        let s = u64(0)
+        for _ in 0..n:
+            s = s ^ g.next_u64()
+        f64(s >> 11)
+    )
+    let mut d = Generator::new(Pcg64Dxsm::from_seed(42))
+    best("rng dxsm raw 1M     ", 5, fn():
+        let s = u64(0)
+        for _ in 0..n:
+            s = s ^ d.next_u64()
+        f64(s >> 11)
+    )
+    best("rng random 1M       ", 5, fn(): [for _ in 0..n => g.random()][n - 1])
+    best("rng normal 1M       ", 5, fn(): [for _ in 0..n => g.standard_normal()][n - 1])
+    best("rng exponential 1M  ", 5, fn(): [for _ in 0..n => g.standard_exponential()][n - 1])
+    best("rng gamma(2.5) 1M   ", 5, fn(): [for _ in 0..n => g.standard_gamma(2.5)][n - 1])
+    best("rng integers 1M     ", 5, fn(): f64([for _ in 0..n => g.integers(0, 1000)][n - 1]))
+    best("rng poisson(30) 1M  ", 5, fn(): f64([for _ in 0..n => g.poisson(30.0)][n - 1]))
+    best("rng binomial 1M     ", 5, fn(): f64([for _ in 0..n => g.binomial(1000, 0.4)][n - 1]))
+
 pub fn main() -> void $ Clock + Console:
+    random_bench()
     fft_bench()
     ndarray_bench()
     linalg_bench()

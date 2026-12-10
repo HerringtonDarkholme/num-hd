@@ -1,0 +1,1022 @@
+## `Generator`: sampling from distributions on top of a bit generator,
+## NumPy's `numpy.random.Generator` algorithm for algorithm, so the same
+## seed gives the same numbers.
+
+use dep.linalg.{LinalgError, Matrix, cholesky}
+use std.cmp.{max, min}
+use std.contract.require
+use pkg.bits.{BitGenerator, Pcg64, mul_hi}
+use pkg.seed.SeedSequence
+use pkg.tables.{exp_r, fe, fi, ke, ki, logfact, logfact_len, nor_inv_r, nor_r, we, wi}
+
+## Draws from distributions, given a bit generator. The state is a
+## value: copy it to replay a stream, `spawn` for independent ones.
+@derive(Eq, Debug)
+pub struct Generator[B < BitGenerator]:
+    bits: B
+
+## A PCG64 generator for an integer seed: the stream of
+## `np.random.default_rng(seed)`.
+pub fn default_rng(seed: u64) -> Generator[Pcg64]:
+    Generator { bits: Pcg64::from_seed(seed) }
+
+impl[B < BitGenerator] Generator[B]:
+    pub fn new(bits: B) -> Generator[B]:
+        Generator { bits }
+
+    ## The generator for a seed sequence.
+    pub fn from_sequence(seq: SeedSequence) -> Generator[B]:
+        Generator { bits: B::from_sequence(seq) }
+
+    ## The bit generator, to read or jump its state.
+    pub fn bit_generator(&self) -> B:
+        self.bits
+
+    ## `n` independent generators from child seed sequences, as
+    ## `spawn(n)`. Calling it again gives new children.
+    pub fn spawn(&mut self, n: usize) -> List[Generator[B]]:
+        [for s in self.bits.spawn_sequences(n) => Generator { bits: B::from_sequence(s) }]
+
+    ## 64 raw bits.
+    pub fn next_u64(&mut self) -> u64:
+        self.bits.next_u64()
+
+    # ---- uniform ----
+
+    ## Uniform on [0, 1), from the top 53 bits of a 64-bit draw (`random()`).
+    pub fn random(&mut self) -> f64:
+        f64(self.bits.next_u64() >> 11) * (1.0 / 9007199254740992.0)
+
+    ## Uniform on [0, 1) in f32, from 24 bits of a 32-bit draw
+    ## (`random(dtype=np.float32)`).
+    pub fn random_f32(&mut self) -> f32:
+        f32(self.bits.next_u32() >> 8) * (f32(1.0) / f32(16777216.0))
+
+    ## Uniform on [low, high) (`uniform(low, high)`).
+    pub fn uniform(&mut self, low: f64 = 0.0, high: f64 = 1.0) -> f64:
+        range := high - low
+        require("high − low is finite and non-negative"):
+            range.is_finite() && range >= 0.0
+        low + range * self.random()
+
+    ## A uniform integer in [low, high), or [low, high] with `endpoint`
+    ## (`integers(low, high, endpoint=endpoint)`). Lemire's method on 32
+    ## bits when the range fits, else on 64, as NumPy does.
+    pub fn integers(&mut self, low: i64, high: i64, endpoint: bool = false) -> i64:
+        require("low < high, or low ≤ high with endpoint"):
+            low < high || (endpoint && low == high)
+        top := if endpoint: high else: high - 1
+        span := u64(top).wrapping_sub(u64(low))
+        i64(u64(low).wrapping_add(self.bounded(span)))
+
+    ## `n` random bytes (`bytes(n)`), from 32-bit draws.
+    pub fn bytes(&mut self, n: usize) -> List[u8]:
+        let mut out: List[u8] = []
+        out.reserve(n)
+        while out.len() < n:
+            w := self.bits.next_u32()
+            for k in 0..4:
+                if out.len() < n:
+                    out.push(u8(w >> (8 * u32(k))))
+        out
+
+    # A uniform integer in [0, span] (NumPy's `random_bounded_uint64`
+    # with Lemire's method).
+    fn bounded(&mut self, span: u64) -> u64:
+        if span == 0:
+            return 0
+        if span <= u64(0xFFFFFFFF):
+            if span == u64(0xFFFFFFFF):
+                return u64(self.bits.next_u32())
+            return u64(self.lemire32(u32(span)))
+        if span == u64(0xFFFFFFFFFFFFFFFF):
+            return self.bits.next_u64()
+        self.lemire64(span)
+
+    fn lemire32(&mut self, span: u32) -> u32:
+        excl := u64(span) + 1
+        let m = u64(self.bits.next_u32()) * excl
+        let left = u32(m)
+        if u64(left) < excl:
+            threshold := (u32(0xFFFFFFFF) - span) % u32(excl)
+            while left < threshold:
+                m = u64(self.bits.next_u32()) * excl
+                left = u32(m)
+        u32(m >> 32)
+
+    fn lemire64(&mut self, span: u64) -> u64:
+        excl := span + 1
+        let x = self.bits.next_u64()
+        let left = x.wrapping_mul(excl)
+        if left < excl:
+            threshold := (u64(0xFFFFFFFFFFFFFFFF) - span) % excl
+            while left < threshold:
+                x = self.bits.next_u64()
+                left = x.wrapping_mul(excl)
+        mul_hi(x, excl)
+
+    # A uniform integer in [0, max] by masked rejection (NumPy's
+    # `random_interval`, used by shuffling and the hypergeometric).
+    fn interval(&mut self, max: u64) -> u64:
+        if max == 0:
+            return 0
+        let mask = max
+        mask = mask | (mask >> 1)
+        mask = mask | (mask >> 2)
+        mask = mask | (mask >> 4)
+        mask = mask | (mask >> 8)
+        mask = mask | (mask >> 16)
+        mask = mask | (mask >> 32)
+        if max <= u64(0xFFFFFFFF):
+            while true:
+                v := u64(self.bits.next_u32()) & mask
+                if v <= max:
+                    return v
+        while true:
+            v := self.bits.next_u64() & mask
+            if v <= max:
+                return v
+
+    # ---- normal and exponential, by ziggurat ----
+
+    ## The standard normal (`standard_normal()`), by NumPy's 256-strip
+    ## ziggurat.
+    pub fn standard_normal(&mut self) -> f64:
+        while true:
+            let r = self.bits.next_u64()
+            idx := usize(r & 0xff)
+            r = r >> 8
+            negative := r & 1 == 1
+            rabs := (r >> 1) & u64(0x000FFFFFFFFFFFFF)
+            let x = f64(rabs) * wi(idx)
+            if negative:
+                x = -x
+            if rabs < ki(idx):
+                return x
+            if idx == 0:
+                # The tail beyond r, by Marsaglia's method.
+                while true:
+                    xx := -nor_inv_r() * (-self.random()).ln_1p()
+                    yy := -(-self.random()).ln_1p()
+                    if yy + yy > xx * xx:
+                        return if (rabs >> 8) & 1 == 1: -(nor_r() + xx) else: nor_r() + xx
+            else:
+                if (fi(idx - 1) - fi(idx)) * self.random() + fi(idx) < (-0.5 * x * x).exp():
+                    return x
+
+    ## Normal with mean `loc` and standard deviation `scale`.
+    pub fn normal(&mut self, loc: f64 = 0.0, scale: f64 = 1.0) -> f64:
+        require("scale ≥ 0"):
+            scale >= 0.0
+        loc + scale * self.standard_normal()
+
+    ## The standard exponential (`standard_exponential()`), by ziggurat.
+    pub fn standard_exponential(&mut self) -> f64:
+        while true:
+            let ri = self.bits.next_u64() >> 3
+            idx := usize(ri & 0xff)
+            ri = ri >> 8
+            x := f64(ri) * we(idx)
+            if ri < ke(idx):
+                return x
+            if idx == 0:
+                return exp_r() - (-self.random()).ln_1p()
+            if (fe(idx - 1) - fe(idx)) * self.random() + fe(idx) < (-x).exp():
+                return x
+
+    ## Exponential with mean `scale`.
+    pub fn exponential(&mut self, scale: f64 = 1.0) -> f64:
+        require("scale ≥ 0"):
+            scale >= 0.0
+        scale * self.standard_exponential()
+
+    # ---- continuous ----
+
+    ## Gamma with shape k and scale 1 (`standard_gamma(shape)`):
+    ## Marsaglia–Tsang for k ≥ 1, Ahrens–Dieter's rejection below.
+    pub fn standard_gamma(&mut self, shape: f64) -> f64:
+        require("shape ≥ 0"):
+            shape >= 0.0
+        if shape == 1.0:
+            return self.standard_exponential()
+        if shape == 0.0:
+            return 0.0
+        if shape < 1.0:
+            while true:
+                u := self.random()
+                v := self.standard_exponential()
+                if u <= 1.0 - shape:
+                    x := u.powf(1.0 / shape)
+                    if x <= v:
+                        return x
+                else:
+                    y := -((1.0 - u) / shape).ln()
+                    x := (1.0 - shape + shape * y).powf(1.0 / shape)
+                    if x <= v + y:
+                        return x
+        b := shape - 1.0 / 3.0
+        c := 1.0 / (9.0 * b).sqrt()
+        while true:
+            let x = self.standard_normal()
+            let v = 1.0 + c * x
+            while v <= 0.0:
+                x = self.standard_normal()
+                v = 1.0 + c * x
+            v = v * v * v
+            u := self.random()
+            if u < 1.0 - 0.0331 * (x * x) * (x * x):
+                return b * v
+            if u.ln() < 0.5 * x * x + b * (1.0 - v + v.ln()):
+                return b * v
+
+    pub fn gamma(&mut self, shape: f64, scale: f64 = 1.0) -> f64:
+        require("scale ≥ 0"):
+            scale >= 0.0
+        scale * self.standard_gamma(shape)
+
+    ## Beta(a, b): Jöhnk's method when both are at most 1, else a ratio of
+    ## gammas.
+    pub fn beta(&mut self, a: f64, b: f64) -> f64:
+        require("a > 0 and b > 0"):
+            a > 0.0 && b > 0.0
+        if a <= 1.0 && b <= 1.0:
+            if a < 3.0e-103 && b < 3.0e-103:
+                u := self.random()
+                return if (a + b) * u < a: 1.0 else: 0.0
+            while true:
+                u := self.random()
+                v := self.random()
+                x := u.powf(1.0 / a)
+                y := v.powf(1.0 / b)
+                xpy := x + y
+                if xpy <= 1.0 && u + v > 0.0:
+                    if x > 0.0 && y > 0.0:
+                        return x / xpy
+                    # Both underflowed: work in logs.
+                    delta := u.ln() / a - v.ln() / b
+                    if delta > 0.0:
+                        return (-(-delta).exp().ln_1p()).exp()
+                    return (delta - delta.exp().ln_1p()).exp()
+        ga := self.standard_gamma(a)
+        gb := self.standard_gamma(b)
+        ga / (ga + gb)
+
+    pub fn chisquare(&mut self, df: f64) -> f64:
+        require("df > 0"):
+            df > 0.0
+        2.0 * self.standard_gamma(df / 2.0)
+
+    pub fn noncentral_chisquare(&mut self, df: f64, nonc: f64) -> f64:
+        require("df > 0 and nonc ≥ 0"):
+            df > 0.0 && (nonc >= 0.0 || nonc.is_nan())
+        if nonc.is_nan():
+            return nonc
+        if nonc == 0.0:
+            return self.chisquare(df)
+        if df > 1.0:
+            chi2 := self.chisquare(df - 1.0)
+            n := self.standard_normal() + nonc.sqrt()
+            return chi2 + n * n
+        i := self.poisson(nonc / 2.0)
+        self.chisquare(df + 2.0 * f64(i))
+
+    ## Snedecor's F (`f(dfnum, dfden)`).
+    pub fn f(&mut self, dfnum: f64, dfden: f64) -> f64:
+        require("dfnum > 0 and dfden > 0"):
+            dfnum > 0.0 && dfden > 0.0
+        num := self.chisquare(dfnum) * dfden
+        den := self.chisquare(dfden) * dfnum
+        num / den
+
+    pub fn noncentral_f(&mut self, dfnum: f64, dfden: f64, nonc: f64) -> f64:
+        require("dfnum > 0, dfden > 0 and nonc ≥ 0"):
+            dfnum > 0.0 && dfden > 0.0 && nonc >= 0.0
+        t := self.noncentral_chisquare(dfnum, nonc) * dfden
+        t / (self.chisquare(dfden) * dfnum)
+
+    pub fn standard_t(&mut self, df: f64) -> f64:
+        require("df > 0"):
+            df > 0.0
+        num := self.standard_normal()
+        den := self.standard_gamma(df / 2.0)
+        (df / 2.0).sqrt() * num / den.sqrt()
+
+    pub fn standard_cauchy(&mut self) -> f64:
+        a := self.standard_normal()
+        b := self.standard_normal()
+        a / b
+
+    pub fn lognormal(&mut self, mean: f64 = 0.0, sigma: f64 = 1.0) -> f64:
+        self.normal(mean, sigma).exp()
+
+    pub fn laplace(&mut self, loc: f64 = 0.0, scale: f64 = 1.0) -> f64:
+        require("scale ≥ 0"):
+            scale >= 0.0
+        while true:
+            u := self.random()
+            if u >= 0.5:
+                return loc - scale * (2.0 - u - u).ln()
+            if u > 0.0:
+                return loc + scale * (u + u).ln()
+
+    pub fn logistic(&mut self, loc: f64 = 0.0, scale: f64 = 1.0) -> f64:
+        require("scale ≥ 0"):
+            scale >= 0.0
+        while true:
+            u := self.random()
+            if u > 0.0:
+                return loc + scale * (u / (1.0 - u)).ln()
+
+    pub fn gumbel(&mut self, loc: f64 = 0.0, scale: f64 = 1.0) -> f64:
+        require("scale ≥ 0"):
+            scale >= 0.0
+        while true:
+            u := 1.0 - self.random()
+            if u < 1.0:
+                return loc - scale * (-u.ln()).ln()
+
+    pub fn weibull(&mut self, a: f64) -> f64:
+        require("a ≥ 0"):
+            a >= 0.0
+        if a == 0.0:
+            return 0.0
+        self.standard_exponential().powf(1.0 / a)
+
+    ## Pareto II (Lomax) with shape `a`, as NumPy's `pareto`: add 1 and
+    ## multiply by the scale for the classical Pareto.
+    pub fn pareto(&mut self, a: f64) -> f64:
+        require("a > 0"):
+            a > 0.0
+        (self.standard_exponential() / a).exp_m1()
+
+    pub fn power(&mut self, a: f64) -> f64:
+        require("a > 0"):
+            a > 0.0
+        (-(-self.standard_exponential()).exp_m1()).powf(1.0 / a)
+
+    pub fn rayleigh(&mut self, scale: f64 = 1.0) -> f64:
+        require("scale ≥ 0"):
+            scale >= 0.0
+        scale * (2.0 * self.standard_exponential()).sqrt()
+
+    ## The inverse Gaussian (`wald(mean, scale)`).
+    pub fn wald(&mut self, mean: f64, scale: f64) -> f64:
+        require("mean > 0 and scale > 0"):
+            mean > 0.0 && scale > 0.0
+        let y = self.standard_normal()
+        y = mean * y * y
+        d := 1.0 + (1.0 + 4.0 * scale / y).sqrt()
+        x := mean * (1.0 - 2.0 / d)
+        u := self.random()
+        if u <= mean / (mean + x): x else: mean * mean / x
+
+    ## Von Mises on [−π, π) with mode `mu` and concentration `kappa`
+    ## (Best–Fisher).
+    pub fn vonmises(&mut self, mu: f64, kappa: f64) -> f64:
+        require("kappa ≥ 0"):
+            kappa >= 0.0 || kappa.is_nan()
+        pi := f64::pi()
+        if kappa.is_nan():
+            return kappa
+        if kappa < 1.0e-8:
+            return pi * (2.0 * self.random() - 1.0)
+        let s = 0.0
+        if kappa < 1.0e-5:
+            s = 1.0 / kappa + kappa
+        else:
+            if kappa <= 1.0e6:
+                r := 1.0 + (1.0 + 4.0 * kappa * kappa).sqrt()
+                rho := (r - (2.0 * r).sqrt()) / (2.0 * kappa)
+                s = (1.0 + rho * rho) / (2.0 * rho)
+            else:
+                let result = mu + (1.0 / kappa).sqrt() * self.standard_normal()
+                if result < -pi:
+                    result += 2.0 * pi
+                if result > pi:
+                    result -= 2.0 * pi
+                return result
+        let w = 0.0
+        while true:
+            u := self.random()
+            z := (pi * u).cos()
+            w = (1.0 + s * z) / (s + z)
+            y := kappa * (s - w)
+            v := self.random()
+            if y * (2.0 - y) - v >= 0.0 || (y / v).ln() + 1.0 - y >= 0.0:
+                break
+        u := self.random()
+        let result = w.acos()
+        if u < 0.5:
+            result = -result
+        result += mu
+        negative := result < 0.0
+        let m = (result.abs() + pi) % (2.0 * pi) - pi
+        if negative:
+            m = -m
+        m
+
+    pub fn triangular(&mut self, left: f64, mode: f64, right: f64) -> f64:
+        require("left ≤ mode ≤ right and left < right"):
+            left <= mode && mode <= right && left < right
+        base := right - left
+        leftbase := mode - left
+        ratio := leftbase / base
+        u := self.random()
+        if u <= ratio:
+            left + (u * leftbase * base).sqrt()
+        else:
+            right - ((1.0 - u) * (right - mode) * base).sqrt()
+
+    # ---- discrete ----
+
+    ## Poisson with mean `lam`: multiplication of uniforms below 10,
+    ## Hörmann's PTRS from 10.
+    pub fn poisson(&mut self, lam: f64 = 1.0) -> i64:
+        require("0 ≤ lam ≤ the largest mean NumPy accepts"):
+            lam >= 0.0 && lam <= 9223372036854775807.0 - 9223372036854775807.0.sqrt() * 10.0
+        if lam >= 10.0:
+            return self.poisson_ptrs(lam)
+        if lam == 0.0:
+            return 0
+        enlam := (-lam).exp()
+        let x: i64 = 0
+        let prod = 1.0
+        while true:
+            prod *= self.random()
+            if prod > enlam:
+                x += 1
+            else:
+                return x
+
+    fn poisson_ptrs(&mut self, lam: f64) -> i64:
+        slam := lam.sqrt()
+        loglam := lam.ln()
+        b := 0.931 + 2.53 * slam
+        a := -0.059 + 0.02483 * b
+        invalpha := 1.1239 + 1.1328 / (b - 3.4)
+        vr := 0.9277 - 3.6224 / (b - 2.0)
+        while true:
+            u := self.random() - 0.5
+            v := self.random()
+            us := 0.5 - u.abs()
+            k := i64(((2.0 * a / us + b) * u + lam + 0.43).floor())
+            if us >= 0.07 && v <= vr:
+                return k
+            if k < 0 || (us < 0.013 && v > us):
+                continue
+            if (
+                v.ln() + invalpha.ln() - (a / (us * us) + b).ln()
+                <= -lam + f64(k) * loglam - loggam(f64(k) + 1.0)
+            ):
+                return k
+
+    ## Binomial with `n` trials of probability `p`: inversion when n·p is
+    ## at most 30, Kachitvichyanukul–Schmeiser's BTPE above.
+    pub fn binomial(&mut self, n: i64, p: f64) -> i64:
+        require("n ≥ 0 and 0 ≤ p ≤ 1"):
+            n >= 0 && p >= 0.0 && p <= 1.0
+        if n == 0 || p == 0.0:
+            return 0
+        if p <= 0.5:
+            if p * f64(n) <= 30.0:
+                return self.binomial_inversion(n, p)
+            return self.binomial_btpe(n, p)
+        q := 1.0 - p
+        if q * f64(n) <= 30.0:
+            return n - self.binomial_inversion(n, q)
+        n - self.binomial_btpe(n, q)
+
+    fn binomial_inversion(&mut self, n: i64, p: f64) -> i64:
+        q := 1.0 - p
+        qn := (f64(n) * (-p).ln_1p()).exp()
+        np := f64(n) * p
+        bound := i64(f64(n).min(np + 10.0 * (np * q + 1.0).sqrt()))
+        let x: i64 = 0
+        let px = qn
+        let u = self.random()
+        while u > px:
+            x += 1
+            if x > bound:
+                x = 0
+                px = qn
+                u = self.random()
+            else:
+                u -= px
+                px = (f64(n - x + 1) * p * px) / (f64(x) * q)
+        x
+
+    fn binomial_btpe(&mut self, n: i64, p: f64) -> i64:
+        nf := f64(n)
+        r := p.min(1.0 - p)
+        q := 1.0 - r
+        fm := nf * r + r
+        m := i64(fm.floor())
+        mf := f64(m)
+        p1 := (2.195 * (nf * r * q).sqrt() - 4.6 * q).floor() + 0.5
+        xm := mf + 0.5
+        xl := xm - p1
+        xr := xm + p1
+        c := 0.134 + 20.5 / (15.3 + mf)
+        let a = (fm - xl) / (fm - xl * r)
+        laml := a * (1.0 + a / 2.0)
+        a = (xr - fm) / (xr * q)
+        lamr := a * (1.0 + a / 2.0)
+        p2 := p1 * (1.0 + 2.0 * c)
+        p3 := p2 + c / laml
+        p4 := p3 + c / lamr
+        nrq := nf * r * q
+        let y: i64 = 0
+        while true:
+            u := self.random() * p4
+            let v = self.random()
+            if u <= p1:
+                y = i64((xm - p1 * v + u).floor())
+                break
+            if u <= p2:
+                x := xl + (u - p1) / c
+                v = v * c + 1.0 - (mf - x + 0.5).abs() / p1
+                if v > 1.0:
+                    continue
+                y = i64(x.floor())
+            else:
+                if u <= p3:
+                    y = i64((xl + v.ln() / laml).floor())
+                    if y < 0 || v == 0.0:
+                        continue
+                    v = v * (u - p2) * laml
+                else:
+                    y = i64((xr - v.ln() / lamr).floor())
+                    if y > n || v == 0.0:
+                        continue
+                    v = v * (u - p3) * lamr
+            k := (y - m).abs()
+            if !(k > 20 && f64(k) < nrq / 2.0 - 1.0):
+                # Evaluate f(y)/f(m) by its recurrence.
+                s := r / q
+                aa := s * (nf + 1.0)
+                let ff = 1.0
+                if m < y:
+                    for i in m + 1..y + 1:
+                        ff *= aa / f64(i) - s
+                else:
+                    if m > y:
+                        for i in y + 1..m + 1:
+                            ff /= aa / f64(i) - s
+                if v > ff:
+                    continue
+                break
+            kf := f64(k)
+            rho := (kf / nrq) * ((kf * (kf / 3.0 + 0.625) + 0.16666666666666666) / nrq + 0.5)
+            t := -f64(k * k) / (2.0 * nrq)
+            big_a := v.ln()
+            if big_a < t - rho:
+                break
+            if big_a > t + rho:
+                continue
+            x1 := f64(y) + 1.0
+            f1 := mf + 1.0
+            z := nf + 1.0 - mf
+            w := nf - f64(y) + 1.0
+            if (
+                big_a
+                > xm * (f1 / x1).ln() + (f64(n - m) + 0.5) * (z / w).ln() + f64(y - m) * (
+                    w
+                    * r
+                    / (x1 * q)
+                ).ln() + stirling_tail(f1) + stirling_tail(z) - stirling_tail(x1) - stirling_tail(w)
+            ):
+                continue
+            break
+        y
+
+    ## Failures before the n-th success, `n` real (`negative_binomial`):
+    ## a Poisson with gamma-distributed mean.
+    pub fn negative_binomial(&mut self, n: f64, p: f64) -> i64:
+        require("n > 0 and 0 < p ≤ 1"):
+            n > 0.0 && p > 0.0 && p <= 1.0
+        require("n not too large or p not too small for the Poisson"):
+            (
+                (1.0 - p) / p * (n + 10.0 * n.sqrt())
+                <= 9223372036854775807.0 - 9223372036854775807.0.sqrt() * 10.0
+            )
+        y := self.gamma(n, (1.0 - p) / p)
+        self.poisson(y)
+
+    ## Trials up to and including the first success (`geometric(p)`).
+    pub fn geometric(&mut self, p: f64) -> i64:
+        require("0 < p ≤ 1"):
+            p > 0.0 && p <= 1.0
+        if p >= 0.333333333333333333333333:
+            let x: i64 = 1
+            let sum = p
+            let prod = p
+            q := 1.0 - p
+            u := self.random()
+            while u > sum:
+                prod *= q
+                sum += prod
+                x += 1
+            return x
+        z := (-self.standard_exponential() / (-p).ln_1p()).ceil()
+        if z >= 9.223372036854776e18: 9223372036854775807 else: i64(z)
+
+    ## Good items among `nsample` drawn without replacement from `ngood`
+    ## good and `nbad` bad: counting draws below 10, Stadlober's ratio of
+    ## uniforms from 10 (`hypergeometric`).
+    pub fn hypergeometric(&mut self, ngood: i64, nbad: i64, nsample: i64) -> i64:
+        require("counts ≥ 0, each below 10⁹, and nsample ≤ ngood + nbad"):
+            (
+                ngood >= 0
+                && nbad >= 0
+                && nsample >= 0
+                && ngood < 1_000_000_000
+                && nbad < 1_000_000_000
+                && nsample <= ngood + nbad
+            )
+        if nsample >= 10 && nsample <= ngood + nbad - 10:
+            return self.hypergeometric_hrua(ngood, nbad, nsample)
+        total := ngood + nbad
+        computed := if nsample > total / 2: total - nsample else: nsample
+        let remaining_total = total
+        let remaining_good = ngood
+        let left = computed
+        while left > 0 && remaining_good > 0 && remaining_total > remaining_good:
+            remaining_total -= 1
+            if i64(self.interval(u64(remaining_total))) < remaining_good:
+                remaining_good -= 1
+            left -= 1
+        if remaining_total == remaining_good:
+            remaining_good -= left
+        if nsample > total / 2: remaining_good else: ngood - remaining_good
+
+    fn hypergeometric_hrua(&mut self, good: i64, bad: i64, sample: i64) -> i64:
+        popsize := good + bad
+        computed := min(sample, popsize - sample)
+        mingb := min(good, bad)
+        maxgb := max(good, bad)
+        p := f64(mingb) / f64(popsize)
+        q := f64(maxgb) / f64(popsize)
+        mu := f64(computed) * p
+        a := mu + 0.5
+        var := f64(popsize - computed) * f64(computed) * p * q / f64(popsize - 1)
+        c := (var + 0.5).sqrt()
+        h := 1.7155277699214135 * c + 0.8989161620588988
+        m := i64((f64(computed + 1) * f64(mingb + 1) / f64(popsize + 2)).floor())
+        g := (
+            logfactorial(m)
+            + logfactorial(mingb - m)
+            + logfactorial(computed - m)
+            + logfactorial(maxgb - computed + m)
+        )
+        b := (f64(min(computed, mingb)) + 1.0).min((a + 16.0 * c).floor())
+        let k: i64 = 0
+        while true:
+            u := self.random()
+            v := self.random()
+            x := a + h * (v - 0.5) / u
+            if x < 0.0 || x >= b:
+                continue
+            k = i64(x.floor())
+            gp := (
+                logfactorial(k)
+                + logfactorial(mingb - k)
+                + logfactorial(computed - k)
+                + logfactorial(maxgb - computed + k)
+            )
+            t := g - gp
+            if u * (4.0 - u) - 3.0 <= t:
+                break
+            if u * (u - t) >= 1.0:
+                continue
+            if 2.0 * u.ln() <= t:
+                break
+        if good > bad:
+            k = computed - k
+        if computed < sample:
+            k = good - k
+        k
+
+    ## Zipf with exponent `a` > 1, by rejection (`zipf(a)`).
+    pub fn zipf(&mut self, a: f64) -> i64:
+        require("a > 1"):
+            a > 1.0
+        if a >= 1025.0:
+            return 1
+        am1 := a - 1.0
+        b := 2.0.powf(am1)
+        int_max := 9223372036854775807.0
+        umin := int_max.powf(-am1)
+        while true:
+            u01 := self.random()
+            u := u01 * umin + (1.0 - u01)
+            v := self.random()
+            x := u.powf(-1.0 / am1).floor()
+            if x > int_max || x < 1.0:
+                continue
+            t := (1.0 + 1.0 / x).powf(am1)
+            if v * x * (t - 1.0) / (b - 1.0) <= t / b:
+                return i64(x)
+
+    ## The logarithmic series with parameter `p` (Kemp's method,
+    ## `logseries(p)`).
+    pub fn logseries(&mut self, p: f64) -> i64:
+        require("0 ≤ p < 1"):
+            p >= 0.0 && p < 1.0
+        r := (-p).ln_1p()
+        while true:
+            v := self.random()
+            if v >= p:
+                return 1
+            u := self.random()
+            q := -(r * u).exp_m1()
+            if v <= q * q:
+                result := i64((1.0 + v.ln() / q.ln()).floor())
+                if result < 1 || v == 0.0:
+                    continue
+                return result
+            if v >= q:
+                return 1
+            return 2
+
+    # ---- multivariate ----
+
+    ## Counts of `n` trials over outcomes with probabilities `pvals`
+    ## (`multinomial(n, pvals)`): a chain of binomials. The last
+    ## probability is implied by the others.
+    pub fn multinomial(&mut self, n: i64, pvals: &List[f64]) -> List[i64]:
+        d := pvals.len()
+        require("n ≥ 0 and at least one outcome"):
+            n >= 0 && d >= 1
+        let total = 0.0
+        for k in 0..d:
+            require("each probability in [0, 1]"):
+                pvals[k] >= 0.0 && pvals[k] <= 1.0
+            if k + 1 < d:
+                total += pvals[k]
+        require("sum(pvals[:-1]) ≤ 1"):
+            total <= 1.0 + 1.0e-12
+        let mut out = [for _ in 0..d => i64(0)]
+        let remaining_p = 1.0
+        let dn = n
+        for j in 0..d - 1:
+            out[j] = self.binomial(dn, pvals[j] / remaining_p)
+            dn -= out[j]
+            if dn <= 0:
+                break
+            remaining_p -= pvals[j]
+        if dn > 0:
+            out[d - 1] = dn
+        out
+
+    ## A point on the simplex with concentrations `alpha` (`dirichlet`):
+    ## normalized gammas, or stick-breaking betas when every α < 0.1.
+    pub fn dirichlet(&mut self, alpha: &List[f64]) -> List[f64]:
+        k := alpha.len()
+        for a in alpha:
+            require("alpha ≥ 0"):
+                a >= 0.0
+        let mut out = [for _ in 0..k => 0.0]
+        let biggest = -1.0
+        for a in alpha:
+            biggest = biggest.max(a)
+        if k > 0 && biggest < 0.1:
+            let mut csum = [for _ in 0..k => 0.0]
+            let s = 0.0
+            let j = k
+            while j > 0:
+                j -= 1
+                s += alpha[j]
+                csum[j] = s
+            if s > 0.0:
+                let acc = 1.0
+                for i in 0..k - 1:
+                    v := self.beta(alpha[i], csum[i + 1])
+                    out[i] = acc * v
+                    acc *= 1.0 - v
+                    if csum[i + 1] == 0.0:
+                        break
+                out[k - 1] = acc
+            return out
+        let acc = 0.0
+        for i in 0..k:
+            out[i] = self.standard_gamma(alpha[i])
+            acc += out[i]
+        inv := 1.0 / acc
+        [for v in out => v * inv]
+
+    ## A draw from the normal with this mean and covariance, through the
+    ## Cholesky factor: `multivariate_normal(mean, cov,
+    ## method='cholesky')`. Fails when `cov` is not positive definite.
+    pub fn multivariate_normal(
+        &mut self,
+        mean: &List[f64],
+        cov: &Matrix[f64],
+    ) -> Result[List[f64], LinalgError]:
+        n := mean.len()
+        require("cov is n×n for a mean of length n"):
+            cov.rows() == n && cov.cols() == n
+        l := cholesky(cov)?
+        z := [for _ in 0..n => self.standard_normal()]
+        .Ok([for i in 0..n => mean[i] + dot_row(&l, i, &z)])
+
+    # ---- permutations and sampling ----
+
+    ## Shuffles `x` in place by Fisher–Yates from the end (`shuffle`).
+    pub fn shuffle[T](&mut self, x: &mut List[T]) -> void:
+        let i = x.len()
+        while i > 1:
+            i -= 1
+            j := usize(self.interval(u64(i)))
+            t := x[j]
+            x[j] = x[i]
+            x[i] = t
+
+    ## 0..n in random order (`permutation(n)`).
+    pub fn permutation(&mut self, n: usize) -> List[usize]:
+        let mut out = [for i in 0..n => i]
+        self.shuffle(&mut out)
+        out
+
+    ## `size` indices into a population of `n` (`choice(n, size,
+    ## replace, shuffle=shuffle)`). Without replacement they are distinct;
+    ## with `shuffle = false` their order is not random.
+    pub fn choice(
+        &mut self,
+        n: usize,
+        size: usize,
+        replace: bool = true,
+        shuffle: bool = true,
+    ) -> List[usize]:
+        require("a nonempty population unless nothing is drawn"):
+            n > 0 || size == 0
+        if replace:
+            return [for _ in 0..size => usize(self.integers(0, i64(n)))]
+        require("no more draws than the population without replacement"):
+            size <= n
+        cutoff := if shuffle: 50 else: 20
+        if n > 10000 && size > n / cutoff:
+            # Shuffle the tail of 0..n into place.
+            let mut idx = [for i in 0..n => i64(i)]
+            let first = n - size
+            if first < 1:
+                first = 1
+            let i = n
+            while i > first:
+                i -= 1
+                j := usize(self.bounded(u64(i)))
+                t := idx[j]
+                idx[j] = idx[i]
+                idx[i] = t
+            return [for k in n - size..n => usize(idx[k])]
+        # Floyd's algorithm with NumPy's open-addressing hash set.
+        let set_size = u64(1.2 * f64(size))
+        let mask = set_size
+        mask = mask | (mask >> 1)
+        mask = mask | (mask >> 2)
+        mask = mask | (mask >> 4)
+        mask = mask | (mask >> 8)
+        mask = mask | (mask >> 16)
+        mask = mask | (mask >> 32)
+        empty := u64(0xFFFFFFFFFFFFFFFF)
+        let mut table = [for _ in 0..usize(mask + 1) => empty]
+        let mut idx = [for _ in 0..size => i64(0)]
+        for j in n - size..n:
+            val := self.bounded(u64(j))
+            let loc = usize(val & mask)
+            while table[loc] != empty && table[loc] != val:
+                loc = usize((u64(loc) + 1) & mask)
+            if table[loc] == empty:
+                table[loc] = val
+                idx[j + size - n] = i64(val)
+            else:
+                let l2 = usize(u64(j) & mask)
+                while table[l2] != empty:
+                    l2 = usize((u64(l2) + 1) & mask)
+                table[l2] = u64(j)
+                idx[j + size - n] = i64(j)
+        if shuffle:
+            let i = size
+            while i > 1:
+                i -= 1
+                j := usize(self.bounded(u64(i)))
+                t := idx[j]
+                idx[j] = idx[i]
+                idx[i] = t
+        [for v in idx => usize(v)]
+
+    ## `size` indices drawn with probabilities `p` (`choice(len(p), size,
+    ## replace, p=p)`). Without replacement they are distinct.
+    pub fn choice_weighted(
+        &mut self,
+        p: &List[f64],
+        size: usize,
+        replace: bool = true,
+    ) -> List[usize]:
+        let total = 0.0
+        let positive = 0
+        for v in p:
+            require("probabilities are non-negative"):
+                v >= 0.0
+            total += v
+            if v > 0.0:
+                positive += 1
+        require("probabilities sum to 1"):
+            (total - 1.0).abs() <= 1.4901161193847656e-8
+        if replace:
+            c := cdf(p)
+            u := [for _ in 0..size => self.random()]
+            return [for x in u => search_right(&c, x)]
+        require("enough nonzero probabilities to draw without replacement"):
+            positive >= size
+        let mut q = *p
+        let mut found: List[usize] = []
+        while found.len() < size:
+            x := [for _ in 0..size - found.len() => self.random()]
+            for f in found:
+                q[f] = 0.0
+            c := cdf(&q)
+            # Keep each new index once, in order of first appearance.
+            let mut seen: List[usize] = []
+            for v in x:
+                k := search_right(&c, v)
+                if !seen.contains(&k):
+                    seen.push(k)
+            for k in seen:
+                found.push(k)
+        found
+
+# log Γ(x) as NumPy's `random_loggam`, for Poisson's PTRS.
+fn loggam(x: f64) -> f64:
+    if x == 1.0 || x == 2.0:
+        return 0.0
+    a := [
+        8.333333333333333e-02,
+        -2.777777777777778e-03,
+        7.936507936507937e-04,
+        -5.952380952380952e-04,
+        8.417508417508418e-04,
+        -1.917526917526918e-03,
+        6.410256410256410e-03,
+        -2.955065359477124e-02,
+        1.796443723688307e-01,
+        -1.39243221690590e+00,
+    ]
+    n := if x < 7.0: i64(7.0 - x) else: 0
+    let x0 = x + f64(n)
+    x2 := (1.0 / x0) * (1.0 / x0)
+    let gl0 = a[9]
+    let k = 9
+    while k > 0:
+        k -= 1
+        gl0 *= x2
+        gl0 += a[k]
+    let gl = gl0 / x0 + 0.5 * 1.8378770664093453 + (x0 - 0.5) * x0.ln() - x0
+    if x < 7.0:
+        for _ in 0..n:
+            gl -= (x0 - 1.0).ln()
+            x0 -= 1.0
+    gl
+
+# log(k!) from NumPy's table, then Stirling (NumPy's `logfactorial`).
+fn logfactorial(k: i64) -> f64:
+    if k < i64(logfact_len()):
+        return logfact(usize(k))
+    kf := f64(k)
+    (
+        (kf + 0.5) * kf.ln()
+        - kf
+        + (0.9189385332046728 + (1.0 / kf) * (1.0 / 12.0 - 1.0 / (360.0 * kf * kf)))
+    )
+
+# BTPE's Stirling correction term for one factorial.
+fn stirling_tail(x: f64) -> f64:
+    x2 := x * x
+    (13860.0 - (462.0 - (132.0 - (99.0 - 140.0 / x2) / x2) / x2) / x2) / x / 166320.0
+
+fn dot_row(l: &Matrix[f64], i: usize, z: &List[f64]) -> f64:
+    let s = 0.0
+    for j in 0..z.len():
+        s += z[j] * l.get(i, j)
+    s
+
+# The cumulative sum normalized by its last value, as NumPy's choice.
+fn cdf(p: &List[f64]) -> List[f64]:
+    let mut c: List[f64] = []
+    let s = 0.0
+    for v in p:
+        s += v
+        c.push(s)
+    last := c[c.len() - 1]
+    [for v in c => v / last]
+
+# The first index whose value exceeds x (`searchsorted(side='right')`).
+fn search_right(c: &List[f64], x: f64) -> usize:
+    let lo = 0
+    let hi = c.len()
+    while lo < hi:
+        mid := (lo + hi) / 2
+        if c[mid] <= x:
+            lo = mid + 1
+        else:
+            hi = mid
+    lo

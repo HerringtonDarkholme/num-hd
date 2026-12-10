@@ -1,0 +1,270 @@
+# NumPy's streams, reproduced: tests/data/numpy.json, written by
+# reference/random_fixtures.py from NumPy 2.5.5. Integers must be equal;
+# floats within a few ulps, since libm functions may round differently.
+
+use dep.linalg.Matrix
+use pkg.{BitGenerator, Generator, Pcg64, Pcg64Dxsm, SeedSequence, default_rng}
+use std.encoding.json.{Json, parse}
+use std.fs.{FsRead, read_text}
+use std.path.Path
+
+fn fixtures!() -> Json $ FsRead:
+    text := read_text!(Path("tests/data/numpy.json"))
+        .expect("reference/random_fixtures.py writes tests/data/numpy.json")
+    parse(text).expect("the fixture file parses")
+
+fn list(j: Json) -> List[Json]:
+    let mut out: List[Json] = []
+    let i = 0
+    while true:
+        match j.at(i):
+            .Some(v) => out.push(v)
+            .None => break
+        i += 1
+    out
+
+fn field(j: &Json, key: string) -> Json:
+    j.get(key).expect("fixture field $key")
+
+fn num(j: Json) -> f64:
+    j.as_f64().unwrap()
+
+fn int(j: Json) -> i64:
+    j.as_i64().unwrap()
+
+fn word(j: Json) -> u64:
+    j.as_u64().unwrap()
+
+fn floats(j: Json) -> List[f64]:
+    [for x in list(j) => num(x)]
+
+fn ints(j: Json) -> List[i64]:
+    [for x in list(j) => int(x)]
+
+fn words(j: Json) -> List[u64]:
+    [for x in list(j) => word(x)]
+
+fn seed!() -> u64 $ FsRead:
+    word(field(&fixtures!(), "seed"))
+
+# Equal to within 4 ulps of the larger magnitude, or of `scale` when a
+# result is a difference of numbers that size.
+fn assert_ulps(got: f64, want: f64, what: string, scale: f64 = 0.0) -> void:
+    tol := 4.0 * 2.220446049250313e-16 * got.abs().max(want.abs()).max(scale)
+    assert((got - want).abs() <= tol || got == want, reason="$what: $got, NumPy $want")
+
+fn assert_floats(got: &List[f64], want: &List[f64], what: string) -> void:
+    assert(got.len() == want.len(), reason="$what: ${got.len()} values, NumPy ${want.len()}")
+    for i in 0..want.len():
+        assert_ulps(got[i], want[i], "$what[$i]")
+
+fn assert_state(got: (u64, u64, u64, u64, u32?), want: &Json, what: string) -> void:
+    s := words(field(want, "state"))
+    inc := words(field(want, "inc"))
+    let (sh, sl, ih, il, spare) = got
+    assert(sh == s[0] && sl == s[1], reason="$what: state differs")
+    assert(ih == inc[0] && il == inc[1], reason="$what: inc differs")
+    has := int(field(want, "has_uint32")) == 1
+    match spare:
+        .Some(v) =>
+            assert(has && i64(v) == int(field(want, "uinteger")), reason="$what: buffered half")
+        .None => assert(!has, reason="$what: NumPy buffers a half")
+
+it("SeedSequence pools, seeds, words and spawn keys"):
+    all := fixtures!()
+    for c in list(field(&all, "seqs")):
+        kind := field(&c, "kind").as_text().unwrap()
+        entropy := words(field(&c, "entropy"))
+        seq := match kind:
+            "int" => SeedSequence::new(entropy[0])
+            "seeds" => SeedSequence::from_seeds(&entropy)
+            _ => SeedSequence::from_words([for w in entropy => u32(w)])
+        got := [for w in seq.generate_state(8) => u64(w)]
+        assert_equal(got, words(field(&c, "state")))
+    let mut parent = SeedSequence::new(seed!())
+    assert_equal(parent.generate_state64(4), words(field(&all, "seq64")))
+    let mut kids = parent.spawn(3)
+    grand := kids[1].spawn(2)
+    let mut family = kids
+    for g in grand:
+        family.push(g)
+    want := list(field(&all, "spawned"))
+    for i in 0..want.len():
+        assert_equal([for k in family[i].spawn_key() => u64(k)], words(field(&want[i], "key")))
+        assert_equal(
+            [for w in family[i].generate_state(4) => u64(w)],
+            words(field(&want[i], "state")),
+        )
+
+it("PCG64 and PCG64DXSM: seeding, raw and 32-bit draws, advance, jumped"):
+    for c in list(field(&fixtures!(), "bits")):
+        name := field(&c, "name").as_text().unwrap()
+        seed := word(field(&c, "seed"))
+        raw := words(field(&c, "raw"))
+        u32s := words(field(&c, "u32"))
+        if name == "pcg64":
+            let mut g = Pcg64::from_seed(seed)
+            assert_state(g.state(), &field(&c, "start"), "pcg64 $seed start")
+            assert_equal([for _ in 0..raw.len() => g.next_u64()], raw)
+            let mut h = Pcg64::from_seed(seed)
+            assert_equal([for _ in 0..u32s.len() => u64(h.next_u32())], u32s)
+            assert_state(h.state(), &field(&c, "after_u32"), "pcg64 after u32")
+            let mut a = Pcg64::from_seed(seed)
+            a.advance(64, 12345)
+            assert_state(a.state(), &field(&c, "advanced"), "pcg64 advanced")
+            assert_state(
+                Pcg64::from_seed(seed).jumped(3).state(),
+                &field(&c, "jumped"),
+                "pcg64 jumped",
+            )
+        else:
+            let mut g = Pcg64Dxsm::from_seed(seed)
+            assert_state(g.state(), &field(&c, "start"), "dxsm $seed start")
+            assert_equal([for _ in 0..raw.len() => g.next_u64()], raw)
+            let mut h = Pcg64Dxsm::from_seed(seed)
+            assert_equal([for _ in 0..u32s.len() => u64(h.next_u32())], u32s)
+            assert_state(h.state(), &field(&c, "after_u32"), "dxsm after u32")
+            let mut a = Pcg64Dxsm::from_seed(seed)
+            a.advance(64, 12345)
+            assert_state(a.state(), &field(&c, "advanced"), "dxsm advanced")
+            assert_state(
+                Pcg64Dxsm::from_seed(seed).jumped(3).state(),
+                &field(&c, "jumped"),
+                "dxsm jumped",
+            )
+
+fn draw_float(g: &mut Generator[Pcg64], name: string, a: &List[f64]) -> f64:
+    match name:
+        "random" => g.random()
+        "random_f32" => f64(g.random_f32())
+        "uniform" => g.uniform(a[0], a[1])
+        "standard_normal" => g.standard_normal()
+        "normal" => g.normal(a[0], a[1])
+        "standard_exponential" => g.standard_exponential()
+        "exponential" => g.exponential(a[0])
+        "standard_gamma" => g.standard_gamma(a[0])
+        "gamma" => g.gamma(a[0], a[1])
+        "beta" => g.beta(a[0], a[1])
+        "chisquare" => g.chisquare(a[0])
+        "noncentral_chisquare" => g.noncentral_chisquare(a[0], a[1])
+        "f" => g.f(a[0], a[1])
+        "noncentral_f" => g.noncentral_f(a[0], a[1], a[2])
+        "standard_t" => g.standard_t(a[0])
+        "standard_cauchy" => g.standard_cauchy()
+        "lognormal" => g.lognormal(a[0], a[1])
+        "laplace" => g.laplace(a[0], a[1])
+        "logistic" => g.logistic(a[0], a[1])
+        "gumbel" => g.gumbel(a[0], a[1])
+        "weibull" => g.weibull(a[0])
+        "pareto" => g.pareto(a[0])
+        "power" => g.power(a[0])
+        "rayleigh" => g.rayleigh(a[0])
+        "wald" => g.wald(a[0], a[1])
+        "vonmises" => g.vonmises(a[0], a[1])
+        _ => g.triangular(a[0], a[1], a[2])
+
+fn draw_int(g: &mut Generator[Pcg64], name: string, a: &List[Json]) -> i64:
+    match name:
+        "integers" => g.integers(int(a[0]), int(a[1]), a[2].as_i64().unwrap() == 1)
+        "poisson" => g.poisson(num(a[0]))
+        "binomial" => g.binomial(int(a[0]), num(a[1]))
+        "negative_binomial" => g.negative_binomial(num(a[0]), num(a[1]))
+        "geometric" => g.geometric(num(a[0]))
+        "hypergeometric" => g.hypergeometric(int(a[0]), int(a[1]), int(a[2]))
+        "zipf" => g.zipf(num(a[0]))
+        _ => g.logseries(num(a[0]))
+
+it("every scalar distribution draws NumPy's values"):
+    all := fixtures!()
+    seed := seed!()
+    for c in list(field(&all, "dists")):
+        name := field(&c, "name").as_text().unwrap()
+        args := list(field(&c, "args"))
+        let mut g = default_rng(seed)
+        what := "$name ${debug([for a in args => num(a)])}"
+        if field(&c, "integral").as_bool().unwrap():
+            want := ints(field(&c, "values"))
+            for i in 0..want.len():
+                v := draw_int(&mut g, name, &args)
+                assert(v == want[i], reason="$what[$i] = $v, NumPy ${want[i]}")
+        else:
+            a := [for x in args => num(x)]
+            want := floats(field(&c, "values"))
+            # von Mises takes acos of a value near ±1, which turns a one-ulp
+            # difference between libms' cos into ~1e-14: bound it at 1e-12.
+            scale := if name == "vonmises": 1000.0 else: 0.0
+            for i in 0..want.len():
+                assert_ulps(draw_float(&mut g, name, &a), want[i], "$what[$i]", scale)
+
+it("bytes, multinomial, dirichlet, multivariate normal"):
+    all := fixtures!()
+    seed := seed!()
+    let mut g = default_rng(seed)
+    assert_equal([for b in g.bytes(13) => i64(b)], ints(field(&all, "bytes")))
+    m := field(&all, "multi")
+    let mut g1 = default_rng(seed)
+    for row in list(field(&m, "multinomial_small")):
+        assert_equal(g1.multinomial(20, &[0.2, 0.3, 0.5]), ints(row))
+    let mut g2 = default_rng(seed)
+    for row in list(field(&m, "multinomial_big")):
+        assert_equal(g2.multinomial(1000, &[for _ in 0..10 => 0.1]), ints(row))
+    let mut g3 = default_rng(seed)
+    for row in list(field(&m, "dirichlet")):
+        assert_floats(&g3.dirichlet(&[0.5, 1.0, 2.0]), &floats(row), "dirichlet")
+    let mut g4 = default_rng(seed)
+    for row in list(field(&m, "dirichlet_small")):
+        assert_floats(&g4.dirichlet(&[0.05, 0.02, 0.08]), &floats(row), "dirichlet small")
+    cov := Matrix::from_list(3, 3, floats(field(&m, "mvn_cov")))
+    let mut g5 = default_rng(seed)
+    for row in list(field(&m, "mvn")):
+        got := g5.multivariate_normal(&[1.0, 2.0, 3.0], &cov).unwrap()
+        want := floats(row)
+        for i in 0..3:
+            assert(
+                (got[i] - want[i]).abs() <= 1.0e-14 * want[i].abs().max(1.0),
+                reason="mvn $i: ${got[i]}, NumPy ${want[i]}",
+            )
+
+it("shuffle, permutation and choice"):
+    all := fixtures!()
+    seed := seed!()
+    p := field(&all, "perm")
+    as_ints := fn(v: List[usize]) -> List[i64]: [for x in v => i64(x)]
+    let mut g = default_rng(seed)
+    let mut x = [for i in 0..20 => i]
+    g.shuffle(&mut x)
+    assert_equal(as_ints(x), ints(field(&p, "shuffle20")))
+    let mut g1 = default_rng(seed)
+    assert_equal(as_ints(g1.permutation(30)), ints(field(&p, "permutation30")))
+    let mut g2 = default_rng(seed)
+    assert_equal(as_ints(g2.choice(100, 10)), ints(field(&p, "choice_replace")))
+    let mut g3 = default_rng(seed)
+    assert_equal(as_ints(g3.choice(100, 10, false)), ints(field(&p, "choice_noreplace")))
+    let mut g4 = default_rng(seed)
+    assert_equal(as_ints(g4.choice(100, 10, false, false)), ints(field(&p, "choice_noshuffle")))
+    let mut g5 = default_rng(seed)
+    assert_equal(as_ints(g5.choice(20000, 1000, false)), ints(field(&p, "choice_big")))
+    let mut g6 = default_rng(seed)
+    assert_equal(as_ints(g6.choice(50, 50, false)), ints(field(&p, "choice_all")))
+    w := floats(field(&p, "weights"))
+    let mut g7 = default_rng(seed)
+    assert_equal(as_ints(g7.choice_weighted(&w, 40)), ints(field(&p, "weighted_replace")))
+    let mut g8 = default_rng(seed)
+    assert_equal(as_ints(g8.choice_weighted(&w, 5, false)), ints(field(&p, "weighted_noreplace")))
+
+it("spawned generators and a PCG64DXSM generator"):
+    all := fixtures!()
+    seed := seed!()
+    let mut g = default_rng(seed)
+    let mut kids = g.spawn(2)
+    for k in g.spawn(1):
+        kids.push(k)
+    want := list(field(&all, "gen_spawn"))
+    for i in 0..3:
+        assert_floats(&[for _ in 0..5 => kids[i].random()], &floats(want[i]), "spawn $i")
+    let mut d = Generator::new(Pcg64Dxsm::from_seed(seed))
+    assert_floats(
+        &[for _ in 0..20 => d.standard_normal()],
+        &floats(field(&all, "gen_dxsm")),
+        "dxsm normal",
+    )

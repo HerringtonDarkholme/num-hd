@@ -96,3 +96,16 @@ ms,r=best(lambda: sg.fftconvolve(short,h)); print(f"sig convolve fft     {ms:8.3
 ms,r=best(lambda: np.convolve(short,h), 3); print(f"sig convolve direct  {ms:8.3f} ms  {r[5]}")
 ms,r=best(lambda: sg.resample_poly(xs,160,147)); print(f"sig resample 160/147 {ms:8.3f} ms  {r[5]}")
 ms,r=best(lambda: sg.welch(xs,fs=48000.0)[1]); print(f"sig welch 1M         {ms:8.3f} ms  {r[5]}")
+# random: 1M draws (the same calls as main.hd).
+n=1_000_000
+g=np.random.default_rng(42)
+ms,r=best(lambda: g.bit_generator.random_raw(n)); print(f"rng raw u64 1M       {ms:8.3f} ms")
+d=np.random.Generator(np.random.PCG64DXSM(42))
+ms,r=best(lambda: d.bit_generator.random_raw(n)); print(f"rng dxsm raw 1M      {ms:8.3f} ms")
+ms,r=best(lambda: g.random(n)); print(f"rng random 1M        {ms:8.3f} ms")
+ms,r=best(lambda: g.standard_normal(n)); print(f"rng normal 1M        {ms:8.3f} ms")
+ms,r=best(lambda: g.standard_exponential(n)); print(f"rng exponential 1M   {ms:8.3f} ms")
+ms,r=best(lambda: g.standard_gamma(2.5, n)); print(f"rng gamma(2.5) 1M    {ms:8.3f} ms")
+ms,r=best(lambda: g.integers(0, 1000, n)); print(f"rng integers 1M      {ms:8.3f} ms")
+ms,r=best(lambda: g.poisson(30.0, n)); print(f"rng poisson(30) 1M   {ms:8.3f} ms")
+ms,r=best(lambda: g.binomial(1000, 0.4, n)); print(f"rng binomial 1M      {ms:8.3f} ms")
