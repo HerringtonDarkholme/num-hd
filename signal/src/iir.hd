@@ -1,0 +1,248 @@
+## IIR filter design from analog prototypes, as SciPy's `iirfilter`:
+## a normalized lowpass prototype, a frequency transformation to the
+## band, and the bilinear transform with prewarping.
+
+use dep.complex.Complex
+use dep.poly.{Basis, Series}
+use std.contract.require
+use pkg.lti.Zpk
+
+## The band to pass. Frequencies are in Hz for a digital design (with
+## its sample rate) and in rad/s for an analog one.
+@derive(Eq, Debug)
+pub enum Band:
+    Lowpass(f64)
+    Highpass(f64)
+    ## Low and high edges.
+    Bandpass(f64, f64)
+    Bandstop(f64, f64)
+
+## The prototype family.
+@derive(Eq, Debug)
+pub enum Kind:
+    ## Maximally flat passband.
+    Butterworth
+    ## Equiripple passband with this ripple in dB, monotonic stopband.
+    Chebyshev1(f64)
+    ## Monotonic passband, equiripple stopband this many dB down.
+    Chebyshev2(f64)
+    ## Maximally flat group delay, normalized so the phase at the
+    ## cutoff matches Butterworth's (SciPy's `norm='phase'`).
+    Bessel
+
+## A filter of `order` (doubled for band filters) for `band`, digital
+## at sample rate `fs` or analog when `fs` is `.None` (SciPy's
+## `iirfilter(..., output='zpk')`). Convert with `to_sos()` to filter.
+pub fn iirfilter(order: usize, band: Band, kind: Kind, fs: f64? = .None) -> Zpk:
+    require("order ≥ 1"):
+        order >= 1
+    proto := prototype(order, &kind)
+    # SciPy normalizes digital edges to Nyquist = 1, then prewarps with
+    # its internal fs = 2: warped = 4·tan(π·w/2).
+    warp := fn(f: f64) -> f64:
+        match fs:
+            .Some(rate) =>
+                w := 2.0 * f / rate
+                require("each edge is strictly between 0 and fs/2"):
+                    w > 0.0 && w < 1.0
+                4.0 * (f64::pi() * w / 2.0).tan()
+            .None =>
+                require("each edge is positive"):
+                    f > 0.0
+                f
+    analog := match band:
+        .Lowpass(f) => lp2lp(&proto, warp(f))
+        .Highpass(f) => lp2hp(&proto, warp(f))
+        .Bandpass(lo, hi) =>
+            require("the low edge is below the high edge"):
+                lo < hi
+            a := warp(lo)
+            b := warp(hi)
+            lp2bp(&proto, (a * b).sqrt(), b - a)
+        .Bandstop(lo, hi) =>
+            require("the low edge is below the high edge"):
+                lo < hi
+            a := warp(lo)
+            b := warp(hi)
+            lp2bs(&proto, (a * b).sqrt(), b - a)
+    match fs:
+        .Some(_) => bilinear(&analog, 2.0)
+        .None => analog
+
+## A digital Butterworth filter (SciPy's `butter`).
+pub fn butter(order: usize, band: Band, fs: f64) -> Zpk:
+    iirfilter(order, band, .Butterworth, .Some(fs))
+
+## A digital Chebyshev type I filter with `rp` dB of passband ripple
+## (SciPy's `cheby1`).
+pub fn cheby1(order: usize, rp: f64, band: Band, fs: f64) -> Zpk:
+    iirfilter(order, band, .Chebyshev1(rp), .Some(fs))
+
+## A digital Chebyshev type II filter with the stopband `rs` dB down
+## (SciPy's `cheby2`).
+pub fn cheby2(order: usize, rs: f64, band: Band, fs: f64) -> Zpk:
+    iirfilter(order, band, .Chebyshev2(rs), .Some(fs))
+
+## A digital Bessel filter, phase-normalized (SciPy's `bessel`).
+pub fn bessel(order: usize, band: Band, fs: f64) -> Zpk:
+    iirfilter(order, band, .Bessel, .Some(fs))
+
+## The analog lowpass prototype with cutoff 1 rad/s (SciPy's `buttap`,
+## `cheb1ap`, `cheb2ap`, `besselap`).
+pub fn prototype(order: usize, kind: &Kind) -> Zpk:
+    n := f64(order)
+    pi := f64::pi()
+    # m = −n+1, −n+3, …, n−1
+    ms := [for i in 0..order => -n + 1.0 + 2.0 * f64(i)]
+    match kind:
+        .Butterworth =>
+            poles := [for m in ms => -Complex::from_polar(1.0, pi * m / (2.0 * n))]
+            Zpk { zeros: [], poles, gain: 1.0 }
+        .Chebyshev1(rp) =>
+            require("a positive ripple"):
+                rp > 0.0
+            eps := ((0.1 * rp * 10.0.ln()).exp_m1()).sqrt()
+            mu := (1.0 / eps).asinh() / n
+            poles := [for m in ms => -sinh(Complex::new(mu, pi * m / (2.0 * n)))]
+            let k = product_neg(&poles).re
+            if order % 2 == 0:
+                k = k / (1.0 + eps * eps).sqrt()
+            Zpk { zeros: [], poles, gain: k }
+        .Chebyshev2(rs) =>
+            require("a positive attenuation"):
+                rs > 0.0
+            de := 1.0 / ((0.1 * rs * 10.0.ln()).exp_m1()).sqrt()
+            mu := (1.0 / de).asinh() / n
+            # Zeros at ±i/sin(mπ/2n), skipping m = 0 for odd orders.
+            zm := [for m in ms if m != 0.0 => m]
+            zeros := [for m in zm => Complex::new(0.0, 1.0 / (m * pi / (2.0 * n)).sin())]
+            poles := [for m in ms => invert(
+                scaled(-Complex::from_polar(1.0, pi * m / (2.0 * n)), mu),
+            )]
+            k := (product_neg(&poles) / product_neg(&zeros)).re
+            Zpk { zeros, poles, gain: k }
+        .Bessel =>
+            # Roots of the reverse Bessel polynomial, scaled so the
+            # high-frequency asymptote matches Butterworth's.
+            let mut c: List[f64] = []
+            for k in 0..order + 1:
+                c.push(bessel_coefficient(order, k))
+            # Companion-matrix roots, then two Newton steps on yₙ: the
+            # eigenvalues alone are good to about 1e-13.
+            roots := [for r in Series::new(Basis.Power, c).roots().unwrap() => newton(
+                &c,
+                newton(&c, r),
+            )]
+            scale := (-(c[order]).log10() / n * 10.0.ln()).exp()
+            poles := [for r in roots => invert(r).scale(scale)]
+            Zpk { zeros: [], poles, gain: 1.0 }
+
+## Lowpass to lowpass at cutoff `wo` (SciPy's `lp2lp_zpk`).
+pub fn lp2lp(zpk: &Zpk, wo: f64) -> Zpk:
+    degree := zpk.poles.len() - zpk.zeros.len()
+    Zpk {
+        zeros: [for z in zpk.zeros => z.scale(wo)],
+        poles: [for p in zpk.poles => p.scale(wo)],
+        gain: zpk.gain * wo.powi(i32(degree)),
+    }
+
+## Lowpass to highpass at `wo` (SciPy's `lp2hp_zpk`).
+pub fn lp2hp(zpk: &Zpk, wo: f64) -> Zpk:
+    degree := zpk.poles.len() - zpk.zeros.len()
+    w := Complex::new(wo, 0.0)
+    let mut zeros = [for z in zpk.zeros => w / z]
+    for _ in 0..degree:
+        zeros.push(Complex::zero())
+    k := zpk.gain * (product_neg(&zpk.zeros) / product_neg(&zpk.poles)).re
+    Zpk { zeros, poles: [for p in zpk.poles => w / p], gain: k }
+
+## Lowpass to bandpass centered at `wo` with width `bw` (SciPy's
+## `lp2bp_zpk`).
+pub fn lp2bp(zpk: &Zpk, wo: f64, bw: f64) -> Zpk:
+    degree := zpk.poles.len() - zpk.zeros.len()
+    let mut zeros = split(&[for z in zpk.zeros => z.scale(bw / 2.0)], wo)
+    for _ in 0..degree:
+        zeros.push(Complex::zero())
+    poles := split(&[for p in zpk.poles => p.scale(bw / 2.0)], wo)
+    Zpk { zeros, poles, gain: zpk.gain * bw.powi(i32(degree)) }
+
+## Lowpass to bandstop centered at `wo` with width `bw` (SciPy's
+## `lp2bs_zpk`).
+pub fn lp2bs(zpk: &Zpk, wo: f64, bw: f64) -> Zpk:
+    degree := zpk.poles.len() - zpk.zeros.len()
+    half := Complex::new(bw / 2.0, 0.0)
+    let mut zeros = split(&[for z in zpk.zeros => half / z], wo)
+    for _ in 0..degree:
+        zeros.push(Complex::new(0.0, wo))
+    for _ in 0..degree:
+        zeros.push(Complex::new(0.0, -wo))
+    poles := split(&[for p in zpk.poles => half / p], wo)
+    k := zpk.gain * (product_neg(&zpk.zeros) / product_neg(&zpk.poles)).re
+    Zpk { zeros, poles, gain: k }
+
+## The bilinear transform `s = 2·fs·(z − 1)/(z + 1)`, zeros at infinity
+## going to z = −1 (SciPy's `bilinear_zpk`).
+pub fn bilinear(zpk: &Zpk, fs: f64) -> Zpk:
+    degree := zpk.poles.len() - zpk.zeros.len()
+    f2 := Complex::new(2.0 * fs, 0.0)
+    let mut zeros = [for z in zpk.zeros => (f2 + z) / (f2 - z)]
+    for _ in 0..degree:
+        zeros.push(Complex::new(-1.0, 0.0))
+    let num: Complex[f64] = Complex::one()
+    for z in zpk.zeros:
+        num = num * (f2 - z)
+    let den: Complex[f64] = Complex::one()
+    for p in zpk.poles:
+        den = den * (f2 - p)
+    Zpk {
+        zeros,
+        poles: [for p in zpk.poles => (f2 + p) / (f2 - p)],
+        gain: zpk.gain * (num / den).re,
+    }
+
+# v ± √(v² − wo²) for each v, all + first then all −.
+fn split(values: &List[Complex[f64]], wo: f64) -> List[Complex[f64]]:
+    w2 := Complex::new(wo * wo, 0.0)
+    roots := [for v in values => (v * v - w2).sqrt()]
+    let mut out = [for i in 0..values.len() => values[i] + roots[i]]
+    for i in 0..values.len():
+        out.push(values[i] - roots[i])
+    out
+
+# Π(−vᵢ)
+fn product_neg(values: &List[Complex[f64]]) -> Complex[f64]:
+    let acc: Complex[f64] = Complex::one()
+    for v in values:
+        acc = acc * -v
+    acc
+
+# One Newton step on Σ c[k]·zᵏ.
+fn newton(c: &List[f64], z: Complex[f64]) -> Complex[f64]:
+    let value: Complex[f64] = Complex::zero()
+    let slope: Complex[f64] = Complex::zero()
+    let k = c.len()
+    while k > 0:
+        k -= 1
+        slope = slope * z + value
+        value = value * z + Complex::new(c[k], 0.0)
+    if slope.abs() == 0.0: z else: z - value / slope
+
+fn invert(z: Complex[f64]) -> Complex[f64]:
+    Complex::one() / z
+
+fn sinh(z: Complex[f64]) -> Complex[f64]:
+    Complex::new(z.re.sinh() * z.im.cos(), z.re.cosh() * z.im.sin())
+
+# sinh(μ)·re + i·cosh(μ)·im
+fn scaled(z: Complex[f64], mu: f64) -> Complex[f64]:
+    Complex::new(mu.sinh() * z.re, mu.cosh() * z.im)
+
+# The coefficient of xᵏ in the Bessel polynomial yₙ:
+# (n + k)! / ((n − k)!·k!·2ᵏ).
+fn bessel_coefficient(n: usize, k: usize) -> f64:
+    let c = 1.0
+    for j in n - k + 1..n + k + 1:
+        c *= f64(j)
+    for j in 1..k + 1:
+        c /= 2.0 * f64(j)
+    c

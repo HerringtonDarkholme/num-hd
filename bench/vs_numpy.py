@@ -84,3 +84,15 @@ ms,r=best(lambda: np.linalg.eigvalsh(sym), 3); print(f"la eigh 200 (vals)  {ms:8
 ms,r=best(lambda: np.linalg.eigh(sym)[0], 3); print(f"la eigh 200         {ms:8.3f} ms  {r[3]}")
 ms,r=best(lambda: np.linalg.eigvals(a), 3); print(f"la eigvals 200      {ms:8.3f} ms  {sorted(r, key=lambda z: z.real)[3].real}")
 ms,r=best(lambda: np.linalg.svd(a)[1], 3); print(f"la svd 200          {ms:8.3f} ms  {r[3]}")
+# signal: 1M samples (the same as main.hd).
+n=1_000_000
+xs=((np.arange(n)*7919)%1000)*0.002-1.0
+sos=sg.butter(8,1000.0,fs=48000.0,output="sos"); b4,a4=sg.butter(4,1000.0,fs=48000.0)
+h=(np.arange(1000)%7)*0.01; short=xs[:100_000]
+ms,r=best(lambda: sg.sosfilt(sos,xs)); print(f"sig sosfilt 8 1M     {ms:8.3f} ms  {r[-1]}")
+ms,r=best(lambda: sg.lfilter(b4,a4,xs)); print(f"sig lfilter 4 1M     {ms:8.3f} ms  {r[-1]}")
+ms,r=best(lambda: sg.filtfilt(b4,a4,xs)); print(f"sig filtfilt 4 1M    {ms:8.3f} ms  {r[-1]}")
+ms,r=best(lambda: sg.fftconvolve(short,h)); print(f"sig convolve fft     {ms:8.3f} ms  {r[5]}")
+ms,r=best(lambda: np.convolve(short,h), 3); print(f"sig convolve direct  {ms:8.3f} ms  {r[5]}")
+ms,r=best(lambda: sg.resample_poly(xs,160,147)); print(f"sig resample 160/147 {ms:8.3f} ms  {r[5]}")
+ms,r=best(lambda: sg.welch(xs,fs=48000.0)[1]); print(f"sig welch 1M         {ms:8.3f} ms  {r[5]}")

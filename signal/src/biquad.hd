@@ -1,0 +1,92 @@
+## Second-order filters from the Audio EQ Cookbook (R. Bristow-Johnson),
+## the eight types of Web Audio's `BiquadFilterNode`: cheap to retune
+## while running, for real-time use.
+
+use std.contract.require
+use pkg.lti.Section
+
+## A cookbook filter. `q` is the quality factor (1/√2 is Butterworth for
+## the lowpass and highpass); gains are in dB; shelves take the slope
+## through `q` as well.
+@derive(Eq, Debug)
+pub enum Cookbook:
+    Lowpass(f64)
+    Highpass(f64)
+    ## Constant 0 dB peak gain.
+    Bandpass(f64)
+    Notch(f64)
+    Allpass(f64)
+    ## `Peaking(q, gain_db)`
+    Peaking(f64, f64)
+    ## `LowShelf(q, gain_db)`
+    LowShelf(f64, f64)
+    ## `HighShelf(q, gain_db)`
+    HighShelf(f64, f64)
+
+## The section for `kind` at center or corner frequency `f0` Hz, sample
+## rate `fs`, normalized so `a0 = 1`.
+pub fn cookbook(kind: Cookbook, f0: f64, fs: f64) -> Section:
+    require("0 < f0 < fs/2"):
+        f0 > 0.0 && f0 < fs / 2.0
+    w0 := 2.0 * f64::pi() * f0 / fs
+    cw := w0.cos()
+    sw := w0.sin()
+    let (b, a) = match kind:
+        .Lowpass(q) =>
+            al := alpha(sw, q)
+            (((1.0 - cw) / 2.0, 1.0 - cw, (1.0 - cw) / 2.0), (1.0 + al, -2.0 * cw, 1.0 - al))
+        .Highpass(q) =>
+            al := alpha(sw, q)
+            (((1.0 + cw) / 2.0, -(1.0 + cw), (1.0 + cw) / 2.0), (1.0 + al, -2.0 * cw, 1.0 - al))
+        .Bandpass(q) =>
+            al := alpha(sw, q)
+            ((al, 0.0, -al), (1.0 + al, -2.0 * cw, 1.0 - al))
+        .Notch(q) =>
+            al := alpha(sw, q)
+            ((1.0, -2.0 * cw, 1.0), (1.0 + al, -2.0 * cw, 1.0 - al))
+        .Allpass(q) =>
+            al := alpha(sw, q)
+            ((1.0 - al, -2.0 * cw, 1.0 + al), (1.0 + al, -2.0 * cw, 1.0 - al))
+        .Peaking(q, gain) =>
+            al := alpha(sw, q)
+            big := 10.0.powf(gain / 40.0)
+            (
+                (1.0 + al * big, -2.0 * cw, 1.0 - al * big),
+                (1.0 + al / big, -2.0 * cw, 1.0 - al / big),
+            )
+        .LowShelf(q, gain) =>
+            big := 10.0.powf(gain / 40.0)
+            r := 2.0 * big.sqrt() * alpha(sw, q)
+            (
+                (
+                    big * ((big + 1.0) - (big - 1.0) * cw + r),
+                    2.0 * big * ((big - 1.0) - (big + 1.0) * cw),
+                    big * ((big + 1.0) - (big - 1.0) * cw - r),
+                ),
+                (
+                    (big + 1.0) + (big - 1.0) * cw + r,
+                    -2.0 * ((big - 1.0) + (big + 1.0) * cw),
+                    (big + 1.0) + (big - 1.0) * cw - r,
+                ),
+            )
+        .HighShelf(q, gain) =>
+            big := 10.0.powf(gain / 40.0)
+            r := 2.0 * big.sqrt() * alpha(sw, q)
+            (
+                (
+                    big * ((big + 1.0) + (big - 1.0) * cw + r),
+                    -2.0 * big * ((big - 1.0) + (big + 1.0) * cw),
+                    big * ((big + 1.0) + (big - 1.0) * cw - r),
+                ),
+                (
+                    (big + 1.0) - (big - 1.0) * cw + r,
+                    2.0 * ((big - 1.0) - (big + 1.0) * cw),
+                    (big + 1.0) - (big - 1.0) * cw - r,
+                ),
+            )
+    Section::new((b._0 / a._0, b._1 / a._0, b._2 / a._0), (1.0, a._1 / a._0, a._2 / a._0))
+
+fn alpha(sw: f64, q: f64) -> f64:
+    require("q > 0"):
+        q > 0.0
+    sw / (2.0 * q)

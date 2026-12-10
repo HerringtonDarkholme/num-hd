@@ -1,6 +1,7 @@
 use dep.fft.{Complex, Fft, Planner, RealFft, zeros}
 use dep.linalg.{Matrix, eigh, eigvals, inv, qr, solve, svd}
 use dep.ndarray.{Array, arange}
+use dep.signal.{Method, Mode, butter, convolve, filtfilt, lfilter, resample_poly, sosfilt, welch}
 use std.collections.UniqList
 use std.simd.Simd
 use std.time.{Clock, Duration, elapsed, monotonic}
@@ -200,10 +201,28 @@ fn linalg_bench() -> void $ Clock + Console:
     best("la eigvals 200      ", 3, fn(): eigvals(&a).unwrap()[3].re)
     best("la svd 200          ", 3, fn(): svd(&a).unwrap().s[3])
 
+# 1M samples of the same deterministic noise as vs_numpy.py.
+fn signal_bench() -> void $ Clock + Console:
+    n := 1_000_000
+    x := [for i in 0..n => f64(((i % 1000) * 7919) % 1000) * 0.002 - 1.0]
+    z := butter(8, .Lowpass(1000.0), 48000.0)
+    sos := z.to_sos()
+    ba := butter(4, .Lowpass(1000.0), 48000.0).to_ba()
+    h := [for i in 0..1000 => f64(i % 7) * 0.01]
+    short := [for i in 0..100_000 => x[i]]
+    best("sig sosfilt 8 1M    ", 5, fn(): sosfilt(&sos, &x)[n - 1])
+    best("sig lfilter 4 1M    ", 5, fn(): lfilter(&ba.b, &ba.a, &x)[n - 1])
+    best("sig filtfilt 4 1M   ", 5, fn(): filtfilt(&ba.b, &ba.a, &x).unwrap()[n - 1])
+    best("sig convolve fft    ", 5, fn(): convolve(&short, &h, .Full, .Fft)[5])
+    best("sig convolve direct ", 3, fn(): convolve(&short, &h, .Full, .Direct)[5])
+    best("sig resample 160/147", 5, fn(): resample_poly(&x, 160, 147)[5])
+    best("sig welch 1M        ", 5, fn(): welch(&x, 48000.0)._1[5])
+
 pub fn main() -> void $ Clock + Console:
     fft_bench()
     ndarray_bench()
     linalg_bench()
+    signal_bench()
     n := 10_000_000
     x := [for i in 0..n => f64(i % 1000) * 0.001]
     ux := UniqList::from_list(x)

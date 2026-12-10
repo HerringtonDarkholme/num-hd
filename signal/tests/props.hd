@@ -1,0 +1,213 @@
+# Properties: streaming equals one-shot filtering, the FFT path equals
+# the direct one, designs meet their edge specifications, the cookbook
+# filters have their defining gains, and f32 tracks f64.
+
+use dep.complex.Complex
+use pkg.{
+    Band,
+    Cookbook,
+    Kind,
+    Method,
+    Mode,
+    Section,
+    Sos,
+    SosFilter,
+    Window,
+    convolve,
+    cookbook,
+    correlate,
+    filtfilt,
+    firwin,
+    get_window,
+    hilbert,
+    iirfilter,
+    lfilter,
+    resample,
+    sosfilt,
+}
+use std.testing.{Choices, it_prop_with}
+
+fn xorshift(x: u64) -> u64:
+    let mut s = x ^ (x << 13)
+    s = s ^ (s >> 7)
+    s ^ (s << 17)
+
+fn noise(n: usize, seed: u64) -> List[f64]:
+    let mut state = seed
+    let mut out: List[f64] = []
+    for _ in 0..n:
+        state = xorshift(state)
+        out.push(f64(state >> 11) / 4503599627370496.0 - 1.0)
+    out
+
+fn kind(c: &mut Choices) -> Kind:
+    match c.int(0..=3):
+        0 => .Butterworth
+        1 => .Chebyshev1(c.float(0.1..=3.0))
+        2 => .Chebyshev2(c.float(20.0..=80.0))
+        _ => .Bessel
+
+fn band(c: &mut Choices) -> Band:
+    lo := c.float(20.0..=200.0)
+    hi := lo + c.float(30.0..=250.0)
+    match c.int(0..=3):
+        0 => .Lowpass(lo)
+        1 => .Highpass(lo)
+        2 => .Bandpass(lo, hi)
+        _ => .Bandstop(lo, hi)
+
+fn design(c: &mut Choices) -> (usize, Band, Kind, List[usize], u64):
+    order := c.int(1usize..=8)
+    b := band(c)
+    k := kind(c)
+    blocks := [for _ in 0..c.int(1usize..=6) => c.int(0usize..=70)]
+    (order, b, k, blocks, c.int(1u64..=0xffff_ffff))
+
+it_prop_with("SosFilter in blocks equals sosfilt in one call", gen=design, cases=200, prop=fn!(
+    input: (usize, Band, Kind, List[usize], u64),
+):
+    let (order, b, k, blocks, seed) = input
+    sos := iirfilter(order, b, k, .Some(1000.0)).to_sos()
+    let total = 0
+    for n in blocks:
+        total += n
+    x := noise(total, seed)
+    whole := sosfilt(&sos, &x)
+    let mut f = SosFilter::new(&sos)
+    let mut start = 0
+    for n in blocks:
+        let mut block = [for i in start..start + n => x[i]]
+        f.process(&mut block)
+        for i in 0..n:
+            assert_equal(block[i], whole[start + i])
+        start += n
+)
+
+# |H(f)| at a frequency, through the sections.
+fn gain(sos: &Sos, f: f64) -> f64:
+    sos.response(&[f], 1000.0)[0].abs()
+
+it_prop_with("designs meet their specification at the band edges", gen=design, cases=300, prop=fn!(
+    input: (usize, Band, Kind, List[usize], u64),
+):
+    let (order, b, k, _, _) = input
+    sos := iirfilter(order, b, k, .Some(1000.0)).to_sos()
+    edges := match b:
+        .Lowpass(f) => [f]
+        .Highpass(f) => [f]
+        .Bandpass(lo, hi) => [lo, hi]
+        .Bandstop(lo, hi) => [lo, hi]
+    # Butterworth is −3 dB at the edge, Chebyshev I down by its ripple,
+    # Chebyshev II down by its attenuation. Bessel has no edge rule.
+    want := match k:
+        .Butterworth => 0.5.sqrt()
+        .Chebyshev1(rp) => 10.0.powf(-rp / 20.0)
+        .Chebyshev2(rs) => 10.0.powf(-rs / 20.0)
+        .Bessel => -1.0
+    if want > 0.0:
+        for f in edges:
+            assert(
+                (gain(&sos, f) - want).abs() <= 1.0e-9,
+                reason="|H($f)| = ${gain(&sos, f)}, want $want",
+            )
+    # Every pole inside the unit circle.
+    for p in iirfilter(order, b, k, .Some(1000.0)).poles:
+        assert(p.abs() < 1.0, reason="stable")
+)
+
+fn two_signals(c: &mut Choices) -> (usize, usize, u64):
+    (c.int(1usize..=300), c.int(1usize..=300), c.int(1u64..=0xffff_ffff))
+
+it_prop_with("convolution and correlation: the FFT equals the direct sums", gen=two_signals, cases=200, prop=fn!(
+    input: (usize, usize, u64),
+):
+    let (n, m, seed) = input
+    a := noise(n, seed)
+    b := noise(m, seed + 1)
+    for mode in [Mode.Full, Mode.Same, Mode.Valid]:
+        d := convolve(&a, &b, mode, .Direct)
+        f := convolve(&a, &b, mode, .Fft)
+        assert_equal(d.len(), f.len())
+        for i in 0..d.len():
+            assert(
+                (d[i] - f[i]).abs() <= 1.0e-13 * f64(n + m),
+                reason="convolve ${debug(mode)} at $i",
+            )
+        c := correlate(&a, &b, mode, .Direct)
+        g := correlate(&a, &b, mode, .Fft)
+        for i in 0..c.len():
+            assert(
+                (c[i] - g[i]).abs() <= 1.0e-13 * f64(n + m),
+                reason="correlate ${debug(mode)} at $i",
+            )
+    # f32 tracks f64.
+    narrow := convolve(&[for v in a => f32(v)], &[for v in b => f32(v)])
+    wide := convolve(&a, &b)
+    for i in 0..wide.len():
+        assert((f64(narrow[i]) - wide[i]).abs() <= 1.0e-5 * f64(n + m), reason="f32 at $i")
+)
+
+it("the cookbook filters have their defining gains"):
+    fs := 48000.0
+    at := fn(s: Section, f: f64) -> f64: Sos::new([s]).response(&[f], fs)[0].abs()
+    lp := cookbook(.Lowpass(0.5.sqrt()), 1000.0, fs)
+    assert(
+        (at(lp, 0.0) - 1.0).abs() < 1.0e-12
+        && at(lp, 23999.999) < 1.0e-6
+        && (at(lp, 1000.0) - 0.5.sqrt()).abs() < 1.0e-12,
+        reason="check 1",
+    )
+    hp := cookbook(.Highpass(0.5.sqrt()), 1000.0, fs)
+    assert(at(hp, 0.0) < 1.0e-12 && (at(hp, 1000.0) - 0.5.sqrt()).abs() < 1.0e-12, reason="check 2")
+    bp := cookbook(.Bandpass(2.0), 3000.0, fs)
+    assert((at(bp, 3000.0) - 1.0).abs() < 1.0e-12 && at(bp, 0.0) < 1.0e-12, reason="check 3")
+    notch := cookbook(.Notch(5.0), 60.0, fs)
+    # A low notch is ill-conditioned: 2 − 2·cos w₀ is 2.5e-4 here, so its
+    # DC gain carries about 1e-12 of rounding.
+    assert(at(notch, 60.0) < 1.0e-9 && (at(notch, 0.0) - 1.0).abs() < 1.0e-10, reason="check 4")
+    ap := cookbook(.Allpass(0.7), 2000.0, fs)
+    for f in [0.0, 500.0, 2000.0, 9000.0, 20000.0]:
+        assert((at(ap, f) - 1.0).abs() < 1.0e-12, reason="check 5")
+    peak := cookbook(.Peaking(1.0, 6.0), 1000.0, fs)
+    assert(
+        (at(peak, 1000.0) - 10.0.powf(6.0 / 20.0)).abs() < 1.0e-12
+        && (at(peak, 0.0) - 1.0).abs() < 1.0e-12,
+        reason="check 6",
+    )
+    low := cookbook(.LowShelf(0.5.sqrt(), -9.0), 200.0, fs)
+    assert(
+        (at(low, 0.0) - 10.0.powf(-9.0 / 20.0)).abs() < 1.0e-12
+        && (at(low, 23999.0) - 1.0).abs() < 1.0e-3,
+        reason="check 7",
+    )
+    high := cookbook(.HighShelf(0.5.sqrt(), 4.0), 8000.0, fs)
+    assert((at(high, 0.0) - 1.0).abs() < 1.0e-12, reason="check 8")
+
+it("filtfilt of a constant is the constant; an FIR's impulse response is its taps"):
+    b := firwin(21, &[100.0], 1000.0)
+    impulse := [for i in 0..30 => if i == 0: 1.0 else: 0.0]
+    y := lfilter(&b, &[1.0], &impulse)
+    for i in 0..21:
+        assert_equal(y[i], b[i])
+    sos := iirfilter(4, .Lowpass(50.0), .Butterworth, .Some(1000.0)).to_ba()
+    flat := filtfilt(&sos.b, &sos.a, &[for _ in 0..100 => 2.5]).unwrap()
+    for v in flat:
+        assert((v - 2.5).abs() < 1.0e-12)
+
+it("hilbert of a whole number of cosine cycles is cos + i·sin; resample is exact on them"):
+    n := 64
+    x := [for i in 0..n => (2.0 * f64::pi() * 5.0 * f64(i) / f64(n)).cos()]
+    h := hilbert(&x)
+    for i in 0..n:
+        t := 2.0 * f64::pi() * 5.0 * f64(i) / f64(n)
+        assert((h[i].re - t.cos()).abs() < 1.0e-14 && (h[i].im - t.sin()).abs() < 1.0e-14)
+    up := resample(&x, 100)
+    for i in 0..100:
+        assert((up[i] - (2.0 * f64::pi() * 5.0 * f64(i) / 100.0).cos()).abs() < 1.0e-13)
+
+it("periodic windows are the symmetric window one longer, cut"):
+    for w in [Window.Hann, Window.Hamming, Window.Blackman, Window.Kaiser(6.0), Window.Tukey(0.5)]:
+        p := get_window(&w, 9)
+        s := get_window(&w, 10, false)
+        for i in 0..9:
+            assert_equal(p[i], s[i])

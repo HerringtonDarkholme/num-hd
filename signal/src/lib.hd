@@ -1,6 +1,57 @@
-## Signal processing on plain lists of samples: filter design and
-## filtering, convolution, windows, resampling and short-time transforms.
+## Signal processing on plain lists of samples: windows, convolution,
+## filter design and filtering, resampling, and spectral analysis.
 ##
-## Not built yet; the plan is in docs/DESIGN.md at the repo root. Nothing
-## here knows about audio files or images: callers pass `List[T]` or `Span[T]`
-## for one channel at a time.
+## Counterpart: `scipy.signal`. Nothing here knows about audio files or
+## images: callers pass one channel at a time as a `List`, f32 or f64.
+## Filter design works in f64; filtering runs in the signal's type.
+##
+## Filters are designed as zeros, poles and gain (`Zpk`) and applied as
+## second-order sections (`Sos`), the stable form at any order; the
+## transfer function `Ba` is there for conversion and short FIR filters.
+##
+## ```hd
+## use pkg.{SosFilter, butter}
+##
+## # 4th-order Butterworth lowpass at 1 kHz for 48 kHz audio, run on a
+## # stream block by block.
+## sos := butter(4, .Lowpass(1000.0), 48000.0).to_sos()
+## let mut filter = SosFilter::new(&sos)
+## let mut block = [for i in 0..512 => if i % 2 == 0: 1.0 else: -1.0]
+## filter.process(&mut block)
+## # The alternating input sits at fs/2, far in the stopband.
+## assert(block[511].abs() < 1.0e-3)
+## ```
+
+pub use self.biquad.{Cookbook, cookbook}
+pub use self.convolve.{Method, Mode, convolve, correlate, fftconvolve}
+pub use self.filter.{
+    SosFilter,
+    filtfilt,
+    lfilter,
+    lfilter_with,
+    lfilter_zi,
+    sosfilt,
+    sosfilt_with,
+    sosfilt_zi,
+    sosfiltfilt,
+}
+pub use self.fir.{firwin, kaiser_atten, kaiser_beta, kaiserord, sinc}
+pub use self.iir.{
+    Band,
+    Kind,
+    bessel,
+    bilinear,
+    butter,
+    cheby1,
+    cheby2,
+    iirfilter,
+    lp2bp,
+    lp2bs,
+    lp2hp,
+    lp2lp,
+    prototype,
+}
+pub use self.lti.{Ba, Section, Sos, Zpk, freqz_grid}
+pub use self.resample.{resample, resample_poly, upfirdn}
+pub use self.spectral.{Detrend, Scaling, detrend, hilbert, periodogram, welch}
+pub use self.window.{Window, get_window}

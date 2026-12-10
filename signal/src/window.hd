@@ -1,0 +1,119 @@
+## Window functions, as `scipy.signal.get_window` and
+## `scipy.signal.windows` compute them.
+
+use dep.special.i0
+use std.contract.require
+
+## A window shape. The parameter of `Kaiser` is β, of `Gaussian` the
+## standard deviation in samples, of `Tukey` the tapered fraction α.
+@derive(Eq, Debug)
+pub enum Window:
+    Boxcar
+    Triang
+    Bartlett
+    Hann
+    Hamming
+    Blackman
+    BlackmanHarris
+    Nuttall
+    Flattop
+    Cosine
+    Kaiser(f64)
+    Gaussian(f64)
+    Tukey(f64)
+    ## `Σ aₖ·cos(k·x)` over x from −π to π: SciPy's `general_cosine`.
+    GeneralCosine(List[f64])
+
+## The `n`-point window. `periodic` (SciPy's `get_window` default,
+## `fftbins=True`) gives the window for spectral analysis: the first `n`
+## points of the symmetric window of length `n + 1`. Symmetric
+## (`periodic = false`, the default of the `windows.*` functions) is for
+## FIR design.
+pub fn get_window(window: &Window, n: usize, periodic: bool = true) -> List[f64]:
+    if n <= 1:
+        return [for _ in 0..n => 1.0]
+    m := if periodic: n + 1 else: n
+    w := symmetric(window, m)
+    if periodic: [for i in 0..n => w[i]] else: w
+
+fn symmetric(window: &Window, m: usize) -> List[f64]:
+    mf := f64(m)
+    match window:
+        .Boxcar => [for _ in 0..m => 1.0]
+        .Hann => general_cosine(m, &[0.5, 0.5])
+        .Hamming => general_cosine(m, &[0.54, 0.46])
+        .Blackman => general_cosine(m, &[0.42, 0.5, 0.08])
+        .BlackmanHarris => general_cosine(m, &[0.35875, 0.48829, 0.14128, 0.01168])
+        .Nuttall => general_cosine(m, &[0.3635819, 0.4891775, 0.1365995, 0.0106411])
+        .Flattop =>
+            general_cosine(m, &[0.21557895, 0.41663158, 0.277263158, 0.083578947, 0.006947368])
+        .GeneralCosine(a) => general_cosine(m, &a)
+        .Cosine => [for i in 0..m => (f64::pi() / mf * (f64(i) + 0.5)).sin()]
+        .Bartlett =>
+            half := (mf - 1.0) / 2.0
+            [for i in 0..m => if f64(i) <= half:
+                2.0 * f64(i) / (mf - 1.0)
+            else:
+                2.0 - 2.0 * f64(i) / (mf - 1.0)]
+        .Triang =>
+            count := (m + 1) / 2
+            let mut w: List[f64] = []
+            for k in 1..count + 1:
+                w.push(if m % 2 == 0: (2.0 * f64(k) - 1.0) / mf else: 2.0 * f64(k) / (mf + 1.0))
+            let mut out = w
+            let j = if m % 2 == 0: count else: count - 1
+            while j > 0:
+                j -= 1
+                out.push(w[j])
+            out
+        .Kaiser(beta) =>
+            alpha := (mf - 1.0) / 2.0
+            [for i in 0..m => i0(
+                beta
+                * (1.0 - ((f64(i) - alpha) / alpha) * ((f64(i) - alpha) / alpha)).max(0.0).sqrt(),
+            ) / i0(beta)]
+        .Gaussian(std) =>
+            require("a positive standard deviation"):
+                std > 0.0
+            [for i in 0..m => gauss_at(f64(i) - (mf - 1.0) / 2.0, std)]
+        .Tukey(alpha) => tukey(m, alpha)
+
+fn gauss_at(n: f64, std: f64) -> f64:
+    (-(n * n) / (2.0 * std * std)).exp()
+
+# Σ aₖ·cos(k·x), x = linspace(−π, π, m) as NumPy spaces it.
+fn general_cosine(m: usize, a: &List[f64]) -> List[f64]:
+    step := 2.0 * f64::pi() / (f64(m) - 1.0)
+    let mut w: List[f64] = []
+    for i in 0..m:
+        x := if i == m - 1: f64::pi() else: -f64::pi() + f64(i) * step
+        let s = 0.0
+        for k in 0..a.len():
+            s += a[k] * (f64(k) * x).cos()
+        w.push(s)
+    w
+
+fn tukey(m: usize, alpha: f64) -> List[f64]:
+    if alpha <= 0.0:
+        return [for _ in 0..m => 1.0]
+    if alpha >= 1.0:
+        return general_cosine(m, &[0.5, 0.5])
+    mf := f64(m)
+    width := usize((alpha * (mf - 1.0) / 2.0).floor())
+    let mut w: List[f64] = []
+    for i in 0..m:
+        n := f64(i)
+        if i <= width:
+            w.push(0.5 * (1.0 + (f64::pi() * (-1.0 + 2.0 * n / alpha / (mf - 1.0))).cos()))
+        else:
+            if i >= m - width - 1:
+                w.push(
+                    0.5
+                    * (
+                        1.0
+                        + (f64::pi() * (-2.0 / alpha + 1.0 + 2.0 * n / alpha / (mf - 1.0))).cos()
+                    ),
+                )
+            else:
+                w.push(1.0)
+    w

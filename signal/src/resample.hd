@@ -1,0 +1,101 @@
+## Changing the sample rate: polyphase FIR (`upfirdn`, `resample_poly`)
+## and Fourier (`resample`).
+
+use dep.complex.{Complex, Real}
+use dep.fft.{irfft, rfft}
+use std.contract.require
+use pkg.fir.firwin
+use pkg.window.Window
+
+## Upsample by `up` (zeros between samples), filter with `h`, keep every
+## `down`-th sample: `((len x − 1)·up + len h − 1)/down + 1` outputs
+## (SciPy's `upfirdn`). Computed per output, skipping the zeros.
+pub fn upfirdn[T < Real](h: &List[f64], x: &List[T], up: usize = 1, down: usize = 1) -> List[T]:
+    require("up, down ≥ 1 and nonempty h and x"):
+        up >= 1 && down >= 1 && h.len() > 0 && x.len() > 0
+    # Positions in the upsampled signal pass 2³² (usize on Wasm32) for
+    # long inputs, so they are counted in u64.
+    n_out := output_len(h.len(), x.len(), up, down)
+    taps := [for v in h => T::from_f64(v)]
+    let mut y: List[T] = []
+    y.reserve(n_out)
+    for i in 0..n_out:
+        # y[i] = Σ h[k]·u[i·down − k], u[m] = x[m/up] when up divides m.
+        pos := u64(i) * u64(down)
+        let k = usize(pos % u64(up))
+        let s = T::zero()
+        while k < taps.len() && u64(k) <= pos:
+            j := (pos - u64(k)) / u64(up)
+            if j < u64(x.len()):
+                s = s + taps[k] * x[usize(j)]
+            k += up
+        y.push(s)
+    y
+
+## Resample by `up/down` with a Kaiser-window (β = 5) lowpass at the
+## lower of the two Nyquist rates, centered so output sample k sits at
+## input time k·down/up (SciPy's `resample_poly` with its defaults:
+## zeros past the ends). `ceil(len x · up / down)` outputs.
+pub fn resample_poly[T < Real](
+    x: &List[T],
+    up: usize,
+    down: usize,
+    window: Window = .Kaiser(5.0),
+) -> List[T]:
+    require("up, down ≥ 1"):
+        up >= 1 && down >= 1
+    g := gcd(up, down)
+    u := up / g
+    d := down / g
+    if u == 1 && d == 1:
+        return *x
+    n_in := x.len()
+    n_out := usize((u64(n_in) * u64(u) + u64(d) - 1) / u64(d))
+    max_rate := if u > d: u else: d
+    half_len := 10 * max_rate
+    proto := firwin(2 * half_len + 1, &[1.0 / f64(max_rate)], 2.0, window)
+    pre := d - half_len % d
+    let post = 0
+    remove := (half_len + pre) / d
+    while output_len(proto.len() + pre + post, n_in, u, d) < n_out + remove:
+        post += 1
+    let mut h: List[f64] = [for _ in 0..pre => 0.0]
+    for v in proto:
+        h.push(v * f64(u))
+    for _ in 0..post:
+        h.push(0.0)
+    y := upfirdn(&h, x, u, d)
+    [for k in remove..remove + n_out => y[k]]
+
+## `num` samples of the band-limited periodic interpolation of `x`
+## through its spectrum (SciPy's `resample`): exact for periodic
+## signals, ringing at the ends otherwise.
+pub fn resample[T < Real](x: &List[T], num: usize) -> List[T]:
+    n := x.len()
+    require("a nonempty signal and output"):
+        n > 0 && num > 0
+    spectrum := rfft(x)
+    m := if num < n: num else: n
+    keep := m / 2 + 1
+    scale := T::from_f64(f64(num) / f64(n))
+    bins := num / 2 + 1
+    let mut y: List[Complex[T]] = [for k in 0..bins => if k < keep:
+        spectrum[k].scale(scale)
+    else:
+        Complex::zero()]
+    if m % 2 == 0 && num != n:
+        # The bin at m/2 has no partner: double it when it becomes the
+        # output's Nyquist bin, halve it when it is split in two.
+        f := T::from_f64(if num < n: 2.0 else: 0.5)
+        y[m / 2] = y[m / 2].scale(f)
+    # irfft reads only the real parts of the DC and Nyquist bins.
+    y[0] = Complex::new(y[0].re, T::zero())
+    if num % 2 == 0:
+        y[bins - 1] = Complex::new(y[bins - 1].re, T::zero())
+    irfft(&y, num)
+
+fn output_len(len_h: usize, n_in: usize, up: usize, down: usize) -> usize:
+    usize((u64(n_in - 1) * u64(up) + u64(len_h) - 1) / u64(down) + 1)
+
+fn gcd(a: usize, b: usize) -> usize:
+    if b == 0: a else: gcd(b, a % b)

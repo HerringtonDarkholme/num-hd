@@ -1,0 +1,220 @@
+## Applying filters: one pass, zero phase, and a stateful cascade for
+## streaming.
+
+use dep.complex.Real
+use dep.linalg.{LinalgError, Matrix, solve}
+use std.contract.require
+use pkg.lti.{Section, Sos}
+
+## `y` from `x` through `B(z)/A(z)`, starting at rest, in transposed
+## direct form II (SciPy's `lfilter`). Coefficients are normalized by
+## `a[0]`.
+pub fn lfilter[T < Real](b: &List[f64], a: &List[f64], x: &List[T]) -> List[T]:
+    n := order_len(b, a)
+    zi := [for _ in 0..n - 1 => T::zero()]
+    lfilter_with(b, a, x, &zi)._0
+
+## `lfilter` from the state `zi` (`max(len a, len b) − 1` values),
+## returning the output and the final state, so a long signal can be
+## filtered in blocks (SciPy's `lfilter(..., zi=zi)`).
+pub fn lfilter_with[T < Real](
+    b: &List[f64],
+    a: &List[f64],
+    x: &List[T],
+    zi: &List[T],
+) -> (List[T], List[T]):
+    require("a has a nonzero first coefficient"):
+        a.len() > 0 && a[0] != 0.0
+    n := order_len(b, a)
+    require("zi has max(len a, len b) − 1 values"):
+        zi.len() == n - 1
+    a0 := a[0]
+    bb := [for k in 0..n => T::from_f64(if k < b.len(): b[k] / a0 else: 0.0)]
+    aa := [for k in 0..n => T::from_f64(if k < a.len(): a[k] / a0 else: 0.0)]
+    let mut z = *zi
+    let mut y: List[T] = []
+    y.reserve(x.len())
+    for v in x:
+        out := bb[0] * v + (if n > 1: z[0] else: T::zero())
+        for i in 0..n - 1:
+            next := if i + 1 < n - 1: z[i + 1] else: T::zero()
+            z[i] = bb[i + 1] * v + next - aa[i + 1] * out
+        y.push(out)
+    (y, z)
+
+## The state for `lfilter_with` that is the steady state of a unit step:
+## scale it by the first sample to start without a transient (SciPy's
+## `lfilter_zi`). Fails when the filter has a pole at z = 1.
+pub fn lfilter_zi(b: &List[f64], a: &List[f64]) -> Result[List[f64], LinalgError]:
+    require("a has a nonzero first coefficient"):
+        a.len() > 0 && a[0] != 0.0
+    n := order_len(b, a)
+    if n == 1:
+        return .Ok([])
+    a0 := a[0]
+    bb := [for k in 0..n => if k < b.len(): b[k] / a0 else: 0.0]
+    aa := [for k in 0..n => if k < a.len(): a[k] / a0 else: 0.0]
+    # (I − Cᵀ)·zi = b[1:] − a[1:]·b[0], C the companion matrix of a.
+    m := n - 1
+    let mut lhs = Matrix::identity(m)
+    for i in 0..m:
+        lhs.set(i, 0, lhs.get(i, 0) + aa[i + 1])
+        if i + 1 < m:
+            lhs.set(i, i + 1, -1.0)
+    rhs := [for i in 0..m => bb[i + 1] - aa[i + 1] * bb[0]]
+    solve(&lhs, &rhs)
+
+## `x` through the cascade, each section in transposed direct form II,
+## from rest (SciPy's `sosfilt`).
+pub fn sosfilt[T < Real](sos: &Sos, x: &List[T]) -> List[T]:
+    zi := [for _ in 0..2 * sos.sections.len() => T::zero()]
+    sosfilt_with(sos, x, &zi)._0
+
+## `sosfilt` from the state `zi`, two values per section in order,
+## returning the output and the final state.
+pub fn sosfilt_with[T < Real](sos: &Sos, x: &List[T], zi: &List[T]) -> (List[T], List[T]):
+    require("zi has two values per section"):
+        zi.len() == 2 * sos.sections.len()
+    let mut f = SosFilter::new(sos)
+    f.state = *zi
+    let mut y = *x
+    f.process(&mut y)
+    (y, f.state)
+
+## The steady-state step response of each section, scaled by the gain at
+## DC of the sections before it (SciPy's `sosfilt_zi`).
+pub fn sosfilt_zi(sos: &Sos) -> Result[List[f64], LinalgError]:
+    let mut zi: List[f64] = []
+    let scale = 1.0
+    for s in sos.sections:
+        b := [s.b0, s.b1, s.b2]
+        a := [s.a0, s.a1, s.a2]
+        part := lfilter_zi(&b, &a)?
+        zi.push(scale * part[0])
+        zi.push(scale * part[1])
+        scale = scale * (s.b0 + s.b1 + s.b2) / (s.a0 + s.a1 + s.a2)
+    .Ok(zi)
+
+## Forward then backward through `B(z)/A(z)`: zero phase, squared
+## magnitude (SciPy's `filtfilt` with `padtype='odd'`). The ends are
+## extended by `padlen` points of odd reflection, by default
+## `3·max(len a, len b)`, and the filter starts in steady state, so the
+## edges have no transient. `x` must be longer than `padlen`.
+pub fn filtfilt[T < Real](
+    b: &List[f64],
+    a: &List[f64],
+    x: &List[T],
+    padlen: usize? = .None,
+) -> Result[List[T], LinalgError]:
+    edge := padlen.unwrap_or(3 * order_len(b, a))
+    require("x is longer than the padding"):
+        x.len() > edge
+    zi := [for v in lfilter_zi(b, a)? => T::from_f64(v)]
+    ext := odd_ext(x, edge)
+    let (forward, _) = lfilter_with(b, a, &ext, &[for v in zi => v * ext[0]])
+    reversed := reverse(&forward)
+    let (backward, _) = lfilter_with(b, a, &reversed, &[for v in zi => v * reversed[0]])
+    y := reverse(&backward)
+    .Ok([for k in edge..y.len() - edge => y[k]])
+
+## `filtfilt` through second-order sections (SciPy's `sosfiltfilt`). The
+## default padding is SciPy's: three times the number of nonzero taps.
+pub fn sosfiltfilt[T < Real](
+    sos: &Sos,
+    x: &List[T],
+    padlen: usize? = .None,
+) -> Result[List[T], LinalgError]:
+    let zero_b = 0
+    let zero_a = 0
+    for s in sos.sections:
+        if s.b2 == 0.0:
+            zero_b += 1
+        if s.a2 == 0.0:
+            zero_a += 1
+    taps := 2 * sos.sections.len() + 1 - (if zero_b < zero_a: zero_b else: zero_a)
+    edge := padlen.unwrap_or(3 * taps)
+    require("x is longer than the padding"):
+        x.len() > edge
+    zi := [for v in sosfilt_zi(sos)? => T::from_f64(v)]
+    ext := odd_ext(x, edge)
+    let (forward, _) = sosfilt_with(sos, &ext, &[for v in zi => v * ext[0]])
+    reversed := reverse(&forward)
+    let (backward, _) = sosfilt_with(sos, &reversed, &[for v in zi => v * reversed[0]])
+    y := reverse(&backward)
+    .Ok([for k in edge..y.len() - edge => y[k]])
+
+## A cascade of second-order sections with its state, for filtering a
+## stream block by block: `process` any number of samples in place,
+## without allocating.
+pub struct SosFilter[T < Real]:
+    b0: List[T]
+    b1: List[T]
+    b2: List[T]
+    a1: List[T]
+    a2: List[T]
+    state: List[T]
+
+impl[T < Real] SosFilter[T]:
+    ## The filter at rest. Every section must have `a0 = 1`, as SciPy
+    ## requires.
+    pub fn new(sos: &Sos) -> SosFilter[T]:
+        for s in sos.sections:
+            require("every section has a0 = 1"):
+                s.a0 == 1.0
+        sections := sos.sections
+        SosFilter {
+            b0: [for s in sections => T::from_f64(s.b0)],
+            b1: [for s in sections => T::from_f64(s.b1)],
+            b2: [for s in sections => T::from_f64(s.b2)],
+            a1: [for s in sections => T::from_f64(s.a1)],
+            a2: [for s in sections => T::from_f64(s.a2)],
+            state: [for _ in 0..2 * sections.len() => T::zero()],
+        }
+
+    ## Filters `x` in place, continuing from the last call.
+    pub fn process(&mut self, x: &mut List[T]) -> void:
+        count := self.b0.len()
+        for i in 0..x.len():
+            let v = x[i]
+            for s in 0..count:
+                y := self.b0[s] * v + self.state[2 * s]
+                self.state[2 * s] = self.b1[s] * v - self.a1[s] * y + self.state[2 * s + 1]
+                self.state[2 * s + 1] = self.b2[s] * v - self.a2[s] * y
+                v = y
+            x[i] = v
+
+    ## Back to rest.
+    pub fn reset(&mut self) -> void:
+        for k in 0..self.state.len():
+            self.state[k] = T::zero()
+
+    ## The state, two values per section.
+    pub fn state(&self) -> List[T]:
+        self.state
+
+    pub fn set_state(&mut self, zi: &List[T]) -> void:
+        require("two values per section"):
+            zi.len() == self.state.len()
+        self.state = *zi
+
+fn order_len(b: &List[f64], a: &List[f64]) -> usize:
+    if a.len() > b.len(): a.len() else: b.len()
+
+fn reverse[T < Real](x: &List[T]) -> List[T]:
+    [for k in 0..x.len() => x[x.len() - 1 - k]]
+
+# 2·x[0] − x[n..1], x, 2·x[−1] − x[−2..−(n+1)] (SciPy's `odd_ext`).
+fn odd_ext[T < Real](x: &List[T], n: usize) -> List[T]:
+    if n == 0:
+        return *x
+    len := x.len()
+    two := T::one() + T::one()
+    let mut out: List[T] = []
+    out.reserve(len + 2 * n)
+    for k in 0..n:
+        out.push(two * x[0] - x[n - k])
+    for v in x:
+        out.push(v)
+    for k in 0..n:
+        out.push(two * x[len - 1] - x[len - 2 - k])
+    out

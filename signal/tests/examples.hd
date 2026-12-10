@@ -1,0 +1,26 @@
+# The library example, and the error a design can return.
+
+use dep.linalg.LinalgError
+use pkg.{SosFilter, butter, lfilter_zi, resample_poly}
+
+it("the library example: a streaming Butterworth lowpass"):
+    sos := butter(4, .Lowpass(1000.0), 48000.0).to_sos()
+    let mut filter = SosFilter::new(&sos)
+    let mut block = [for i in 0..512 => if i % 2 == 0: 1.0 else: -1.0]
+    filter.process(&mut block)
+    assert(block[511].abs() < 1.0e-3, reason="${block[511]}")
+    filter.reset()
+    assert_equal(filter.state(), [for _ in 0..4 => 0.0])
+
+it("an integrator has no steady state for a step"):
+    # 1/(1 − z⁻¹) has its pole at z = 1.
+    match lfilter_zi(&[1.0], &[1.0, -1.0]):
+        .Err(e) => assert_equal(e, LinalgError.Singular)
+        .Ok(zi) => assert(false, reason="got ${debug(zi)}")
+
+it("resample_poly counts positions past 2³² without overflow"):
+    # 1M samples at 5000/4999: 5·10⁹ upsampled positions, beyond u32.
+    x := [for i in 0..1_000_000 => f64(i % 2)]
+    y := resample_poly(&x, 5000, 4999)
+    assert_equal(y.len(), 1_000_201)
+    assert((y[500_000] - 0.5).abs() < 0.6)

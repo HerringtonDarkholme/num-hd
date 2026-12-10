@@ -1,0 +1,95 @@
+## FIR filter design by the window method, and Kaiser's formulas.
+
+use std.contract.require
+use pkg.window.{Window, get_window}
+
+## The taps of a linear-phase FIR filter by the window method (SciPy's
+## `firwin`). `cutoffs` are band edges in Hz, increasing, strictly
+## between 0 and fs/2. With `pass_zero` the first band (from 0) passes,
+## and bands alternate from there; a filter that passes fs/2 needs an
+## odd number of taps. `scale` makes the gain exactly 1 at the center of
+## the first passband (at 0, at fs/2, or mid-band).
+pub fn firwin(
+    numtaps: usize,
+    cutoffs: &List[f64],
+    fs: f64,
+    window: Window = .Hamming,
+    pass_zero: bool = true,
+    scale: bool = true,
+) -> List[f64]:
+    require("at least one tap and one cutoff"):
+        numtaps > 0 && cutoffs.len() > 0
+    nyq := 0.5 * fs
+    let mut edges: List[f64] = []
+    if pass_zero:
+        edges.push(0.0)
+    for i in 0..cutoffs.len():
+        c := cutoffs[i] / nyq
+        require("cutoffs increase, strictly between 0 and fs/2"):
+            c > 0.0 && c < 1.0 && (i == 0 || cutoffs[i] > cutoffs[i - 1])
+        edges.push(c)
+    pass_nyquist := (cutoffs.len() % 2 == 1) != pass_zero
+    require("a filter that passes fs/2 has an odd number of taps"):
+        !pass_nyquist || numtaps % 2 == 1
+    if pass_nyquist:
+        edges.push(1.0)
+    alpha := 0.5 * f64(numtaps - 1)
+    m := [for i in 0..numtaps => f64(i) - alpha]
+    let mut h = [for _ in 0..numtaps => 0.0]
+    let band = 0
+    while band + 1 < edges.len():
+        left := edges[band]
+        right := edges[band + 1]
+        for i in 0..numtaps:
+            h[i] = h[i] + right * sinc(right * m[i]) - left * sinc(left * m[i])
+        band += 2
+    win := get_window(&window, numtaps, false)
+    for i in 0..numtaps:
+        h[i] = h[i] * win[i]
+    if scale:
+        left := edges[0]
+        right := edges[1]
+        let f = 0.5 * (left + right)
+        if left == 0.0:
+            f = 0.0
+        else:
+            if right == 1.0:
+                f = 1.0
+        let s = 0.0
+        for i in 0..numtaps:
+            s += h[i] * (f64::pi() * m[i] * f).cos()
+        for i in 0..numtaps:
+            h[i] = h[i] / s
+    h
+
+## Kaiser's β for a stopband attenuation of `atten` dB (SciPy's
+## `kaiser_beta`).
+pub fn kaiser_beta(atten: f64) -> f64:
+    if atten > 50.0:
+        return 0.1102 * (atten - 8.7)
+    if atten > 21.0:
+        return 0.5842 * (atten - 21.0).powf(0.4) + 0.07886 * (atten - 21.0)
+    0.0
+
+## The attenuation in dB of a Kaiser-window filter of `numtaps` with
+## transition `width` as a fraction of Nyquist (SciPy's
+## `kaiser_atten`).
+pub fn kaiser_atten(numtaps: usize, width: f64) -> f64:
+    2.285 * f64(numtaps - 1) * f64::pi() * width + 7.95
+
+## The number of taps and β for a Kaiser-window filter with `ripple` dB
+## of attenuation and transition `width` as a fraction of Nyquist
+## (SciPy's `kaiserord`).
+pub fn kaiserord(ripple: f64, width: f64) -> (usize, f64):
+    a := ripple.abs()
+    require("at least 8 dB: the formulas don't hold below"):
+        a >= 8.0
+    taps := (a - 7.95) / 2.285 / (f64::pi() * width) + 1.0
+    (usize(taps.ceil()), kaiser_beta(a))
+
+## sin(πx)/(πx), 1 at 0 (NumPy's `sinc`).
+pub fn sinc(x: f64) -> f64:
+    if x == 0.0:
+        return 1.0
+    y := f64::pi() * x
+    y.sin() / y

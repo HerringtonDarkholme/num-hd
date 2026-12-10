@@ -1,0 +1,399 @@
+# Every function against scipy.signal: tests/data/scipy.json, written by
+# reference/signal_fixtures.py.
+
+use dep.complex.Complex
+use pkg.{
+    Ba,
+    Band,
+    Kind,
+    Mode,
+    Method,
+    Section,
+    Sos,
+    Window,
+    Zpk,
+    Detrend,
+    Scaling,
+    convolve,
+    correlate,
+    detrend,
+    filtfilt,
+    firwin,
+    freqz_grid,
+    get_window,
+    hilbert,
+    iirfilter,
+    kaiser_atten,
+    kaiser_beta,
+    kaiserord,
+    lfilter,
+    lfilter_with,
+    lfilter_zi,
+    periodogram,
+    prototype,
+    resample,
+    resample_poly,
+    sosfilt,
+    sosfilt_zi,
+    sosfiltfilt,
+    upfirdn,
+    welch,
+}
+use std.encoding.json.{Json, parse}
+use std.fs.{FsRead, read_text}
+use std.path.Path
+
+fn fixtures!() -> Json $ FsRead:
+    text := read_text!(Path("tests/data/scipy.json"))
+        .expect("reference/signal_fixtures.py writes tests/data/scipy.json")
+    parse(text).expect("the fixture file parses")
+
+fn list(j: Json) -> List[Json]:
+    let mut out: List[Json] = []
+    let i = 0
+    while true:
+        match j.at(i):
+            .Some(v) => out.push(v)
+            .None => break
+        i += 1
+    out
+
+fn num(j: Json) -> f64:
+    j.as_f64().unwrap()
+
+fn field(j: &Json, key: string) -> Json:
+    j.get(key).expect("fixture field $key")
+
+fn vector(j: Json) -> List[f64]:
+    [for x in list(j) => num(x)]
+
+fn complexes(j: Json) -> List[Complex[f64]]:
+    [for p in list(j) => Complex::new(num(p.at(0).unwrap()), num(p.at(1).unwrap()))]
+
+fn sos_of(j: Json) -> Sos:
+    Sos::new([for r in list(j) => section(vector(r))])
+
+fn section(r: List[f64]) -> Section:
+    Section::new((r[0], r[1], r[2]), (r[3], r[4], r[5]))
+
+fn zpk_of(j: Json) -> Zpk:
+    Zpk {
+        zeros: complexes(field(&j, "zeros")),
+        poles: complexes(field(&j, "poles")),
+        gain: num(field(&j, "gain")),
+    }
+
+# |got − want| ≤ tol · max(1, max |want|), element by element.
+fn assert_close(got: &List[f64], want: &List[f64], tol: f64, what: string) -> void:
+    assert(got.len() == want.len(), reason="$what: ${got.len()} values, SciPy ${want.len()}")
+    let big = 1.0
+    for w in want:
+        big = big.max(w.abs())
+    for k in 0..want.len():
+        assert(
+            (got[k] - want[k]).abs() <= tol * big,
+            reason="$what[$k] = ${got[k]}, SciPy ${want[k]}",
+        )
+
+fn assert_complex(
+    got: &List[Complex[f64]],
+    want: &List[Complex[f64]],
+    tol: f64,
+    what: string,
+) -> void:
+    assert_close(&[for z in got => z.re], &[for z in want => z.re], tol, "$what (re)")
+    assert_close(&[for z in got => z.im], &[for z in want => z.im], tol, "$what (im)")
+
+# The same multiset, each of SciPy's matched to the nearest unused one.
+fn assert_set(got: &List[Complex[f64]], want: &List[Complex[f64]], tol: f64, what: string) -> void:
+    assert(got.len() == want.len(), reason="$what: ${got.len()} values, SciPy ${want.len()}")
+    let mut used = [for _ in 0..got.len() => false]
+    for w in want:
+        let best = 0
+        let gap = 1.0 / 0.0
+        for k in 0..got.len():
+            let d: Complex[f64] = got[k] - w
+            if !used[k] && d.abs() < gap:
+                best = k
+                gap = d.abs()
+        used[best] = true
+        assert(
+            gap <= tol * w.abs().max(1.0),
+            reason="$what: SciPy's ${w.re} + ${w.im}i, nearest ${got[best].re} + ${got[best].im}i",
+        )
+
+fn assert_zpk(got: &Zpk, want: &Zpk, tol: f64, what: string) -> void:
+    assert_set(&got.zeros, &want.zeros, tol, "$what zeros")
+    assert_set(&got.poles, &want.poles, tol, "$what poles")
+    assert(
+        (got.gain - want.gain).abs() <= tol * want.gain.abs(),
+        reason="$what gain ${got.gain}, SciPy ${want.gain}",
+    )
+
+fn window_of(name: string, param: Json) -> Window:
+    match name:
+        "Boxcar" => .Boxcar
+        "Triang" => .Triang
+        "Bartlett" => .Bartlett
+        "Hann" => .Hann
+        "Hamming" => .Hamming
+        "Blackman" => .Blackman
+        "BlackmanHarris" => .BlackmanHarris
+        "Nuttall" => .Nuttall
+        "Flattop" => .Flattop
+        "Cosine" => .Cosine
+        "Kaiser" => .Kaiser(num(param))
+        "Gaussian" => .Gaussian(num(param))
+        _ => .Tukey(num(param))
+
+fn kind_of(name: string) -> Kind:
+    match name:
+        "Butterworth" => .Butterworth
+        "Chebyshev1" => .Chebyshev1(1.0)
+        "Chebyshev2" => .Chebyshev2(40.0)
+        _ => .Bessel
+
+fn band_of(name: string, edges: &List[f64]) -> Band:
+    match name:
+        "lowpass" => .Lowpass(edges[0])
+        "highpass" => .Highpass(edges[0])
+        "bandpass" => .Bandpass(edges[0], edges[1])
+        _ => .Bandstop(edges[0], edges[1])
+
+it("windows, symmetric and periodic"):
+    for c in list(field(&fixtures!(), "windows")):
+        name := field(&c, "name").as_text().unwrap()
+        w := window_of(name, field(&c, "param"))
+        n := usize(num(field(&c, "n")))
+        periodic := field(&c, "periodic").as_bool().unwrap()
+        assert_close(
+            &get_window(&w, n, periodic),
+            &vector(field(&c, "w")),
+            1.0e-15,
+            "$name $n periodic=$periodic",
+        )
+
+it("convolution and correlation in every mode, direct and by FFT"):
+    for c in list(field(&fixtures!(), "convolve")):
+        a := vector(field(&c, "a"))
+        b := vector(field(&c, "b"))
+        for (mode, name) in [(Mode.Full, "full"), (Mode.Same, "same"), (Mode.Valid, "valid")]:
+            for method in [Method.Direct, Method.Fft]:
+                assert_close(
+                    &convolve(&a, &b, mode, method),
+                    &vector(field(&c, "conv_$name")),
+                    1.0e-13,
+                    "convolve $name ${debug(method)}",
+                )
+                assert_close(
+                    &correlate(&a, &b, mode, method),
+                    &vector(field(&c, "corr_$name")),
+                    1.0e-13,
+                    "correlate $name ${debug(method)}",
+                )
+
+it("lfilter, its state, and filtfilt"):
+    all := fixtures!()
+    x := vector(field(&all, "x"))
+    c := field(&all, "lfilter")
+    b := vector(field(&c, "b"))
+    a := vector(field(&c, "a"))
+    assert_close(&lfilter(&b, &a, &x), &vector(field(&c, "y")), 1.0e-13, "lfilter")
+    assert_close(&lfilter_zi(&b, &a).unwrap(), &vector(field(&c, "zi")), 1.0e-13, "lfilter_zi")
+    let (y, zf) = lfilter_with(
+        &vector(field(&c, "b2")),
+        &vector(field(&c, "a2")),
+        &x,
+        &vector(field(&c, "zi2")),
+    )
+    assert_close(&y, &vector(field(&c, "y2")), 1.0e-13, "lfilter with zi")
+    assert_close(&zf, &vector(field(&c, "zf2")), 1.0e-13, "final state")
+    assert_close(
+        &lfilter(&[0.25, 0.5, 0.25], &[1.0], &x),
+        &vector(field(&c, "fir")),
+        1.0e-15,
+        "FIR",
+    )
+    assert_close(
+        &filtfilt(&b, &a, &x).unwrap(),
+        &vector(field(&c, "filtfilt")),
+        1.0e-12,
+        "filtfilt",
+    )
+    assert_close(
+        &filtfilt(&b, &a, &x, .Some(10)).unwrap(),
+        &vector(field(&c, "filtfilt_pad10")),
+        1.0e-12,
+        "filtfilt padlen 10",
+    )
+
+it("sosfilt, its state, and sosfiltfilt"):
+    all := fixtures!()
+    x := vector(field(&all, "x"))
+    c := field(&all, "sosfilt")
+    sos := sos_of(field(&c, "sos"))
+    assert_close(&sosfilt(&sos, &x), &vector(field(&c, "y")), 1.0e-13, "sosfilt")
+    let mut want: List[f64] = []
+    for r in list(field(&c, "zi")):
+        for v in vector(r):
+            want.push(v)
+    assert_close(&sosfilt_zi(&sos).unwrap(), &want, 1.0e-13, "sosfilt_zi")
+    assert_close(
+        &sosfiltfilt(&sos, &x).unwrap(),
+        &vector(field(&c, "filtfilt")),
+        1.0e-12,
+        "sosfiltfilt",
+    )
+
+it("analog prototypes"):
+    for c in list(field(&fixtures!(), "prototypes")):
+        name := field(&c, "kind").as_text().unwrap()
+        kind := match name:
+            "Chebyshev1" => Kind.Chebyshev1(0.5)
+            "Chebyshev2" => Kind.Chebyshev2(30.0)
+            other => kind_of(other)
+        n := usize(num(field(&c, "order")))
+        assert_zpk(&prototype(n, &kind), &zpk_of(field(&c, "zpk")), 1.0e-13, "$name $n")
+
+it("digital designs: zeros, poles and gain; SciPy's sections; the response"):
+    for c in list(field(&fixtures!(), "designs")):
+        name := field(&c, "kind").as_text().unwrap()
+        band_name := field(&c, "band").as_text().unwrap()
+        n := usize(num(field(&c, "order")))
+        what := "$name $band_name $n"
+        z := iirfilter(
+            n,
+            band_of(band_name, &vector(field(&c, "edges"))),
+            kind_of(name),
+            .Some(1000.0),
+        )
+        assert_zpk(&z, &zpk_of(field(&c, "zpk")), 1.0e-10, what)
+        rows := z.to_sos().to_rows()
+        want := list(field(&c, "sos"))
+        assert(
+            rows.len() == want.len(),
+            reason="$what: ${rows.len()} sections, SciPy ${want.len()}",
+        )
+        for i in 0..rows.len():
+            assert_close(&rows[i], &vector(want[i]), 1.0e-9, "$what section $i")
+        assert_complex(
+            &z.response(&vector(field(&c, "freqs")), 1000.0),
+            &complexes(field(&c, "h")),
+            1.0e-10,
+            "$what response",
+        )
+
+it("an analog design and its response"):
+    c := field(&fixtures!(), "analog")
+    z := iirfilter(4, .Bandstop(2.0, 5.0), .Chebyshev1(1.0))
+    assert_zpk(&z, &zpk_of(field(&c, "zpk")), 1.0e-12, "analog cheby1 bandstop")
+    assert_complex(
+        &z.analog_response(&vector(field(&c, "w"))),
+        &complexes(field(&c, "h")),
+        1.0e-12,
+        "freqs_zpk",
+    )
+
+it("conversions and frequency responses"):
+    c := field(&fixtures!(), "conversions")
+    ba := Ba::new(vector(field(&c, "b")), vector(field(&c, "a")))
+    freqs := vector(field(&c, "freqs"))
+    assert_complex(&ba.response(&freqs), &complexes(field(&c, "h")), 1.0e-12, "freqz")
+    assert_zpk(&ba.to_zpk().unwrap(), &zpk_of(field(&c, "tf2zpk")), 1.0e-9, "tf2zpk")
+    sos := sos_of(field(&c, "sos"))
+    t := sos.to_ba()
+    assert_close(&t.b, &vector(field(&c, "sos2tf_b")), 1.0e-13, "sos2tf b")
+    assert_close(&t.a, &vector(field(&c, "sos2tf_a")), 1.0e-13, "sos2tf a")
+    assert_zpk(&sos.to_zpk().unwrap(), &zpk_of(field(&c, "sos2zpk")), 1.0e-12, "sos2zpk")
+    assert_complex(&sos.response(&freqs), &complexes(field(&c, "sos_h")), 1.0e-12, "freqz_sos")
+    assert_close(&freqz_grid(16, 48000.0), &vector(field(&c, "grid")), 1.0e-15, "freqz grid")
+    back := ba.to_zpk().unwrap().to_ba()
+    assert_close(&back.b, &ba.b, 1.0e-12, "zpk2tf b")
+    assert_close(&back.a, &ba.a, 1.0e-12, "zpk2tf a")
+
+it("firwin and Kaiser's formulas"):
+    all := fixtures!()
+    for c in list(field(&all, "firwin")):
+        numtaps := usize(num(field(&c, "numtaps")))
+        kaiser := field(&c, "kaiser")
+        window := if kaiser.is_null(): Window.Hamming else: Window.Kaiser(num(kaiser))
+        h := firwin(
+            numtaps,
+            &vector(field(&c, "cutoff")),
+            1000.0,
+            window,
+            field(&c, "pass_zero").as_bool().unwrap(),
+            field(&c, "scale").as_bool().unwrap(),
+        )
+        assert_close(&h, &vector(field(&c, "h")), 1.0e-14, "firwin $numtaps")
+    k := field(&all, "kaiser")
+    for r in list(field(&k, "beta")):
+        p := vector(r)
+        assert_close(&[kaiser_beta(p[0])], &[p[1]], 1.0e-15, "kaiser_beta")
+    for r in list(field(&k, "atten")):
+        p := vector(r)
+        assert_close(&[kaiser_atten(usize(p[0]), p[1])], &[p[2]], 1.0e-15, "kaiser_atten")
+    for r in list(field(&k, "ord")):
+        p := vector(r)
+        let (taps, beta) = kaiserord(p[0], p[1])
+        assert_equal(taps, usize(p[2]))
+        assert_close(&[beta], &[p[3]], 1.0e-15, "kaiserord beta")
+
+it("upfirdn, resample_poly and resample"):
+    c := field(&fixtures!(), "resample")
+    x := vector(field(&c, "x"))
+    for u in list(field(&c, "upfirdn")):
+        up := usize(num(field(&u, "up")))
+        down := usize(num(field(&u, "down")))
+        assert_close(
+            &upfirdn(&vector(field(&u, "h")), &x, up, down),
+            &vector(field(&u, "y")),
+            1.0e-14,
+            "upfirdn $up/$down",
+        )
+    for p in list(field(&c, "poly")):
+        up := usize(num(field(&p, "up")))
+        down := usize(num(field(&p, "down")))
+        assert_close(
+            &resample_poly(&x, up, down),
+            &vector(field(&p, "y")),
+            1.0e-13,
+            "resample_poly $up/$down",
+        )
+    for f in list(field(&c, "fft")):
+        n := usize(num(field(&f, "num")))
+        assert_close(&resample(&x, n), &vector(field(&f, "y")), 1.0e-13, "resample to $n")
+
+it("welch, periodogram, hilbert, detrend"):
+    c := field(&fixtures!(), "spectral")
+    x := vector(field(&c, "x"))
+    let (f, p) = welch(&x, 1000.0)
+    assert_close(&f, &vector(field(&c, "welch_f")), 1.0e-15, "welch freqs")
+    assert_close(&p, &vector(field(&c, "welch")), 1.0e-13, "welch")
+    let (f2, p2) = welch(&x, 1000.0, .Hamming, 100, .Some(25), .Linear, .Spectrum)
+    assert_close(&f2, &vector(field(&c, "welch2_f")), 1.0e-15, "welch freqs")
+    assert_close(&p2, &vector(field(&c, "welch2")), 1.0e-13, "welch hamming, linear, spectrum")
+    head := [for k in 0..257 => x[k]]
+    let (f3, p3) = periodogram(&head, 1000.0)
+    assert_close(&f3, &vector(field(&c, "periodogram_f")), 1.0e-15, "periodogram freqs")
+    assert_close(&p3, &vector(field(&c, "periodogram")), 1.0e-13, "periodogram")
+    assert_complex(
+        &hilbert(&[for k in 0..64 => x[k]]),
+        &complexes(field(&c, "hilbert")),
+        1.0e-14,
+        "hilbert even",
+    )
+    assert_complex(
+        &hilbert(&[for k in 0..63 => x[k]]),
+        &complexes(field(&c, "hilbert_odd")),
+        1.0e-14,
+        "hilbert odd",
+    )
+    short := [for k in 0..50 => x[k]]
+    assert_close(&detrend(&short), &vector(field(&c, "detrend_linear")), 1.0e-14, "detrend linear")
+    assert_close(
+        &detrend(&short, .Constant),
+        &vector(field(&c, "detrend_constant")),
+        1.0e-14,
+        "detrend constant",
+    )

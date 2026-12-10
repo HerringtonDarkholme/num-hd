@@ -36,7 +36,7 @@ package.
 | Foundation | `fft` | complex and real FFT, plans; later DCT/DST | `scipy.fft`, `numpy.fft` | done: plans, mixed radix 2/3/4/5, Bluestein, real FFT, norms; no SIMD path yet |
 | Foundation | `linalg` | dense linear algebra on buffers with shape and stride | `scipy.linalg`, `numpy.linalg` | done: `Matrix[T]`, LU, Cholesky, QR, least squares, symmetric eigen, general eigenvalues, SVD, pinv, norms; real matrices only |
 | Algorithms | `poly` | polynomials in several bases: evaluate, fit, roots | `numpy.polynomial` | done: six bases as one `Series`, arithmetic, calculus, fit, roots, conversion, Gauss rules |
-| Algorithms | `signal` | filter design and filtering, convolution, windows, resampling, STFT | `scipy.signal` | not started; first after `fft` |
+| Algorithms | `signal` | filter design and filtering, convolution, windows, resampling, STFT | `scipy.signal` | done: 14 windows, convolution (direct and FFT), `lfilter`/`sosfilt`/`filtfilt` and a streaming `SosFilter`, Butterworth/Chebyshev/Bessel design, `firwin`, cookbook biquads, resampling, Welch; no STFT or elliptic design yet |
 | Algorithms | `stats` | descriptive statistics, distributions, tests | `scipy.stats` | not started |
 | Algorithms | `optimize` | roots, minimization, least squares, curve fitting | `scipy.optimize` | not started |
 | Algorithms | `integrate` | quadrature, ODE solvers, numerical differentiation | `scipy.integrate`, `scipy.differentiate` | not started |
@@ -355,6 +355,58 @@ chebinterpolate
 - **Not built:** NumPy's legacy highest-first API (`polyfit`, `poly1d`),
   printing, and companion-matrix scaling. Balancing in `eigvals` does
   that job. No benchmark yet: `signal` will time the paths it uses.
+
+### `signal`: what was built
+
+```
+Window (14 kinds), get_window
+convolve, correlate, fftconvolve (Mode: Full Same Valid; Method: Auto Direct Fft)
+lfilter, lfilter_with, lfilter_zi, filtfilt
+sosfilt, sosfilt_with, sosfilt_zi, sosfiltfilt, SosFilter (process, reset, state)
+Ba, Zpk, Sos, Section: to_zpk, to_ba, to_sos, response, analog_response; freqz_grid
+iirfilter, butter, cheby1, cheby2, bessel, prototype, lp2lp, lp2hp, lp2bp, lp2bs, bilinear
+firwin, kaiser_beta, kaiser_atten, kaiserord, sinc
+cookbook (RBJ: lowpass, highpass, bandpass, notch, allpass, peaking, shelves)
+upfirdn, resample_poly, resample
+welch, periodogram, hilbert, detrend
+```
+
+- **Design in f64, filter in the signal's type.** Coefficients are
+  always f64; `lfilter`, `sosfilt`, `SosFilter` and the resamplers are
+  generic over `T < Real`, so f32 audio stays f32.
+- **Zeros, poles and gain are the design form; sections are the filter
+  form.** `iirfilter` returns a `Zpk`. `to_sos` ports SciPy's
+  `zpk2sos` pairing (`'nearest'`) step by step, so the sections equal
+  SciPy's section for section, to 1e-9.
+- **A stateful filter for streams.** `SosFilter` keeps its state and
+  processes blocks in place without allocating. A property test checks
+  that any split into blocks equals one `sosfilt` call, bit for bit.
+- **SciPy's edge handling.** `filtfilt` and `sosfiltfilt` use odd
+  extension and steady-state initial conditions with SciPy's default
+  padding. `resample_poly` uses SciPy's Kaiser (β = 5) filter, length
+  and alignment. `resample` splits the unpaired Nyquist bin as SciPy
+  1.18 does.
+- **Accuracy:** windows, `lfilter`, `firwin`, `upfirdn`, `hilbert` and
+  the resamplers match SciPy to 1e-13 or better. Designs match to 1e-10
+  over four kinds, four bands and orders 1 to 8. Bessel poles get two
+  Newton steps after the companion-matrix eigenvalues, which alone are
+  1e-13 off at order 7.
+- **Wasm32 indices.** `usize` is 32 bits, so `upfirdn` counts upsampled
+  positions in u64. Resampling 1M samples by 5000/4999 passes 2³² and
+  is a test.
+- **Speed** (ms, 1M samples unless noted; hd release vs SciPy 1.18 on
+  the same machine): `lfilter` order 4 6.3 vs 7.3; `filtfilt` 15.0 vs
+  14.0; `sosfilt` order 8 11.6 vs 5.3; `resample_poly` 160/147 25 vs
+  11; `welch` 83 vs 73; direct convolution 100k ⊗ 1k 77 vs 17 (scalar
+  multiply-adds against NumPy's SIMD); FFT convolution 6.8 vs 1.7.
+  Most of that last gap is planning: building the real-FFT plan costs
+  about four transforms, and SciPy caches its plans.
+- **Not built:** elliptic design and the order-selection helpers
+  (`ellip`, `buttord`, ...), `remez` and `firwin2`, `iirnotch` and
+  `iirpeak` (the cookbook covers both), STFT, spectrogram, `csd` and
+  `coherence`, `oaconvolve`, `decimate`, `savgol_filter`, `medfilt`,
+  `find_peaks`, waveforms, and loudness (BS.1770), which belongs with
+  the media libraries.
 
 ## Principles
 
