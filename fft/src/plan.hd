@@ -1,0 +1,488 @@
+## Plans and the planner.
+##
+## A plan is made once for a length and direction, then run any number of
+## times without allocating. Plans are immutable while they run: every
+## method takes `&self`, and the buffers they work in come from the
+## caller. So one plan, a `*dyn Fft[T]`, can be held by many owners at
+## once: the planner's cache, a convolver, an STFT, a Bluestein plan
+## that uses it as its inner transform.
+
+use dep.complex.{Complex, Real}
+use std.contract.require
+use pkg.algo.{Bluestein, Engine, MixedRadix, is_smooth, smooth_at_least}
+
+## Which way a plan transforms. `Forward` is `X[k] = Σ x[j]·e^(−2πi·jk/n)`;
+## `Inverse` has `+` in the exponent. Neither scales: `Inverse` after
+## `Forward` gives `n·x` (see `Norm`).
+@derive(Eq, Hash, Debug)
+pub enum Direction:
+    Forward
+    Inverse
+
+## A complex FFT plan for one length and direction.
+##
+## Buffers are plain lists. A buffer whose length is a multiple of
+## `len()` is a batch: each chunk of `len()` is transformed separately.
+## `scratch` must hold at least `scratch_len()` elements; its contents
+## before and after a call mean nothing. Wrong lengths are caller bugs,
+## checked with `require` (in debug and test builds). Output is unscaled.
+pub trait Fft[T < Real]:
+    fn len(&self) -> usize
+    fn direction(&self) -> Direction
+    ## The scratch `process` and `process_into` need; 0 for lengths whose
+    ## prime factors are 2, 3 and 5. It may change between versions: ask,
+    ## don't hard-code.
+    fn scratch_len(&self) -> usize
+    ## Transforms `data` in place.
+    fn process(&self, data: &mut List[Complex[T]], scratch: &mut List[Complex[T]]) -> void
+    ## Transforms `input` into `output`, of the same length. `input` is
+    ## left as it was.
+    fn process_into(
+        &self,
+        input: &List[Complex[T]],
+        output: &mut List[Complex[T]],
+        scratch: &mut List[Complex[T]],
+    ) -> void
+    ## A zeroed scratch buffer of `scratch_len()` elements.
+    fn make_scratch(&self) -> List[Complex[T]]:
+        zeros(self.scratch_len())
+
+## A real-input FFT plan for one length `n`, both ways.
+##
+## `forward` turns `n` real samples into the `n/2 + 1` bins from 0 Hz to
+## Nyquist; the rest of the spectrum is their conjugate mirror. `inverse`
+## turns `n/2 + 1` bins back into `n` samples; the plan keeps `n`, so odd
+## and even lengths are never confused. For the inverse, the imaginary
+## parts of bin 0 and, for even `n`, of bin `n/2` are ignored, as in NumPy.
+## Batches, scratch and scaling follow `Fft`: an input of `c·n` samples
+## pairs with an output of `c·(n/2 + 1)` bins.
+pub trait RealFft[T < Real]:
+    ## `n`, the number of real samples.
+    fn len(&self) -> usize
+    ## `n/2 + 1`, the number of complex bins.
+    fn spectrum_len(&self) -> usize
+    fn scratch_len(&self) -> usize
+    ## `n` samples to `n/2 + 1` bins, unscaled.
+    fn forward(
+        &self,
+        input: &List[T],
+        output: &mut List[Complex[T]],
+        scratch: &mut List[Complex[T]],
+    ) -> void
+    ## `n/2 + 1` bins to `n` samples, unscaled: `inverse(forward(x)) = n·x`.
+    fn inverse(
+        &self,
+        input: &List[Complex[T]],
+        output: &mut List[T],
+        scratch: &mut List[Complex[T]],
+    ) -> void
+    fn make_scratch(&self) -> List[Complex[T]]:
+        zeros(self.scratch_len())
+
+## Makes plans and keeps them, so that asking twice for the same length
+## and direction returns the same shared plan.
+##
+## Lengths whose prime factors are 2, 3 and 5 get mixed-radix plans; any
+## other length, primes included, gets Bluestein's algorithm over a
+## padded smooth length. Internal transforms are shared too: the real
+## plan of length 2n and the complex plan of length n run the same
+## engine, and Bluestein's inner transform is an ordinary cached plan.
+pub struct Planner[T < Real]:
+    radix: Map[(usize, bool), *MixedRadix[T]]
+    chirp: Map[(usize, bool), *Bluestein[T]]
+    complex: Map[(usize, Direction), *dyn Fft[T]]
+    real: Map[usize, *dyn RealFft[T]]
+
+impl[T < Real] Planner[T]:
+    pub fn new() -> Planner[T]:
+        Planner { radix: {}, chirp: {}, complex: {}, real: {} }
+
+    ## The complex plan for `len` (at least 1) and `direction`.
+    pub fn plan(&mut self, len: usize, direction: Direction) -> *dyn Fft[T]:
+        require("a plan's length is at least 1"):
+            len >= 1
+        key := (len, direction)
+        match self.complex.get(key):
+            .Some(found) => return found
+            .None => pass
+        engine := self.engine(len, direction == .Inverse)
+        let made: *dyn Fft[T] = box(ComplexPlan { direction, engine })
+        self.complex[key] = made
+        made
+
+    pub fn plan_forward(&mut self, len: usize) -> *dyn Fft[T]:
+        self.plan(len, .Forward)
+
+    pub fn plan_inverse(&mut self, len: usize) -> *dyn Fft[T]:
+        self.plan(len, .Inverse)
+
+    ## The real-input plan for `len` (at least 1) samples.
+    pub fn plan_real(&mut self, len: usize) -> *dyn RealFft[T]:
+        require("a plan's length is at least 1"):
+            len >= 1
+        match self.real.get(len):
+            .Some(found) => return found
+            .None => pass
+        # Even lengths pack pairs of samples into one complex value and
+        # transform half the length.
+        inner := if len % 2 == 0: len / 2 else: len
+        let twiddles: List[Complex[T]] = if len % 2 == 0:
+            [for k in 0..inner => unit(-2.0 * f64::pi() * f64(k) / f64(len))]
+        else:
+            []
+        let made: *dyn RealFft[T] = box(
+            RealPlan {
+                len,
+                forward: self.engine(inner, false),
+                inverse: self.engine(inner, true),
+                twiddles,
+            },
+        )
+        self.real[len] = made
+        made
+
+    fn engine(&mut self, len: usize, inverse: bool) -> Engine[T]:
+        if is_smooth(len):
+            return .Radix(self.mixed_radix(len, inverse))
+        match self.chirp.get((len, inverse)):
+            .Some(found) => return .Chirp(found)
+            .None => pass
+        inner := self.mixed_radix(smooth_at_least(2 * len - 1), false)
+        made := box(Bluestein::new(len, inverse, inner))
+        self.chirp[(len, inverse)] = made
+        .Chirp(made)
+
+    fn mixed_radix(&mut self, len: usize, inverse: bool) -> *MixedRadix[T]:
+        match self.radix.get((len, inverse)):
+            .Some(found) => return found
+            .None => pass
+        made := box(MixedRadix::new(len, inverse))
+        self.radix[(len, inverse)] = made
+        made
+
+struct ComplexPlan[T < Real]:
+    direction: Direction
+    engine: Engine[T]
+
+impl[T < Real] Fft[T] for ComplexPlan[T]:
+    fn len(&self) -> usize:
+        self.engine.len()
+
+    fn direction(&self) -> Direction:
+        self.direction
+
+    fn scratch_len(&self) -> usize:
+        self.engine.scratch_len()
+
+    fn process(&self, data: &mut List[Complex[T]], scratch: &mut List[Complex[T]]) -> void:
+        n := self.engine.len()
+        # Lengths are read into locals first. A `require` that reads a
+        # buffer directly makes the writes below panic with a false
+        # `borrow-conflict` when the caller's list is boxed or captured
+        # (hd-lang#3017).
+        data_len := data.len()
+        scratch_len := scratch.len()
+        require("the data length is a multiple of len()"):
+            data_len % n == 0
+        require("scratch holds at least scratch_len() elements"):
+            scratch_len >= self.engine.scratch_len()
+        let off = 0
+        while off < data_len:
+            self.engine.run_in_place(data, off, scratch)
+            off += n
+
+    fn process_into(
+        &self,
+        input: &List[Complex[T]],
+        output: &mut List[Complex[T]],
+        scratch: &mut List[Complex[T]],
+    ) -> void:
+        n := self.engine.len()
+        # Lengths are read into locals first. A `require` that reads a
+        # buffer directly makes the writes below panic with a false
+        # `borrow-conflict` when the caller's list is boxed or captured
+        # (hd-lang#3017).
+        input_len := input.len()
+        output_len := output.len()
+        scratch_len := scratch.len()
+        require("the input length is a multiple of len()"):
+            input_len % n == 0
+        require("the output is as long as the input"):
+            output_len == input_len
+        require("scratch holds at least scratch_len() elements"):
+            scratch_len >= self.engine.scratch_len()
+        let off = 0
+        while off < input_len:
+            self.engine.run_into(input, off, output, off, scratch)
+            off += n
+
+struct RealPlan[T < Real]:
+    len: usize
+    ## Transforms of length `len / 2` for even `len`, else `len`.
+    forward: Engine[T]
+    inverse: Engine[T]
+    ## For even `len`: `e^(−2πi·k/len)` for `k` in `0..len / 2`.
+    twiddles: List[Complex[T]]
+
+impl[T < Real] RealFft[T] for RealPlan[T]:
+    fn len(&self) -> usize:
+        self.len
+
+    fn spectrum_len(&self) -> usize:
+        self.len / 2 + 1
+
+    fn scratch_len(&self) -> usize:
+        work := match self.forward:
+            .Radix(_) =>
+                (if self.len % 2 == 0: self.len / 2 else: self.len)
+            .Chirp(p) => p.work_len()
+        work
+
+    fn forward(
+        &self,
+        input: &List[T],
+        output: &mut List[Complex[T]],
+        scratch: &mut List[Complex[T]],
+    ) -> void:
+        n := self.len
+        s := n / 2 + 1
+        # Lengths are read into locals first. A `require` that reads a
+        # buffer directly makes the writes below panic with a false
+        # `borrow-conflict` when the caller's list is boxed or captured
+        # (hd-lang#3017).
+        input_len := input.len()
+        output_len := output.len()
+        scratch_len := scratch.len()
+        require("the input length is a multiple of len()"):
+            input_len % n == 0
+        require("the output holds spectrum_len() bins per input chunk"):
+            output_len == input_len / n * s
+        require("scratch holds at least scratch_len() elements"):
+            scratch_len >= self.scratch_len()
+        let chunk = 0
+        while chunk * n < input_len:
+            if n % 2 == 0:
+                self.forward_even(input, chunk * n, output, chunk * s, scratch)
+            else:
+                self.forward_odd(input, chunk * n, output, chunk * s, scratch)
+            chunk += 1
+
+    fn inverse(
+        &self,
+        input: &List[Complex[T]],
+        output: &mut List[T],
+        scratch: &mut List[Complex[T]],
+    ) -> void:
+        n := self.len
+        s := n / 2 + 1
+        # Lengths are read into locals first. A `require` that reads a
+        # buffer directly makes the writes below panic with a false
+        # `borrow-conflict` when the caller's list is boxed or captured
+        # (hd-lang#3017).
+        input_len := input.len()
+        output_len := output.len()
+        scratch_len := scratch.len()
+        require("the input length is a multiple of spectrum_len()"):
+            input_len % s == 0
+        require("the output holds len() samples per input chunk"):
+            output_len == input_len / s * n
+        require("scratch holds at least scratch_len() elements"):
+            scratch_len >= self.scratch_len()
+        let chunk = 0
+        while chunk * s < input_len:
+            if n % 2 == 0:
+                self.inverse_even(input, chunk * s, output, chunk * n, scratch)
+            else:
+                self.inverse_odd(input, chunk * s, output, chunk * n, scratch)
+            chunk += 1
+
+impl[T < Real] RealPlan[T]:
+    ## Even `n = 2h`: transform `z[j] = x[2j] + i·x[2j + 1]` with length
+    ## `h`, in the output itself, then split it into the spectra of the
+    ## even and odd samples and combine those.
+    fn forward_even(
+        &self,
+        x: &List[T],
+        xo: usize,
+        out: &mut List[Complex[T]],
+        oo: usize,
+        scratch: &mut List[Complex[T]],
+    ) -> void:
+        h := self.len / 2
+        match self.forward:
+            .Radix(p) =>
+                let k = 0
+                while k < h:
+                    j := xo + 2 * p.order[k]
+                    out[oo + k] = Complex { re: x[j], im: x[j + 1] }
+                    k += 1
+                p.passes(out, oo)
+            .Chirp(p) =>
+                let k = 0
+                while k < p.work_len():
+                    j := p.load_index(k)
+                    scratch[k] = if j < h:
+                        Complex { re: x[xo + 2 * j], im: x[xo + 2 * j + 1] } * p.chirp[j]
+                    else:
+                        Complex::zero()
+                    k += 1
+                p.convolve(scratch, 0)
+                let j = 0
+                while j < h:
+                    out[oo + j] = p.chirp[j] * scratch[j].conj()
+                    j += 1
+        half := T::from_f64(0.5)
+        z0 := out[oo]
+        out[oo] = Complex { re: z0.re + z0.im, im: T::zero() }
+        out[oo + h] = Complex { re: z0.re - z0.im, im: T::zero() }
+        let k = 1
+        while k <= h - k:
+            zk := out[oo + k]
+            zm := out[oo + h - k].conj()
+            even := (zk + zm).scale(half)
+            d := (zk - zm).scale(half)
+            # The odd samples' spectrum is d / i; rotate it by e^(−2πi·k/n).
+            odd := self.twiddles[k] * Complex { re: d.im, im: -d.re }
+            out[oo + k] = even + odd
+            out[oo + h - k] = (even - odd).conj()
+            k += 1
+
+    ## Odd `n`: a complex transform of length `n` in scratch, keeping the
+    ## first `n/2 + 1` bins.
+    fn forward_odd(
+        &self,
+        x: &List[T],
+        xo: usize,
+        out: &mut List[Complex[T]],
+        oo: usize,
+        scratch: &mut List[Complex[T]],
+    ) -> void:
+        n := self.len
+        s := n / 2 + 1
+        match self.forward:
+            .Radix(p) =>
+                let k = 0
+                while k < n:
+                    scratch[k] = Complex { re: x[xo + p.order[k]], im: T::zero() }
+                    k += 1
+                p.passes(scratch, 0)
+                let j = 0
+                while j < s:
+                    out[oo + j] = scratch[j]
+                    j += 1
+            .Chirp(p) =>
+                let k = 0
+                while k < p.work_len():
+                    j := p.load_index(k)
+                    scratch[k] = if j < n: p.chirp[j].scale(x[xo + j]) else: Complex::zero()
+                    k += 1
+                p.convolve(scratch, 0)
+                let j = 0
+                while j < s:
+                    out[oo + j] = p.chirp[j] * scratch[j].conj()
+                    j += 1
+
+    ## Even `n = 2h`: rebuild `Z[j] = (X[j] + X[j + h]) + i·e^(2πi·j/n)·(X[j] − X[j + h])`
+    ## with `X[j + h] = conj(X[h − j])`, transform it with length `h`, and
+    ## read the samples off as `x[2j] + i·x[2j + 1]`.
+    fn inverse_even(
+        &self,
+        spec: &List[Complex[T]],
+        so: usize,
+        out: &mut List[T],
+        oo: usize,
+        scratch: &mut List[Complex[T]],
+    ) -> void:
+        h := self.len / 2
+        match self.inverse:
+            .Radix(p) =>
+                let k = 0
+                while k < h:
+                    scratch[k] = self.packed(spec, so, p.order[k])
+                    k += 1
+                p.passes(scratch, 0)
+                let j = 0
+                while j < h:
+                    z := scratch[j]
+                    out[oo + 2 * j] = z.re
+                    out[oo + 2 * j + 1] = z.im
+                    j += 1
+            .Chirp(p) =>
+                let k = 0
+                while k < p.work_len():
+                    j := p.load_index(k)
+                    scratch[k] = if j < h:
+                        self.packed(spec, so, j) * p.chirp[j]
+                    else:
+                        Complex::zero()
+                    k += 1
+                p.convolve(scratch, 0)
+                let j = 0
+                while j < h:
+                    z := p.chirp[j] * scratch[j].conj()
+                    out[oo + 2 * j] = z.re
+                    out[oo + 2 * j + 1] = z.im
+                    j += 1
+
+    ## `Z[j]` of `inverse_even`, from the bins at `spec[so..]`.
+    fn packed(&self, spec: &List[Complex[T]], so: usize, j: usize) -> Complex[T]:
+        h := self.len / 2
+        a := if j == 0: Complex { re: spec[so].re, im: T::zero() } else: spec[so + j]
+        b := if j == 0: Complex { re: spec[so + h].re, im: T::zero() } else: spec[so + h - j].conj()
+        d := (a - b) * self.twiddles[j].conj()
+        a + b + Complex { re: -d.im, im: d.re }
+
+    ## Odd `n`: mirror the bins into the full spectrum and keep the real
+    ## part of its complex transform.
+    fn inverse_odd(
+        &self,
+        spec: &List[Complex[T]],
+        so: usize,
+        out: &mut List[T],
+        oo: usize,
+        scratch: &mut List[Complex[T]],
+    ) -> void:
+        n := self.len
+        match self.inverse:
+            .Radix(p) =>
+                let k = 0
+                while k < n:
+                    scratch[k] = mirrored(spec, so, n, p.order[k])
+                    k += 1
+                p.passes(scratch, 0)
+                let j = 0
+                while j < n:
+                    out[oo + j] = scratch[j].re
+                    j += 1
+            .Chirp(p) =>
+                let k = 0
+                while k < p.work_len():
+                    j := p.load_index(k)
+                    scratch[k] = if j < n:
+                        mirrored(spec, so, n, j) * p.chirp[j]
+                    else:
+                        Complex::zero()
+                    k += 1
+                p.convolve(scratch, 0)
+                let j = 0
+                while j < n:
+                    out[oo + j] = (p.chirp[j] * scratch[j].conj()).re
+                    j += 1
+
+## Bin `j` of the full spectrum of a real signal of odd length `n`, from
+## its first `n/2 + 1` bins at `spec[so..]`.
+fn mirrored[T < Real](spec: &List[Complex[T]], so: usize, n: usize, j: usize) -> Complex[T]:
+    if j == 0:
+        Complex { re: spec[so].re, im: T::zero() }
+    else if j <= n / 2:
+        spec[so + j]
+    else:
+        spec[so + n - j].conj()
+
+## `n` zeros.
+pub fn zeros[T < Real](n: usize) -> List[Complex[T]]:
+    [for _ in 0..n => Complex::zero()]
+
+## `e^(i·angle)`, computed in f64.
+fn unit[T < Real](angle: f64) -> Complex[T]:
+    Complex { re: T::from_f64(angle.cos()), im: T::from_f64(angle.sin()) }

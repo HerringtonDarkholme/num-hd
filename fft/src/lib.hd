@@ -1,12 +1,37 @@
 ## Fast Fourier transforms over `f32` or `f64`.
 ##
-## Not built yet: the planned interface is in docs/DESIGN.md at the repo root (a `Planner`
-## that hands out reusable plans, in-place transforms with caller scratch,
-## real-input transforms with n/2+1 outputs). For now this package holds
-## only the direct DFT, which stays as the reference the fast paths are
-## tested against.
+## One API, in three layers:
+##
+## - **Plans.** A `Planner` hands out `Fft` plans for a length and
+##   `Direction`, and `RealFft` plans for real signals. A plan runs on
+##   plain lists, in place (`process`) or into an output
+##   (`process_into`), with scratch from the caller, and never allocates.
+##   A buffer of several lengths is a batch. Output is unscaled.
+## - **Scaling.** `Norm` and `normalize` apply NumPy's conventions.
+## - **One-call forms.** `fft`, `ifft`, `rfft`, `irfft` make a plan and
+##   return a new list, scaled as NumPy scales.
+##
+## Any length works: lengths with prime factors 2, 3, 5 use mixed radix;
+## every other length (large primes too) uses Bluestein's algorithm.
+## `next_fast_len` gives a length to pad to.
+##
+## ```hd
+## use pkg.{Complex, Planner}
+## use std.testing.assert_equal
+##
+## let mut planner = Planner::[f64]::new()
+## plan := planner.plan_forward(4)
+## let mut data = [Complex::new(1.0, 0.0), Complex::zero(), Complex::zero(), Complex::zero()]
+## let mut scratch = plan.make_scratch()
+## plan.process(&mut data, &mut scratch)
+## assert_equal(data, [Complex::new(1.0, 0.0), Complex::new(1.0, 0.0), Complex::new(1.0, 0.0), Complex::new(1.0, 0.0)])
+## ```
 
 pub use dep.complex.{Complex, Real}
+pub use self.helpers.{fftfreq, fftshift, ifftshift, next_fast_len, rfftfreq}
+pub use self.norm.{Norm, norm_scale, normalize, normalize_real}
+pub use self.oneshot.{fft, ifft, irfft, rfft}
+pub use self.plan.{Direction, Fft, Planner, RealFft, zeros}
 
 ## The discrete Fourier transform by its definition, in O(n²):
 ## `X[k] = Σ x[j]·e^(−2πi·jk/n)`, unscaled.

@@ -1,0 +1,52 @@
+## The transform algorithms. Internal: `lib.hd` re-exports none of this.
+##
+## `Engine` is what a plan runs: mixed radix for lengths whose prime
+## factors are 2, 3 and 5, Bluestein for every other length. The plan
+## types in `pkg.plan` choose loads and stores per transform kind (complex,
+## real forward, real inverse) and call into the engine between them.
+
+use dep.complex.{Complex, Real}
+pub use self.bluestein.{Bluestein}
+pub use self.factor.{is_smooth, smooth_at_least}
+pub use self.radix.{MixedRadix}
+
+pub enum Engine[T < Real]:
+    Radix(plan: *MixedRadix[T])
+    Chirp(plan: *Bluestein[T])
+
+impl[T < Real] Engine[T]:
+    pub fn len(&self) -> usize:
+        match self:
+            .Radix(p) => p.len
+            .Chirp(p) => p.len
+
+    ## The scratch one run needs: none for mixed radix, the convolution
+    ## region for Bluestein.
+    pub fn scratch_len(&self) -> usize:
+        match self:
+            .Radix(_) => 0
+            .Chirp(p) => p.work_len()
+
+    ## Transforms `buf[off..off + len]` in place.
+    pub fn run_in_place(
+        &self,
+        buf: &mut List[Complex[T]],
+        off: usize,
+        scratch: &mut List[Complex[T]],
+    ) -> void:
+        match self:
+            .Radix(p) => p.run_in_place(buf, off)
+            .Chirp(p) => p.run_in_place(buf, off, scratch, 0)
+
+    ## Transforms `input[in_off..in_off + len]` into `out[out_off..]`.
+    pub fn run_into(
+        &self,
+        input: &List[Complex[T]],
+        in_off: usize,
+        out: &mut List[Complex[T]],
+        out_off: usize,
+        scratch: &mut List[Complex[T]],
+    ) -> void:
+        match self:
+            .Radix(p) => p.run_into(input, in_off, out, out_off)
+            .Chirp(p) => p.run_into(input, in_off, out, out_off, scratch, 0)

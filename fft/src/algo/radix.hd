@@ -1,0 +1,366 @@
+## In-place mixed-radix Cooley–Tukey for lengths with prime factors 2, 3, 5.
+##
+## Decimation in time. The input is first put in digit-reversed order;
+## then one pass per radix combines `r` sub-transforms of length `m` into
+## one of length `r·m`, in place, block by block. The permutation is
+## computed once per plan, both as a gather table (`order`, for
+## out-of-place runs that fold it into the copy) and as cycles (for
+## in-place runs). So a run needs no scratch and allocates nothing.
+
+use dep.complex.{Complex, Real}
+use std.contract.require
+use std.meta.inline
+use super.factor.{is_smooth, radices}
+
+pub struct MixedRadix[T < Real]:
+    pub len: usize
+    ## The sign of the exponent, as a number: −1 forward, +1 inverse.
+    sign: T
+    ## The radix of each pass, in the order the passes run.
+    radix: List[usize]
+    ## Per pass, `W_L^(q·k)` for `k` in `0..m`, `q` in `1..r`, at
+    ## `tw_start[pass] + k·(r − 1) + q − 1`, where `L = r·m`.
+    twiddles: List[Complex[T]]
+    tw_start: List[usize]
+    ## Digit-reversed order: position `k` takes input element `order[k]`.
+    pub order: List[usize]
+    ## The cycles of `order`, one after another; `cycle_ends[c]` is one past
+    ## the end of cycle `c`. Fixed points are left out.
+    cycles: List[usize]
+    cycle_ends: List[usize]
+
+impl[T < Real] MixedRadix[T]:
+    pub fn new(len: usize, inverse: bool) -> MixedRadix[T]:
+        require("the length has no prime factor other than 2, 3 and 5"):
+            is_smooth(len)
+        radix := radices(len)
+        sign := if inverse: 1.0 else: -1.0
+        let mut twiddles: List[Complex[T]] = []
+        let mut tw_start: List[usize] = []
+        let m = 1
+        for r in radix:
+            l := r * m
+            tw_start.push(twiddles.len())
+            for k in 0..m:
+                for q in 1..r:
+                    twiddles.push(root(sign, (q * k) % l, l))
+            m = l
+        order := digit_reversal(len, &radix)
+        let (cycles, cycle_ends) = cycles_of(&order)
+        MixedRadix {
+            len,
+            sign: T::from_f64(sign),
+            radix,
+            twiddles,
+            tw_start,
+            order,
+            cycles,
+            cycle_ends,
+        }
+
+    ## Transforms `buf[off..off + len]` in place.
+    pub fn run_in_place(&self, buf: &mut List[Complex[T]], off: usize) -> void:
+        self.permute(buf, off)
+        self.passes(buf, off)
+
+    ## Transforms `input[in_off..in_off + len]` into `out[out_off..]`,
+    ## reading the input in digit-reversed order instead of permuting.
+    pub fn run_into(
+        &self,
+        input: &List[Complex[T]],
+        in_off: usize,
+        out: &mut List[Complex[T]],
+        out_off: usize,
+    ) -> void:
+        let k = 0
+        while k < self.len:
+            out[out_off + k] = input[in_off + self.order[k]]
+            k += 1
+        self.passes(out, out_off)
+
+    ## Puts `buf[off..off + len]` in digit-reversed order, by cycles.
+    pub fn permute(&self, buf: &mut List[Complex[T]], off: usize) -> void:
+        let start = 0
+        for end in self.cycle_ends:
+            first := buf[off + self.cycles[start]]
+            let i = start
+            while i + 1 < end:
+                buf[off + self.cycles[i]] = buf[off + self.cycles[i + 1]]
+                i += 1
+            buf[off + self.cycles[end - 1]] = first
+            start = end
+
+    ## Runs the passes over `buf[off..off + len]`, already in
+    ## digit-reversed order, leaving the transform in natural order.
+    pub fn passes(&self, buf: &mut List[Complex[T]], off: usize) -> void:
+        let m = 1
+        for p in 0..self.radix.len():
+            r := self.radix[p]
+            t := self.tw_start[p]
+            match r:
+                4 => self.pass4(buf, off, m, t)
+                2 => self.pass2(buf, off, m, t)
+                3 => self.pass3(buf, off, m, t)
+                _ => self.pass5(buf, off, m, t)
+            m = m * r
+
+    # Each pass reads its inputs, calls a butterfly that returns the
+    # outputs, and stores them itself. A butterfly that stored through a
+    # `&mut List` parameter ran 2.4x slower, inlined or not (hd-lang#3018).
+    # The first pass (`m == 1`) has no twiddles and gets its own loop.
+
+    fn pass2(&self, buf: &mut List[Complex[T]], off: usize, m: usize, t0: usize) -> void:
+        end := off + self.len
+        let b = off
+        if m == 1:
+            while b < end:
+                a0 := buf[b]
+                a1 := buf[b + 1]
+                buf[b] = a0 + a1
+                buf[b + 1] = a0 - a1
+                b += 2
+            return
+        while b < end:
+            let k = 0
+            while k < m:
+                i0 := b + k
+                i1 := i0 + m
+                a0 := buf[i0]
+                a1 := buf[i1] * self.twiddles[t0 + k]
+                buf[i0] = a0 + a1
+                buf[i1] = a0 - a1
+                k += 1
+            b += 2 * m
+
+    fn pass3(&self, buf: &mut List[Complex[T]], off: usize, m: usize, t0: usize) -> void:
+        end := off + self.len
+        # sin(2π/3), signed by direction.
+        s3 := self.sign * T::from_f64(0.86602540378443864676)
+        let b = off
+        if m == 1:
+            while b < end:
+                let (z0, z1, z2) = butterfly3(buf[b], buf[b + 1], buf[b + 2], s3)
+                buf[b] = z0
+                buf[b + 1] = z1
+                buf[b + 2] = z2
+                b += 3
+            return
+        while b < end:
+            let k = 0
+            while k < m:
+                i0 := b + k
+                i1 := i0 + m
+                i2 := i1 + m
+                t := t0 + 2 * k
+                let (z0, z1, z2) = butterfly3(
+                    buf[i0],
+                    buf[i1] * self.twiddles[t],
+                    buf[i2] * self.twiddles[t + 1],
+                    s3,
+                )
+                buf[i0] = z0
+                buf[i1] = z1
+                buf[i2] = z2
+                k += 1
+            b += 3 * m
+
+    fn pass4(&self, buf: &mut List[Complex[T]], off: usize, m: usize, t0: usize) -> void:
+        end := off + self.len
+        s := self.sign
+        let b = off
+        if m == 1:
+            while b < end:
+                let (z0, z1, z2, z3) = butterfly4(buf[b], buf[b + 1], buf[b + 2], buf[b + 3], s)
+                buf[b] = z0
+                buf[b + 1] = z1
+                buf[b + 2] = z2
+                buf[b + 3] = z3
+                b += 4
+            return
+        while b < end:
+            let k = 0
+            while k < m:
+                i0 := b + k
+                i1 := i0 + m
+                i2 := i1 + m
+                i3 := i2 + m
+                t := t0 + 3 * k
+                let (z0, z1, z2, z3) = butterfly4(
+                    buf[i0],
+                    buf[i1] * self.twiddles[t],
+                    buf[i2] * self.twiddles[t + 1],
+                    buf[i3] * self.twiddles[t + 2],
+                    s,
+                )
+                buf[i0] = z0
+                buf[i1] = z1
+                buf[i2] = z2
+                buf[i3] = z3
+                k += 1
+            b += 4 * m
+
+    fn pass5(&self, buf: &mut List[Complex[T]], off: usize, m: usize, t0: usize) -> void:
+        end := off + self.len
+        # Signed sin of 2π/5 and 4π/5.
+        s1 := self.sign * T::from_f64(0.95105651629515357212)
+        s2 := self.sign * T::from_f64(0.58778525229247312917)
+        let b = off
+        if m == 1:
+            while b < end:
+                let (z0, z1, z2, z3, z4) = butterfly5(
+                    buf[b],
+                    buf[b + 1],
+                    buf[b + 2],
+                    buf[b + 3],
+                    buf[b + 4],
+                    s1,
+                    s2,
+                )
+                buf[b] = z0
+                buf[b + 1] = z1
+                buf[b + 2] = z2
+                buf[b + 3] = z3
+                buf[b + 4] = z4
+                b += 5
+            return
+        while b < end:
+            let k = 0
+            while k < m:
+                i0 := b + k
+                i1 := i0 + m
+                i2 := i1 + m
+                i3 := i2 + m
+                i4 := i3 + m
+                t := t0 + 4 * k
+                let (z0, z1, z2, z3, z4) = butterfly5(
+                    buf[i0],
+                    buf[i1] * self.twiddles[t],
+                    buf[i2] * self.twiddles[t + 1],
+                    buf[i3] * self.twiddles[t + 2],
+                    buf[i4] * self.twiddles[t + 3],
+                    s1,
+                    s2,
+                )
+                buf[i0] = z0
+                buf[i1] = z1
+                buf[i2] = z2
+                buf[i3] = z3
+                buf[i4] = z4
+                k += 1
+            b += 5 * m
+
+## The radix-3 butterfly on twiddled inputs; `s3` is the signed sin(2π/3).
+@inline
+fn butterfly3[T < Real](
+    a0: Complex[T],
+    a1: Complex[T],
+    a2: Complex[T],
+    s3: T,
+) -> (Complex[T], Complex[T], Complex[T]):
+    sum := a1 + a2
+    ca := a0 + sum.scale(T::from_f64(-0.5))
+    cb := mul_i(a1 - a2, s3)
+    (a0 + sum, ca + cb, ca - cb)
+
+## The radix-4 butterfly on twiddled inputs.
+@inline
+fn butterfly4[T < Real](
+    a0: Complex[T],
+    a1: Complex[T],
+    a2: Complex[T],
+    a3: Complex[T],
+    sign: T,
+) -> (Complex[T], Complex[T], Complex[T], Complex[T]):
+    s02 := a0 + a2
+    d02 := a0 - a2
+    s13 := a1 + a3
+    # i·sign·(a1 − a3): a quarter turn against the transform's direction.
+    r13 := mul_i(a1 - a3, sign)
+    (s02 + s13, d02 + r13, s02 - s13, d02 - r13)
+
+## The radix-5 butterfly on twiddled inputs; `s1`, `s2` are the signed
+## sines of 2π/5 and 4π/5.
+@inline
+fn butterfly5[T < Real](
+    a0: Complex[T],
+    a1: Complex[T],
+    a2: Complex[T],
+    a3: Complex[T],
+    a4: Complex[T],
+    s1: T,
+    s2: T,
+) -> (Complex[T], Complex[T], Complex[T], Complex[T], Complex[T]):
+    # cos(2π/5) and cos(4π/5).
+    c1 := T::from_f64(0.30901699437494742410)
+    c2 := T::from_f64(-0.80901699437494742410)
+    sum14 := a1 + a4
+    dif14 := a1 - a4
+    sum23 := a2 + a3
+    dif23 := a2 - a3
+    ca1 := a0 + sum14.scale(c1) + sum23.scale(c2)
+    cb1 := mul_i(dif14.scale(s1) + dif23.scale(s2), T::one())
+    ca2 := a0 + sum14.scale(c2) + sum23.scale(c1)
+    cb2 := mul_i(dif14.scale(s2) - dif23.scale(s1), T::one())
+    (a0 + sum14 + sum23, ca1 + cb1, ca2 + cb2, ca2 - cb2, ca1 - cb1)
+
+## `i·k·z`.
+@inline
+fn mul_i[T < Real](z: Complex[T], k: T) -> Complex[T]:
+    Complex { re: -(k * z.im), im: k * z.re }
+
+## `e^(sign·2πi·j/l)`, computed in f64.
+fn root[T < Real](sign: f64, j: usize, l: usize) -> Complex[T]:
+    angle := sign * 2.0 * f64::pi() * f64(j) / f64(l)
+    Complex { re: T::from_f64(angle.cos()), im: T::from_f64(angle.sin()) }
+
+## Where each input element goes for the passes `radix` to work in place:
+## the result's position `k` holds input element `order[k]`.
+fn digit_reversal(n: usize, radix: &List[usize]) -> List[usize]:
+    let mut order = [for _ in 0..n => 0]
+    for i in 0..n:
+        # The last pass is the top of the recursion: element `i` goes to
+        # sub-transform `i mod r`, as its element `i / r`.
+        let pos = 0
+        let size = n
+        let rest = i
+        let p = radix.len()
+        while p > 0:
+            p -= 1
+            r := radix[p]
+            size = size / r
+            pos += (rest % r) * size
+            rest = rest / r
+        order[pos] = i
+    order
+
+## The cycles of the gather `order`, flattened, and where each ends.
+fn cycles_of(order: &List[usize]) -> (List[usize], List[usize]):
+    n := order.len()
+    let mut seen = [for _ in 0..n => false]
+    let mut cycles: List[usize] = []
+    let mut ends: List[usize] = []
+    for start in 0..n:
+        if seen[start] || order[start] == start:
+            continue
+        let k = start
+        while !seen[k]:
+            seen[k] = true
+            cycles.push(k)
+            k = order[k]
+        ends.push(cycles.len())
+    (cycles, ends)
+
+tests:
+    it("reverses the digits of a power of two as bit reversal"):
+        assert_equal(digit_reversal(8, &[2, 2, 2]), [0, 4, 2, 6, 1, 5, 3, 7])
+
+    it("permutes in place the same as gathering"):
+        for n in [1, 2, 6, 12, 30, 60, 64, 90]:
+            plan := MixedRadix::[f64]::new(n, false)
+            let mut buf = [for i in 0..n => Complex::new(f64(i), 0.0)]
+            plan.permute(&mut buf, 0)
+            assert_equal(
+                buf,
+                [for k in 0..n => Complex::new(f64(plan.order[k]), 0.0)],
+                reason="n = $n",
+            )

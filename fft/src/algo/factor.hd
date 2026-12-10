@@ -1,0 +1,79 @@
+## Factoring transform lengths into the radices the passes handle.
+
+use std.num.Integer
+
+## Whether `n`'s only prime factors are 2, 3 and 5: the lengths the
+## mixed-radix passes handle directly. 1 counts, with no factors.
+pub fn is_smooth(n: usize) -> bool:
+    if n == 0:
+        return false
+    let rest = n
+    for p in [2, 3, 5]:
+        while rest % p == 0:
+            rest = rest / p
+    rest == 1
+
+## The smallest `m >= n` that `is_smooth` accepts; 1 for `n <= 1`.
+pub fn smooth_at_least(n: usize) -> usize:
+    if n <= 1:
+        return 1
+    # Walk the 2^a·3^b·5^c lattice: for each power of 5 and of 3, the
+    # smallest power of 2 that reaches `n`.
+    let best = usize::max_value()
+    let p5 = 1
+    while p5 < best:
+        let p35 = p5
+        while p35 < best:
+            let m = p35
+            while m < n:
+                m = m * 2
+            if m < best:
+                best = m
+            if p35 >= n:
+                break
+            p35 = p35 * 3
+        if p5 >= n:
+            break
+        p5 = p5 * 5
+    best
+
+## The radices of a smooth `n`, in the order the passes run: fours,
+## then at most one two, then threes, then fives.
+pub fn radices(n: usize) -> List[usize]:
+    let rest = n
+    let mut out: List[usize] = []
+    while rest % 4 == 0:
+        out.push(4)
+        rest = rest / 4
+    if rest % 2 == 0:
+        out.push(2)
+        rest = rest / 2
+    while rest % 3 == 0:
+        out.push(3)
+        rest = rest / 3
+    while rest % 5 == 0:
+        out.push(5)
+        rest = rest / 5
+    out
+
+tests:
+    it("knows which lengths are smooth"):
+        assert_equal(
+            [for n in 0..17 if is_smooth(n) => n],
+            [1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 15, 16],
+        )
+
+    it("rounds up to the next smooth length"):
+        assert_equal(
+            [for n in [0, 1, 7, 11, 13, 17, 97, 1000, 1001, 4097] => smooth_at_least(n)],
+            [1, 1, 8, 12, 15, 18, 100, 1000, 1024, 4320],
+        )
+
+    it("factors into radices whose product is the length"):
+        for n in [1, 2, 4, 8, 12, 30, 1000, 4096, 6000]:
+            rs := radices(n)
+            let mut product = 1
+            for r in rs:
+                product = product * r
+            assert_equal(product, n, reason="n = $n")
+        assert_equal(radices(32), [4, 4, 2])

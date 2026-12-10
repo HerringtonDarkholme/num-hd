@@ -1,0 +1,56 @@
+## One-call transforms that return a new list.
+##
+## Each makes a plan and a scratch buffer, so it allocates on every call.
+## Use them for one-off work; for repeated transforms keep a plan from a
+## `Planner` and call `process` on your own buffers. Scaling follows
+## NumPy: by default (`Norm.Backward`) `ifft` and `irfft` divide by `n`.
+
+use dep.complex.{Complex, Real}
+use std.contract.require
+use pkg.norm.{Norm, normalize, normalize_real}
+use pkg.plan.{Direction, Planner, zeros}
+
+## The forward transform of `x` (at least one element).
+pub fn fft[T < Real](x: &List[Complex[T]], norm: Norm = .Backward) -> List[Complex[T]]:
+    transform(x, .Forward, norm)
+
+## The inverse transform of `x` (at least one element); `ifft(fft(x)) = x`.
+pub fn ifft[T < Real](x: &List[Complex[T]], norm: Norm = .Backward) -> List[Complex[T]]:
+    transform(x, .Inverse, norm)
+
+## The `n/2 + 1` bins of `n = x.len()` real samples (at least one).
+pub fn rfft[T < Real](x: &List[T], norm: Norm = .Backward) -> List[Complex[T]]:
+    n := x.len()
+    require("x has at least one sample"):
+        n >= 1
+    plan := Planner::new().plan_real(n)
+    let mut out = zeros(n / 2 + 1)
+    let mut scratch = plan.make_scratch()
+    plan.forward(x, &mut out, &mut scratch)
+    normalize(&mut out, n, .Forward, norm)
+    out
+
+## `n` real samples back from their `n/2 + 1` bins. `n` is required: an
+## odd and an even length give the same number of bins.
+pub fn irfft[T < Real](x: &List[Complex[T]], n: usize, norm: Norm = .Backward) -> List[T]:
+    require("n is at least 1"):
+        n >= 1
+    require("x holds n/2 + 1 bins"):
+        x.len() == n / 2 + 1
+    plan := Planner::new().plan_real(n)
+    let mut out = [for _ in 0..n => T::zero()]
+    let mut scratch = plan.make_scratch()
+    plan.inverse(x, &mut out, &mut scratch)
+    normalize_real(&mut out, n, .Inverse, norm)
+    out
+
+fn transform[T < Real](x: &List[Complex[T]], direction: Direction, norm: Norm) -> List[Complex[T]]:
+    n := x.len()
+    require("x has at least one element"):
+        n >= 1
+    plan := Planner::new().plan(n, direction)
+    let mut out = zeros(n)
+    let mut scratch = plan.make_scratch()
+    plan.process_into(x, &mut out, &mut scratch)
+    normalize(&mut out, n, direction, norm)
+    out

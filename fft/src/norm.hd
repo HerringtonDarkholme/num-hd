@@ -1,0 +1,60 @@
+## Scaling conventions, applied after a plan runs.
+##
+## Plans never scale. `Norm` names NumPy's and SciPy's three conventions,
+## and `normalize` applies one to a plan's output.
+
+use dep.complex.{Complex, Real}
+use pkg.plan.Direction
+
+## Where the `1/n` goes, by NumPy's names. `Backward` (the default in
+## NumPy and SciPy): forward unscaled, inverse times `1/n`. `Ortho`: both
+## times `1/√n`, so the transform keeps energy. `Forward`: forward times
+## `1/n`, inverse unscaled.
+@derive(Eq, Hash, Debug)
+pub enum Norm:
+    Backward
+    Ortho
+    Forward
+
+## The factor `norm` puts on a transform of `len` points in `direction`.
+pub fn norm_scale[T < Real](norm: Norm, len: usize, direction: Direction) -> T:
+    n := f64(len)
+    factor := match norm:
+        .Backward =>
+            (if direction == .Inverse: 1.0 / n else: 1.0)
+        .Ortho => 1.0 / n.sqrt()
+        .Forward =>
+            (if direction == .Forward: 1.0 / n else: 1.0)
+    T::from_f64(factor)
+
+## Scales a plan's complex output by `norm_scale(norm, len, direction)`.
+## `len` is the transform's length (for a real transform, the number of
+## samples), not the buffer's: a batch is scaled per transform.
+pub fn normalize[T < Real](
+    data: &mut List[Complex[T]],
+    len: usize,
+    direction: Direction,
+    norm: Norm,
+) -> void:
+    let k: T = norm_scale(norm, len, direction)
+    if k == T::one():
+        return
+    let i = 0
+    while i < data.len():
+        data[i] = data[i].scale(k)
+        i += 1
+
+## Scales the samples from a real plan's `inverse`, as `normalize` does.
+pub fn normalize_real[T < Real](
+    data: &mut List[T],
+    len: usize,
+    direction: Direction,
+    norm: Norm,
+) -> void:
+    let k: T = norm_scale(norm, len, direction)
+    if k == T::one():
+        return
+    let i = 0
+    while i < data.len():
+        data[i] = data[i] * k
+        i += 1

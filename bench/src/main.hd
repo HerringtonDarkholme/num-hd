@@ -1,3 +1,4 @@
+use dep.fft.{Complex, Fft, Planner, RealFft, zeros}
 use std.collections.UniqList
 use std.simd.Simd
 use std.time.{Clock, Duration, elapsed, monotonic}
@@ -6,7 +7,7 @@ fn poly(x: &List[f64]) -> List[f64]:
     [for v in x => 0.5 * v * v + 2.0 * v + 1.0]
 
 fn poly_into(x: &List[f64], out: &mut List[f64]) -> void:
-    let mut i = 0
+    let i = 0
     while i < x.len():
         v := x[i]
         out[i] = 0.5 * v * v + 2.0 * v + 1.0
@@ -16,14 +17,14 @@ fn poly_simd(x: &UniqList[f64], out: &mut UniqList[f64]) -> void:
     half := Simd::[f64, 2]::splat(0.5)
     two := Simd::[f64, 2]::splat(2.0)
     one := Simd::[f64, 2]::splat(1.0)
-    let mut i = 0
+    let i = 0
     while i + 2 <= x.len():
         v := Simd::[f64, 2]::load(x, i)
         (half * v * v + two * v + one).store(out, i)
         i += 2
 
 fn sum(x: &List[f64]) -> f64:
-    let mut total = 0.0
+    let total = 0.0
     for v in x:
         total += v
     total
@@ -33,7 +34,7 @@ fn sum_simd(x: &UniqList[f64]) -> f64:
     let mut b = Simd::[f64, 2]::splat(0.0)
     let mut c = Simd::[f64, 2]::splat(0.0)
     let mut d = Simd::[f64, 2]::splat(0.0)
-    let mut i = 0
+    let i = 0
     while i + 8 <= x.len():
         a = a + Simd::[f64, 2]::load(x, i)
         b = b + Simd::[f64, 2]::load(x, i + 2)
@@ -45,14 +46,14 @@ fn sum_simd(x: &UniqList[f64]) -> f64:
 fn one_pole(x: &List[f64], a: f64) -> List[f64]:
     let mut y = []
     y.reserve(x.len())
-    let mut prev = 0.0
+    let prev = 0.0
     for v in x:
         prev = a * prev + v
         y.push(prev)
     y
 
 fn small_many(x: &List[f64], times: usize) -> f64:
-    let mut total = 0.0
+    let total = 0.0
     for _ in 0..times:
         y := [for v in x => v * 2.0 + 1.0]
         total += y[3]
@@ -69,17 +70,80 @@ fn matmul(a: &List[f64], b: &List[f64], n: usize) -> List[f64]:
 
 fn best(label: string, runs: usize, work: fn() -> f64) -> void $ Clock + Console:
     let mut fastest: Duration? = .None
-    let mut check = 0.0
+    let check = 0.0
     for _ in 0..runs:
         t := monotonic()
         check = work()
         took := elapsed(t)
         fastest = match fastest:
-            .Some(f) => if took < f: .Some(took) else: .Some(f)
+            .Some(f) =>
+                if took < f: .Some(took) else: .Some(f)
             .None => .Some(took)
     println("$label ${fastest.unwrap()}  $check")
 
+# Best time of `runs` rounds of `reps` calls, in µs per transform; a call
+# does `per_call` transforms.
+fn per_transform(
+    label: string,
+    runs: usize,
+    reps: usize,
+    work: fn() -> f64,
+    per_call: usize = 1,
+) -> void $ Clock + Console:
+    let mut fastest: Duration? = .None
+    let check = 0.0
+    for _ in 0..runs:
+        t := monotonic()
+        for _ in 0..reps:
+            check = work()
+        took := elapsed(t)
+        fastest = match fastest:
+            .Some(f) =>
+                if took < f: .Some(took) else: .Some(f)
+            .None => .Some(took)
+    micros := f64(fastest.unwrap().as_nanos()) / 1000.0 / f64(reps * per_call)
+    println("$label ${micros:>9.2} µs  $check")
+
+fn signal(n: usize) -> List[Complex[f64]]:
+    [for i in 0..n => Complex::new(f64(i % 17) * 0.25 - 2.0, f64(i % 5) * 0.5)]
+
+fn fft_bench() -> void $ Clock + Console:
+    let mut planner = Planner::[f64]::new()
+    for n in [1024, 4096]:
+        plan := planner.plan_forward(n)
+        x := signal(n)
+        let mut scratch = plan.make_scratch()
+        let mut out = zeros(n)
+        let mut into = fn() -> f64:
+            plan.process_into(&x, &mut out, &mut scratch)
+            out[1].re
+        per_transform("fft $n into output   ", 7, 2000, into)
+        let mut batch = [for _ in 0..1000 for z in x => z]
+        let mut batch_scratch = plan.make_scratch()
+        let mut batched = fn() -> f64:
+            plan.process(&mut batch, &mut batch_scratch)
+            batch[1].re
+        per_transform("fft $n batch, in place", 5, 1, batched, per_call=1000)
+        real := planner.plan_real(n)
+        samples := [for z in x => z.re]
+        let mut bins = zeros(n / 2 + 1)
+        let mut real_scratch = real.make_scratch()
+        let mut forward = fn() -> f64:
+            real.forward(&samples, &mut bins, &mut real_scratch)
+            bins[1].re
+        per_transform("rfft $n              ", 7, 2000, forward)
+    # A prime length runs through Bluestein.
+    plan := planner.plan_forward(4099)
+    x := signal(4099)
+    let mut out = zeros(4099)
+    let mut scratch = plan.make_scratch()
+    let mut prime = fn() -> f64:
+        plan.process_into(&x, &mut out, &mut scratch)
+        out[1].re
+    per_transform("fft 4099 (prime)      ", 5, 500, prime)
+
 pub fn main() -> void $ Clock + Console:
+    fft_bench()
     n := 10_000_000
     x := [for i in 0..n => f64(i % 1000) * 0.001]
     ux := UniqList::from_list(x)

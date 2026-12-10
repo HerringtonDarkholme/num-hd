@@ -28,3 +28,27 @@ ms,r=best(small,3); print(f"small    {ms:8.2f} ms  {r}")
 m=256
 a=(np.arange(m*m)%7*0.5).reshape(m,m); b=(np.arange(m*m)%5*0.25).reshape(m,m)
 ms,r=best(lambda: a@b); print(f"matmul   {ms:8.2f} ms  {r[-1,-1]}")
+import scipy.fft as sf
+def per_call(f, reps, k=7):
+    ts=[]
+    for _ in range(k):
+        t=time.perf_counter()
+        for _ in range(reps): r=f()
+        ts.append(time.perf_counter()-t)
+    return min(ts)/reps*1e6, r
+def signal(n):
+    i=np.arange(n)
+    return (i%17)*0.25-2.0 + 1j*((i%5)*0.5)
+for n in (1024, 4096):
+    z=signal(n)
+    us,r=per_call(lambda: np.fft.fft(z), 2000); print(f"fft {n} numpy        {us:9.2f} µs  {r[1].real}")
+    us,r=per_call(lambda: sf.fft(z), 2000); print(f"fft {n} scipy        {us:9.2f} µs  {r[1].real}")
+    b=np.tile(z,(1000,1))
+    us,r=per_call(lambda: np.fft.fft(b,axis=1), 1, 5); print(f"fft {n} numpy batch  {us/1000:9.2f} µs")
+    us,r=per_call(lambda: sf.fft(b,axis=1), 1, 5); print(f"fft {n} scipy batch  {us/1000:9.2f} µs")
+    x=z.real.copy()
+    us,r=per_call(lambda: np.fft.rfft(x), 2000); print(f"rfft {n} numpy       {us:9.2f} µs  {r[1].real}")
+    us,r=per_call(lambda: sf.rfft(x), 2000); print(f"rfft {n} scipy       {us:9.2f} µs  {r[1].real}")
+z=signal(4099)
+us,r=per_call(lambda: np.fft.fft(z), 500, 5); print(f"fft 4099 numpy        {us:9.2f} µs  {r[1].real}")
+us,r=per_call(lambda: sf.fft(z), 500, 5); print(f"fft 4099 scipy        {us:9.2f} µs  {r[1].real}")

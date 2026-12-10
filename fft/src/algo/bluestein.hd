@@ -1,0 +1,116 @@
+## Bluestein's algorithm: a length-`n` transform as a circular convolution
+## of length `m >= 2n − 1`, done with two smooth forward FFTs.
+##
+## With the chirp `w[k] = e^(sign·πi·k²/n)`, `jk = (j² + k² − (j − k)²)/2`
+## gives `X[j] = w[j] · Σ_k (x[k]·w[k]) · conj(w[j − k])`. The kernel
+## `conj(w)`, wrapped around length `m`, is transformed once per plan. The
+## inverse convolution reuses the forward plan: `ifft(y) = conj(fft(conj(y)))`.
+##
+## A run works in a caller's region of `m` elements. The caller loads it
+## (`load` order, times the chirp), calls `convolve`, and reads
+## `X[j] = chirp[j] · conj(work[j])`. Loading and reading stay with the
+## caller so that each transform kind reads and writes its own buffers
+## directly; the region is never the same list as the input or output.
+
+use dep.complex.{Complex, Real}
+use std.contract.require
+use super.radix.MixedRadix
+
+pub struct Bluestein[T < Real]:
+    pub len: usize
+    ## `w[k] = e^(sign·πi·k²/n)`, for `k` in `0..len`.
+    pub chirp: List[Complex[T]]
+    ## The transform of the wrapped `conj(w)`, divided by `m`.
+    kernel: List[Complex[T]]
+    ## A forward plan of length `m`, shared through the planner.
+    pub inner: *MixedRadix[T]
+
+impl[T < Real] Bluestein[T]:
+    ## `inner` is a forward plan of a smooth length `>= 2·len − 1`.
+    pub fn new(len: usize, inverse: bool, inner: *MixedRadix[T]) -> Bluestein[T]:
+        m := inner.len
+        require("the inner length fits the linear convolution"):
+            m >= 2 * len - 1
+        sign := if inverse: 1.0 else: -1.0
+        # k² mod 2n keeps the angle small and exact for large k.
+        twice := 2 * len
+        chirp := [for k in 0..len => polar(sign * f64::pi() * f64((k * k) % twice) / f64(len))]
+        scale := T::from_f64(1.0 / f64(m))
+        let mut kernel: List[Complex[T]] = [for _ in 0..m => Complex::zero()]
+        for k in 0..len:
+            c := chirp[k].conj().scale(scale)
+            kernel[k] = c
+            if k > 0:
+                kernel[m - k] = c
+        inner.run_in_place(&mut kernel, 0)
+        Bluestein { len, chirp, kernel, inner }
+
+    ## The length of the region a run works in.
+    pub fn work_len(&self) -> usize:
+        self.inner.len
+
+    ## Which element of `x·w` goes at position `k` of the region, or a
+    ## value `>= len` where the region holds zero.
+    pub fn load_index(&self, k: usize) -> usize:
+        self.inner.order[k]
+
+    ## Turns the loaded region `work[w..w + m]` into `conj` of the
+    ## convolution, so that `X[j] = chirp[j] · conj(work[w + j])`.
+    pub fn convolve(&self, work: &mut List[Complex[T]], w: usize) -> void:
+        inner := self.inner
+        inner.passes(work, w)
+        let j = 0
+        while j < self.kernel.len():
+            work[w + j] = (work[w + j] * self.kernel[j]).conj()
+            j += 1
+        inner.run_in_place(work, w)
+
+    ## Transforms `input[in_off..in_off + len]` into `out[out_off..]`,
+    ## working in `work[w..w + work_len()]`.
+    pub fn run_into(
+        &self,
+        input: &List[Complex[T]],
+        in_off: usize,
+        out: &mut List[Complex[T]],
+        out_off: usize,
+        work: &mut List[Complex[T]],
+        w: usize,
+    ) -> void:
+        self.load(input, in_off, work, w)
+        self.convolve(work, w)
+        let j = 0
+        while j < self.len:
+            out[out_off + j] = self.chirp[j] * work[w + j].conj()
+            j += 1
+
+    ## Transforms `buf[off..off + len]` in place, working in `work[w..]`.
+    pub fn run_in_place(
+        &self,
+        buf: &mut List[Complex[T]],
+        off: usize,
+        work: &mut List[Complex[T]],
+        w: usize,
+    ) -> void:
+        self.load(buf, off, work, w)
+        self.convolve(work, w)
+        let j = 0
+        while j < self.len:
+            buf[off + j] = self.chirp[j] * work[w + j].conj()
+            j += 1
+
+    fn load(
+        &self,
+        input: &List[Complex[T]],
+        in_off: usize,
+        work: &mut List[Complex[T]],
+        w: usize,
+    ) -> void:
+        let k = 0
+        while k < self.work_len():
+            i := self.load_index(k)
+            work[w + k] = if i < self.len: input[in_off + i] * self.chirp[i] else: Complex::zero()
+            k += 1
+
+## `e^(i·angle)`, computed in f64.
+fn polar[T < Real](angle: f64) -> Complex[T]:
+    Complex { re: T::from_f64(angle.cos()), im: T::from_f64(angle.sin()) }
