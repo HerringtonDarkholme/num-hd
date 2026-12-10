@@ -5,7 +5,7 @@
 ## `Complex[T]` in their APIs, so any breaking change here breaks them.
 
 use std.num.Float
-use std.ops.{Add, Mul, Neg, Sub}
+use std.ops.{Add, Div, Mul, Neg, Sub}
 
 ## A floating-point type with the operations generic numeric code needs:
 ## std's `Float` has arithmetic and ordering, but no `sqrt`, `sin` or `cos`.
@@ -16,6 +16,16 @@ pub trait Real < Float:
     fn sin(self) -> Self
     fn cos(self) -> Self
     fn atan2(self, x: Self) -> Self
+    # Added after 0.0.1, with default bodies so other implementations of
+    # `Real` keep compiling.
+    fn abs(self) -> Self:
+        if self < Self::zero(): -self else: self
+    fn exp(self) -> Self:
+        Self::from_f64(self.to_f64().exp())
+    fn ln(self) -> Self:
+        Self::from_f64(self.to_f64().ln())
+    fn tan(self) -> Self:
+        Self::from_f64(self.to_f64().tan())
 
 impl Real for f64:
     fn from_f64(x: f64) -> f64:
@@ -30,6 +40,14 @@ impl Real for f64:
         f64.cos(self)
     fn atan2(self, x: f64) -> f64:
         f64.atan2(self, x)
+    fn abs(self) -> f64:
+        f64.abs(self)
+    fn exp(self) -> f64:
+        f64.exp(self)
+    fn ln(self) -> f64:
+        f64.ln(self)
+    fn tan(self) -> f64:
+        f64.tan(self)
 
 impl Real for f32:
     fn from_f64(x: f64) -> f32:
@@ -44,6 +62,14 @@ impl Real for f32:
         f32.cos(self)
     fn atan2(self, x: f32) -> f32:
         f32.atan2(self, x)
+    fn abs(self) -> f32:
+        f32.abs(self)
+    fn exp(self) -> f32:
+        f32.exp(self)
+    fn ln(self) -> f32:
+        f32.ln(self)
+    fn tan(self) -> f32:
+        f32.tan(self)
 
 ## `re + im·i`.
 @derive(Eq, Debug)
@@ -70,6 +96,26 @@ impl[T < Real] Complex[T]:
         self.norm_sqr().sqrt()
     pub fn arg(self) -> T:
         self.im.atan2(self.re)
+    pub fn one() -> Complex[T]:
+        Complex { re: T::one(), im: T::zero() }
+    ## The principal square root: real part ≥ 0. On the negative reals
+    ## it is `+i·√|re|`, for `im` of either zero (NumPy follows the sign
+    ## of a zero `im`).
+    pub fn sqrt(self) -> Complex[T]:
+        zero := T::zero()
+        if self.re == zero && self.im == zero:
+            return Complex::zero()
+        two := T::one() + T::one()
+        t := ((self.abs() + self.re.abs()) / two).sqrt()
+        if self.re >= zero:
+            return Complex { re: t, im: self.im / (two * t) }
+        Complex { re: self.im.abs() / (two * t), im: if self.im < zero: -t else: t }
+    ## `e^z`.
+    pub fn exp(self) -> Complex[T]:
+        Complex::from_polar(self.re.exp(), self.im)
+    ## The principal logarithm: `ln|z| + i·arg z`.
+    pub fn ln(self) -> Complex[T]:
+        Complex { re: self.abs().ln(), im: self.arg() }
 
 impl[T < Real] Add for Complex[T]:
     type Out = Complex[T]
@@ -86,6 +132,19 @@ impl[T < Real] Mul for Complex[T]:
     fn mul(self, rhs: Complex[T]) -> Complex[T]:
         Complex { re: self.re * rhs.re - self.im * rhs.im, im: self.re * rhs.im + self.im * rhs.re }
 
+impl[T < Real] Div for Complex[T]:
+    type Out = Complex[T]
+    ## Smith's method: scales by the larger part of `rhs`, so the
+    ## intermediate products don't overflow.
+    fn div(self, rhs: Complex[T]) -> Complex[T]:
+        if rhs.re.abs() >= rhs.im.abs():
+            r := rhs.im / rhs.re
+            den := rhs.re + rhs.im * r
+            return Complex { re: (self.re + self.im * r) / den, im: (self.im - self.re * r) / den }
+        r := rhs.re / rhs.im
+        den := rhs.re * r + rhs.im
+        Complex { re: (self.re * r + self.im) / den, im: (self.im * r - self.re) / den }
+
 impl[T < Real] Neg for Complex[T]:
     type Out = Complex[T]
     fn neg(self) -> Complex[T]:
@@ -95,6 +154,25 @@ tests:
     it("multiplies by i to rotate a quarter turn"):
         i := Complex::new(0.0, 1.0)
         assert_equal(Complex::new(2.0, 3.0) * i, Complex::new(-3.0, 2.0))
+
+    it("divides, and the square root squares back"):
+        a := Complex::new(3.0, -4.0)
+        b := Complex::new(1.0e300, 2.0e300)
+        q := a / b
+        back := q * b
+        assert((back - a).abs() <= 1.0e-15 * a.abs())
+        for z in [
+            Complex::new(-4.0, 0.0),
+            Complex::new(-4.0, -0.0),
+            Complex::new(3.0, 4.0),
+            Complex::new(-1.0, -1.0e-20),
+        ]:
+            r := z.sqrt()
+            assert(r.re >= 0.0)
+            assert(((r * r) - z).abs() <= 1.0e-15 * z.abs())
+        assert_equal(Complex::new(-4.0, 0.0).sqrt(), Complex::new(0.0, 2.0))
+        assert_equal(Complex::new(0.0, f64::pi()).exp().re, -1.0)
+        assert(((Complex::new(2.0, 1.0).ln().exp()) - Complex::new(2.0, 1.0)).abs() < 1.0e-15)
 
     it("works over f32"):
         z := Complex::new(3.0f32, 4.0f32)
