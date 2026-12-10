@@ -1,0 +1,170 @@
+## Bessel functions: the modified I₀ and I₁ (and their exponentially
+## scaled forms), and J₀ and J₁ of the first kind.
+
+INF := 1.0 / 0.0
+SQRT_2PI := 2.5066282746310007
+FRAC_1_SQRT_2 := 0.7071067811865476
+
+## I₀(x), the modified Bessel function of order 0.
+pub fn i0(x: f64) -> f64:
+    a := x.abs()
+    if a <= 30.0:
+        return i_series(a, 0)
+    # e^a split in two halves so the product overflows only when I₀ does.
+    half := (0.5 * a).exp()
+    half * (half / (SQRT_2PI * a.sqrt()) * i_asymptotic(a, 0))
+
+## e^(−|x|) I₀(x), which does not overflow.
+pub fn i0e(x: f64) -> f64:
+    a := x.abs()
+    if a <= 30.0:
+        return (-a).exp() * i_series(a, 0)
+    i_asymptotic(a, 0) / (SQRT_2PI * a.sqrt())
+
+## I₁(x), the modified Bessel function of order 1. Odd in x.
+pub fn i1(x: f64) -> f64:
+    a := x.abs()
+    let v = 0.0
+    if a <= 30.0:
+        v = i_series(a, 1)
+    else:
+        half := (0.5 * a).exp()
+        v = half * (half / (SQRT_2PI * a.sqrt()) * i_asymptotic(a, 1))
+    v.copysign(x)
+
+## e^(−|x|) I₁(x).
+pub fn i1e(x: f64) -> f64:
+    a := x.abs()
+    let v = 0.0
+    if a <= 30.0:
+        v = (-a).exp() * i_series(a, 1)
+    else:
+        v = i_asymptotic(a, 1) / (SQRT_2PI * a.sqrt())
+    v.copysign(x)
+
+## J₀(x), the Bessel function of the first kind of order 0.
+pub fn j0(x: f64) -> f64:
+    a := x.abs()
+    if a < 1.0:
+        return j_series(a, 0)
+    if a <= 25.0:
+        return j_miller(a)._0
+    j_asymptotic(a, 0)
+
+## J₁(x), the Bessel function of the first kind of order 1. Odd in x.
+pub fn j1(x: f64) -> f64:
+    a := x.abs()
+    let v = 0.0
+    if a < 1.0:
+        v = j_series(a, 1)
+    else:
+        if a <= 25.0:
+            v = j_miller(a)._1
+        else:
+            v = j_asymptotic(a, 1)
+    if x < 0.0: -v else: v
+
+# Σ (x/2)^(2k+ν) / (k! (k+ν)!), all terms positive.
+fn i_series(x: f64, order: usize) -> f64:
+    q := 0.25 * x * x
+    let term = if order == 0: 1.0 else: 0.5 * x
+    let sum = term
+    let k = 0.0
+    nu := f64(order)
+    while term > 1.0e-17 * sum:
+        k += 1.0
+        term = term * q / (k * (k + nu))
+        sum += term
+    sum
+
+# The asymptotic series in 1/x of √(2πx) e^(−x) I_ν(x), for x > 30:
+# Σ (−1)^k a_k(ν) / x^k, a_k(ν) = Π_{j≤k} (4ν² − (2j−1)²) / (k! 8^k).
+fn i_asymptotic(x: f64, order: usize) -> f64:
+    mu := 4.0 * f64(order * order)
+    let term = 1.0
+    let sum = 1.0
+    let k = 0.0
+    while true:
+        k += 1.0
+        odd := 2.0 * k - 1.0
+        next := -term * (mu - odd * odd) / (8.0 * k * x)
+        if next.abs() >= term.abs() || next.abs() < 1.0e-17 * sum.abs():
+            break
+        term = next
+        sum += term
+    sum
+
+# Σ (−1)^k (x/2)^(2k+ν) / (k! (k+ν)!), for x < 1 where the terms shrink fast.
+fn j_series(x: f64, order: usize) -> f64:
+    q := 0.25 * x * x
+    let term = if order == 0: 1.0 else: 0.5 * x
+    let sum = term
+    nu := f64(order)
+    let k = 0.0
+    while term.abs() > 1.0e-17 * sum.abs():
+        k += 1.0
+        term = -term * q / (k * (k + nu))
+        sum += term
+    sum
+
+# J₀ and J₁ by Miller's backward recurrence, normalized with
+# J₀ + 2 Σ J₂ₖ = 1. Stable for 1 ≤ x ≤ 25.
+fn j_miller(x: f64) -> (f64, f64):
+    # Start well above x, at an even order.
+    top := 2 * (usize(1.5 * x) / 2) + 40
+    let above = 0.0
+    let here = 1.0e-30
+    let even_sum = 0.0
+    let one = 0.0
+    let n = top
+    while n > 0:
+        below := 2.0 * f64(n) / x * here - above
+        above = here
+        here = below
+        n -= 1
+        # `here` is now J_n (unnormalized).
+        if n == 1:
+            one = here
+        if n > 0 && n % 2 == 0:
+            even_sum += 2.0 * here
+        if here.abs() > 1.0e250:
+            here = here * 1.0e-250
+            above = above * 1.0e-250
+            even_sum = even_sum * 1.0e-250
+            one = one * 1.0e-250
+    norm := here + even_sum
+    (here / norm, one / norm)
+
+# Hankel's asymptotic form for x > 25:
+# J_ν(x) = √(2/(πx)) (P cos ω − Q sin ω), ω = x − νπ/2 − π/4.
+fn j_asymptotic(x: f64, order: usize) -> f64:
+    mu := 4.0 * f64(order * order)
+    let p = 1.0
+    let q = 0.0
+    let term = 1.0
+    let k = 0.0
+    while true:
+        k += 1.0
+        odd := 2.0 * k - 1.0
+        next := term * (mu - odd * odd) / (8.0 * k * x)
+        if next.abs() >= term.abs() || next.abs() < 1.0e-17:
+            break
+        term = next
+        # a_k / x^k: odd k go to Q, even k to P, with alternating signs.
+        kk := usize(k)
+        if kk % 2 == 1:
+            q += if kk % 4 == 1: term else: -term
+        else:
+            p += if kk % 4 == 0: term else: -term
+    s := x.sin()
+    c := x.cos()
+    # cos ω and sin ω from sin x and cos x, without forming x − π/4.
+    let cw = 0.0
+    let sw = 0.0
+    if order == 0:
+        cw = (c + s) * FRAC_1_SQRT_2
+        sw = (s - c) * FRAC_1_SQRT_2
+    else:
+        cw = (s - c) * FRAC_1_SQRT_2
+        sw = -(s + c) * FRAC_1_SQRT_2
+    (2.0 / (f64::pi() * x)).sqrt() * (p * cw - q * sw)

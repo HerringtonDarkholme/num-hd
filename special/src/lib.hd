@@ -1,5 +1,12 @@
-## Special functions: gamma and log-gamma, beta, erf and its inverse, Bessel, incomplete gamma and beta, and the rest on demand.
+## Special functions over f64: gamma and its relatives, the error
+## function and its inverse, the regularized incomplete gamma and beta
+## functions, Bessel functions, and the logistic function.
 ##
-## Counterpart: `scipy.special`.
-##
-## Not started. The plan is in docs/DESIGN.md at the repository root.
+## Counterpart: `scipy.special`. Each function follows SciPy's values,
+## including at poles and domain edges; tests/scipy.hd checks them.
+
+pub use self.bessel.{i0, i0e, i1, i1e, j0, j1}
+pub use self.erf.{erf, erfc, erfcinv, erfinv}
+pub use self.gamma.{beta, binom, digamma, factorial, gamma, ln_beta, ln_gamma}
+pub use self.incomplete.{betainc, gammainc, gammaincc}
+pub use self.logistic.{expit, logit, logsumexp}

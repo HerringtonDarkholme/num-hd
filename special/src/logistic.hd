@@ -1,0 +1,37 @@
+## The logistic function and its inverse, and log-sum-exp.
+
+NAN := 0.0 / 0.0
+INF := 1.0 / 0.0
+
+## 1 / (1 + e^(−x)), without overflow for large |x|: SciPy's `expit`.
+pub fn expit(x: f64) -> f64:
+    if x >= 0.0:
+        return 1.0 / (1.0 + (-x).exp())
+    e := x.exp()
+    e / (1.0 + e)
+
+## ln(p / (1 − p)), the inverse of `expit`: ±∞ at 1 and 0, NaN outside
+## [0, 1]: SciPy's `logit`.
+pub fn logit(p: f64) -> f64:
+    if p.is_nan() || p < 0.0 || p > 1.0:
+        return NAN
+    if p >= 0.25 && p <= 0.75:
+        # Near 1/2 the two logs below cancel; 2p − 1 and 1 − p are exact here.
+        return ((2.0 * p - 1.0) / (1.0 - p)).ln_1p()
+    p.ln() - (-p).ln_1p()
+
+## ln Σ e^xᵢ, shifted by the largest xᵢ so nothing overflows: SciPy's
+## `logsumexp`. −∞ for no values.
+pub fn logsumexp(xs: &List[f64]) -> f64:
+    let top = -INF
+    for x in xs:
+        if x.is_nan():
+            return x
+        if x > top:
+            top = x
+    if top.is_infinite():
+        return top
+    let sum = 0.0
+    for x in xs:
+        sum += (x - top).exp()
+    top + sum.ln()

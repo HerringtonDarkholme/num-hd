@@ -1,0 +1,148 @@
+## The regularized incomplete gamma and beta functions.
+
+use pkg.gamma.{ln_beta, ln_gamma}
+
+NAN := 0.0 / 0.0
+INF := 1.0 / 0.0
+LN_SQRT_2PI := 0.9189385332046728
+EPS := 1.0e-16
+TINY := 1.0e-300
+MAX_STEPS := 100000
+
+## P(a, x) = γ(a, x)/Γ(a), the regularized lower incomplete gamma
+## function, for a > 0 and x ≥ 0: SciPy's `gammainc`.
+pub fn gammainc(a: f64, x: f64) -> f64:
+    if a.is_nan() || x.is_nan() || a < 0.0 || x < 0.0:
+        return NAN
+    if a == 0.0:
+        return if x > 0.0: 1.0 else: NAN
+    if x == 0.0:
+        return 0.0
+    if x.is_infinite():
+        return 1.0
+    if x < a + 1.0:
+        return lower_series(a, x)
+    1.0 - upper_fraction(a, x)
+
+## Q(a, x) = 1 − P(a, x), the regularized upper incomplete gamma
+## function: SciPy's `gammaincc`.
+pub fn gammaincc(a: f64, x: f64) -> f64:
+    if a.is_nan() || x.is_nan() || a < 0.0 || x < 0.0:
+        return NAN
+    if a == 0.0:
+        return if x > 0.0: 0.0 else: NAN
+    if x == 0.0:
+        return 1.0
+    if x.is_infinite():
+        return 0.0
+    if x < a + 1.0:
+        return 1.0 - lower_series(a, x)
+    upper_fraction(a, x)
+
+## I_x(a, b), the regularized incomplete beta function, for a, b > 0 and
+## 0 ≤ x ≤ 1: SciPy's `betainc`.
+pub fn betainc(a: f64, b: f64, x: f64) -> f64:
+    if a.is_nan() || b.is_nan() || x.is_nan() || a <= 0.0 || b <= 0.0 || x < 0.0 || x > 1.0:
+        return NAN
+    if x == 0.0:
+        return 0.0
+    if x == 1.0:
+        return 1.0
+    front := (a * x.ln() + b * (-x).ln_1p() - ln_beta(a, b)).exp()
+    if x < (a + 1.0) / (a + b + 2.0):
+        return front * beta_fraction(a, b, x) / a
+    1.0 - front * beta_fraction(b, a, 1.0 - x) / b
+
+## e^(−x) x^a / Γ(a), in logs. For large a the log terms nearly cancel,
+## so they are rearranged around x = a with ln1p.
+pub fn gamma_front(a: f64, x: f64) -> f64:
+    if a < 10.0:
+        return (a * x.ln() - x - ln_gamma(a)).exp()
+    d := (x - a) / a
+    # a ln(x/a) − (x − a), then −ln Γ(a) by Stirling with its a ln a − a
+    # removed. Near x = a, ln1p keeps the small difference; far from it,
+    # 1 + d would round, so take the log of x/a itself.
+    core := if d.abs() < 0.5: a * (d.ln_1p() - d) else: a * (x / a).ln() - (x - a)
+    r := 1.0 / (a * a)
+    tail := (
+        (1.0 / 12.0 - r * (1.0 / 360.0 - r * (1.0 / 1260.0 - r * (1.0 / 1680.0 - r / 1188.0))))
+        / a
+    )
+    (core + 0.5 * a.ln() - LN_SQRT_2PI - tail).exp()
+
+## Q(a, x) by its continued fraction (modified Lentz), for x ≥ a + 1.
+## `erfc` uses it with a = 1/2.
+pub fn upper_fraction(a: f64, x: f64) -> f64:
+    gamma_front(a, x) * upper_cf(a, x)
+
+## The continued fraction alone: Q(a, x) / (e^(−x) x^a / Γ(a)).
+pub fn upper_cf(a: f64, x: f64) -> f64:
+    let b = x + 1.0 - a
+    let c = 1.0 / TINY
+    let d = 1.0 / b
+    let h = d
+    for i in 1..MAX_STEPS:
+        an := -f64(i) * (f64(i) - a)
+        b += 2.0
+        d = an * d + b
+        if d.abs() < TINY:
+            d = TINY
+        c = b + an / c
+        if c.abs() < TINY:
+            c = TINY
+        d = 1.0 / d
+        step := d * c
+        h = h * step
+        if (step - 1.0).abs() < EPS:
+            break
+    h
+
+# P(a, x) by its series, for x < a + 1.
+fn lower_series(a: f64, x: f64) -> f64:
+    let ap = a
+    let term = 1.0 / a
+    let sum = term
+    for _ in 0..MAX_STEPS:
+        ap += 1.0
+        term = term * x / ap
+        sum += term
+        if term.abs() < sum.abs() * EPS:
+            break
+    sum * gamma_front(a, x)
+
+# The continued fraction of I_x(a, b) (modified Lentz).
+fn beta_fraction(a: f64, b: f64, x: f64) -> f64:
+    qab := a + b
+    qap := a + 1.0
+    qam := a - 1.0
+    let c = 1.0
+    let d = 1.0 - qab * x / qap
+    if d.abs() < TINY:
+        d = TINY
+    d = 1.0 / d
+    let h = d
+    for i in 1..MAX_STEPS:
+        m := f64(i)
+        m2 := 2.0 * m
+        let aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+        d = 1.0 + aa * d
+        if d.abs() < TINY:
+            d = TINY
+        c = 1.0 + aa / c
+        if c.abs() < TINY:
+            c = TINY
+        d = 1.0 / d
+        h = h * d * c
+        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+        d = 1.0 + aa * d
+        if d.abs() < TINY:
+            d = TINY
+        c = 1.0 + aa / c
+        if c.abs() < TINY:
+            c = TINY
+        d = 1.0 / d
+        step := d * c
+        h = h * step
+        if (step - 1.0).abs() < EPS:
+            break
+    h

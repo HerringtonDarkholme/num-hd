@@ -1,2 +1,6 @@
 [package]
 name = "special"
+
+# SciPy fixtures under tests/data, written by reference/special_fixtures.py.
+[dev-capabilities]
+FsRead = ["tests/data"]

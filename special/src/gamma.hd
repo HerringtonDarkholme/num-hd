@@ -1,0 +1,252 @@
+## The gamma function and its relatives: log-gamma, digamma, beta,
+## log-beta, the factorial and the binomial coefficient.
+
+# Constants from mpmath.
+NAN := 0.0 / 0.0
+INF := 1.0 / 0.0
+EULER := 0.5772156649015329
+LN_SQRT_2PI := 0.9189385332046728
+SQRT_2PI := 2.5066282746310007
+
+# Lanczos coefficients for g = 7, n = 9 (Godfrey's set), good to about
+# 1e-15 relative for x ≥ 1/2.
+LANCZOS := [
+    0.99999999999980993,
+    676.5203681218851,
+    -1259.1392167224028,
+    771.32342877765313,
+    -176.61502916214059,
+    12.507343278686905,
+    -0.13857109526572012,
+    9.9843695780195716e-6,
+    1.5056327351493116e-7,
+]
+
+# ζ(2) … ζ(25), from mpmath.
+ZETA := [
+    1.6449340668482264,
+    1.2020569031595942,
+    1.0823232337111381,
+    1.03692775514337,
+    1.0173430619844492,
+    1.008349277381923,
+    1.0040773561979444,
+    1.0020083928260821,
+    1.000994575127818,
+    1.0004941886041194,
+    1.000246086553308,
+    1.0001227133475785,
+    1.0000612481350588,
+    1.000030588236307,
+    1.0000152822594086,
+    1.0000076371976379,
+    1.000003817293265,
+    1.0000019082127165,
+    1.0000009539620338,
+    1.0000004769329869,
+    1.0000002384505027,
+    1.000000119219926,
+    1.000000059608189,
+    1.0000000298035034,
+]
+
+## Γ(x). +∞ at +0, −∞ at −0, NaN at the negative integers, +∞ above
+## about 171.62 where it overflows: SciPy's `gamma`.
+pub fn gamma(x: f64) -> f64:
+    if x.is_nan():
+        return x
+    if x == 0.0:
+        return if x.is_sign_negative(): -INF else: INF
+    if x.is_infinite():
+        return if x > 0.0: INF else: NAN
+    if x < 0.0 && x == x.floor():
+        return NAN
+    if x < 0.0:
+        # Reflection, Γ(x) Γ(1 − x) = π / sin(πx), with Γ(1 − x) written as
+        # (−x) Γ(−x): −x is exact, where rounding 1 − x would be amplified.
+        return -f64::pi() / (x * sin_pi(x) * gamma(-x))
+    if x < 0.5:
+        return lanczos(x + 1.0) / x
+    if x > 171.7:
+        return INF
+    if x >= 10.0:
+        return stirling_gamma(x)
+    lanczos(x)
+
+## ln |Γ(x)|. +∞ at the poles (0 and the negative integers): SciPy's
+## `gammaln`. Accurate in relative terms near its zeros at 1 and 2.
+pub fn ln_gamma(x: f64) -> f64:
+    if x.is_nan():
+        return x
+    if x.is_infinite():
+        return INF
+    if x <= 0.0 && x == x.floor():
+        return INF
+    if x < 0.0:
+        # |Γ(x)| = π / (|sin πx| Γ(1 − x))
+        return (f64::pi() / sin_pi(x).abs()).ln() - ln_gamma(1.0 - x)
+    if (x - 1.0).abs() <= 0.2:
+        return ln_gamma_1p(x - 1.0)
+    if (x - 2.0).abs() <= 0.2:
+        # Γ(2 + e) = (1 + e) Γ(1 + e)
+        e := x - 2.0
+        return e.ln_1p() + ln_gamma_1p(e)
+    if x < 10.0:
+        # Shift up: ln Γ(x) = ln Γ(x + n) − ln(x (x + 1) … (x + n − 1)).
+        let product = 1.0
+        let y = x
+        while y < 10.0:
+            product = product * y
+            y += 1.0
+        return stirling(y) - product.ln()
+    stirling(x)
+
+## ψ(x) = Γ′(x)/Γ(x). −∞ at +0, +∞ at −0, NaN at the negative integers:
+## SciPy's `digamma`.
+pub fn digamma(x: f64) -> f64:
+    if x.is_nan():
+        return x
+    if x == 0.0:
+        return if x.is_sign_negative(): INF else: -INF
+    if x.is_infinite():
+        return if x > 0.0: INF else: NAN
+    if x < 0.0:
+        if x == x.floor():
+            return NAN
+        # ψ(1 − x) − ψ(x) = π cot(πx)
+        return digamma(1.0 - x) - f64::pi() * sin_pi(x + 0.5) / sin_pi(x)
+    let acc = 0.0
+    let y = x
+    while y < 10.0:
+        acc -= 1.0 / y
+        y += 1.0
+    r := 1.0 / (y * y)
+    tail := (
+        r
+        * (
+            1.0 / 12.0
+            - r * (
+                1.0 / 120.0
+                - r * (
+                    1.0 / 252.0
+                    - r * (1.0 / 240.0 - r * (1.0 / 132.0 - r * (691.0 / 32760.0 - r / 12.0)))
+                )
+            )
+        )
+    )
+    acc + y.ln() - 0.5 / y - tail
+
+## B(a, b) = Γ(a) Γ(b) / Γ(a + b).
+pub fn beta(a: f64, b: f64) -> f64:
+    if a > 0.0 && b > 0.0:
+        if a + b < 171.0:
+            # Divide before multiplying, so Γ(a) Γ(b) can't overflow alone.
+            return gamma(a) * (gamma(b) / gamma(a + b))
+        return ln_beta(a, b).exp()
+    gamma(a) * (gamma(b) / gamma(a + b))
+
+## ln |B(a, b)|. For large arguments it avoids the cancellation between
+## the three log-gammas: SciPy's `betaln`.
+pub fn ln_beta(a: f64, b: f64) -> f64:
+    if a <= 0.0 || b <= 0.0:
+        return beta(a, b).abs().ln()
+    small := a.min(b)
+    large := a.max(b)
+    if large < 10.0:
+        return beta(small, large).ln()
+    # ln Γ(l) − ln Γ(s + l) from Stirling, with ln1p for the near-equal logs.
+    tail := (
+        -(large - 0.5) * (small / large).ln_1p()
+        + stirling_tail(large)
+        - stirling_tail(small + large)
+    )
+    if small < 10.0:
+        return ln_gamma(small) + tail - small * (small + large).ln() + small
+    LN_SQRT_2PI - 0.5 * small.ln() - small * (large / small).ln_1p() + stirling_tail(small) + tail
+
+## n! = Γ(n + 1) as a float; 0 for negative n, as SciPy's
+## `factorial(n, exact=False)`.
+pub fn factorial(n: f64) -> f64:
+    if n < 0.0:
+        return 0.0
+    gamma(n + 1.0)
+
+## The binomial coefficient C(n, k) for real n and k: SciPy's `binom`.
+## Exact products for whole n and k with k or n − k below 50.
+pub fn binom(n: f64, k: f64) -> f64:
+    if n.is_nan() || k.is_nan():
+        return NAN
+    if k == k.floor() && n == n.floor() && n >= 0.0:
+        if k < 0.0 || k > n:
+            return 0.0
+        kk := k.min(n - k)
+        if kk < 50.0:
+            let c = 1.0
+            let i = 1.0
+            while i <= kk:
+                c = c * (n - kk + i) / i
+                i += 1.0
+            return c.round()
+    1.0 / ((n + 1.0) * beta(n - k + 1.0, k + 1.0))
+
+## sin(πx): 0 at the integers, accurate for large |x|.
+pub fn sin_pi(x: f64) -> f64:
+    let r = x - 2.0 * (x * 0.5).round()
+    let sign = 1.0
+    if r < 0.0:
+        r = -r
+        sign = -1.0
+    if r > 0.5:
+        r = 1.0 - r
+    if r == 0.0:
+        return 0.0
+    sign * (f64::pi() * r).sin()
+
+# Γ(x) for x ≥ 1/2: √(2π) t^(z + ½) e^(−t) A(z), z = x − 1, t = z + 7.5.
+# The power is split in two so it can't overflow before e^(−t) scales it.
+fn lanczos(x: f64) -> f64:
+    z := x - 1.0
+    let a = LANCZOS[0]
+    for k in 1..9:
+        a += LANCZOS[k] / (z + f64(k))
+    t := z + 7.5
+    half := t.powf((z + 0.5) * 0.5)
+    SQRT_2PI * half * (half * (-t).exp()) * a
+
+# Γ(x) for x ≥ 10 by Stirling: √(2π) x^(x − ½) e^(−x) e^(S(x)). With x
+# exact, the power carries only the rounding of `powf` itself; Lanczos's
+# t = x + 6.5 would be rounded first and that error raised to the x.
+fn stirling_gamma(x: f64) -> f64:
+    half := x.powf(0.5 * (x - 0.5))
+    SQRT_2PI * half * (half * (-x).exp()) * stirling_tail(x).exp()
+
+# ln Γ(1 + e) for |e| ≤ 0.2: −γe + Σ_{k≥2} (−1)^k ζ(k) e^k / k.
+fn ln_gamma_1p(e: f64) -> f64:
+    let sum = 0.0
+    let power = -e
+    for k in 2..26:
+        # (−e)^k = (−1)^k e^k
+        power = power * -e
+        sum += ZETA[k - 2] * power / f64(k)
+    -EULER * e + sum
+
+# Stirling's series for x ≥ 10.
+fn stirling(x: f64) -> f64:
+    (x - 0.5) * x.ln() - x + LN_SQRT_2PI + stirling_tail(x)
+
+# The series part of Stirling's formula: 1/(12x) − 1/(360x³) + …
+fn stirling_tail(x: f64) -> f64:
+    r := 1.0 / (x * x)
+    (
+        (
+            1.0 / 12.0
+            - r * (
+                1.0 / 360.0
+                - r * (
+                    1.0 / 1260.0
+                    - r * (1.0 / 1680.0 - r * (1.0 / 1188.0 - r * (691.0 / 360360.0 - r / 156.0)))
+                )
+            )
+        )
+        / x
+    )

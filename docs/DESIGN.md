@@ -26,7 +26,7 @@ package.
 | Foundation | `complex` | `Complex[T]`, `Real` | built-in `complex` | done; meant to move into std ([hd-lang#3013](https://github.com/HerringtonDarkholme/hd-lang/issues/3013)) |
 | Foundation | `ndarray` | n-d array: shape, strides, views, broadcasting, element-wise ops, reductions, apply a kernel along an axis | `numpy.ndarray` | done: views, broadcasting, operators, reductions, lane kernels; no fancy indexing yet |
 | Foundation | `random` | seeded generators (PCG64), distribution sampling; state is a value | `numpy.random` | not started |
-| Foundation | `special` | gamma, beta, erf, Bessel, incomplete gamma/beta, ... | `scipy.special` | not started |
+| Foundation | `special` | gamma, beta, erf, Bessel, incomplete gamma/beta, ... | `scipy.special` | done: gamma family, erf and inverses, incomplete gamma/beta, I₀ I₁ J₀ J₁, logistic; f64 only |
 | Foundation | `fft` | complex and real FFT, plans; later DCT/DST | `scipy.fft`, `numpy.fft` | done: plans, mixed radix 2/3/4/5, Bluestein, real FFT, norms; no SIMD path yet |
 | Foundation | `linalg` | dense linear algebra on buffers with shape and stride | `scipy.linalg`, `numpy.linalg` | not started |
 | Algorithms | `poly` | polynomials in several bases: evaluate, fit, roots | `numpy.polynomial` | not started |
@@ -231,6 +231,49 @@ zeros, ones, arange, linspace, eye, concatenate, stack, broadcast_shape
 - **Not built:** index arrays and boolean masks ("fancy indexing"),
   `assign` to a region, `matmul` (it belongs in `linalg`), sorting, and
   printing with NumPy's line wrapping and `...` elision.
+
+### `special`: what was built
+
+```
+gamma, ln_gamma, digamma, beta, ln_beta, factorial, binom
+erf, erfc, erfinv, erfcinv
+gammainc, gammaincc, betainc          (regularized)
+i0, i0e, i1, i1e, j0, j1
+expit, logit, logsumexp
+```
+
+- **f64 only**, a departure from "generic over f32 and f64". The
+  algorithms' constants and stopping rules are tuned for f64. SciPy also
+  computes most of these in double and rounds. An f32 caller converts.
+  `special` has no dependencies, so it can't use `complex`'s `Real`
+  either.
+- **Exact values, SciPy's conventions.** The fixtures hold mpmath's
+  50-digit values, and use SciPy's answer only where there is no finite
+  value: NaN at negative integers for `gamma`, ±∞ at `erfinv(±1)`, and so
+  on. SciPy itself is off by up to 6e-12 in places (`betaln(1e-5, 1e5)`),
+  and returns ∞ for `i0(713)`, about 6.7e307. Here those are the exact
+  values.
+- **Accuracy**, measured against mpmath over 2500 points: within a few
+  ulps (2e-16 to 3e-15 relative) for the gamma family, erf, the inverses,
+  Bessel and the logistic functions. Up to 1e-13 for `beta`, `gammainc`
+  and `betainc` with large arguments, where `exp` of a large log
+  multiplies its last-bit error. `ln_gamma` and `ln_beta` are accurate to
+  about 4e-15 absolute near their zeros, where two logs cancel.
+- **Methods**, all textbook:
+  - `gamma`: Lanczos below 10, Stirling above with the exact x in the
+    power, and the reflection written as (−x)Γ(−x) so that 1 − x is
+    never rounded.
+  - `ln_gamma`: Taylor series in ζ(k) around 1 and 2.
+  - `erf`/`erfc`: a positive-term series, and the continued fraction of
+    Q(½, x²).
+  - The inverses: Halley's method.
+  - Incomplete gamma and beta: series and Lentz continued fractions.
+  - Bessel: series, Miller's backward recurrence, and Hankel's
+    asymptotics.
+- **Not built:** Y₀/Y₁, K₀/K₁, Bessel of any order, zeta and polygamma,
+  elliptic integrals, orthogonal polynomials, and the inverses of the
+  incomplete integrals. `stats` will need the incomplete-gamma and
+  incomplete-beta inverses for quantiles.
 
 ## Principles
 

@@ -1,0 +1,99 @@
+## The error function, its complement, and their inverses.
+
+use pkg.incomplete.upper_cf
+
+NAN := 0.0 / 0.0
+INF := 1.0 / 0.0
+TWO_OVER_SQRT_PI := 1.1283791670955126
+INV_SQRT_PI := 0.5641895835477563
+SQRT_PI := 1.772453850905516
+
+## erf(x) = (2/√π) ∫₀ˣ e^(−t²) dt.
+pub fn erf(x: f64) -> f64:
+    if x.is_nan():
+        return x
+    a := x.abs()
+    if a < 1.25:
+        return erf_series(x)
+    (1.0 - erfc_fraction(a)).copysign(x)
+
+## erfc(x) = 1 − erf(x), accurate where erf(x) is close to 1.
+pub fn erfc(x: f64) -> f64:
+    if x.is_nan():
+        return x
+    if x < 0.0:
+        return 2.0 - erfc(-x)
+    if x < 1.25:
+        # erfc ≥ 0.08 here, so 1 − erf loses at most about one digit.
+        return 1.0 - erf_series(x)
+    erfc_fraction(x)
+
+## The inverse of `erf` on [−1, 1]: ±∞ at ±1, NaN outside.
+pub fn erfinv(y: f64) -> f64:
+    if y.is_nan() || y < -1.0 || y > 1.0:
+        return NAN
+    if y == 1.0:
+        return INF
+    if y == -1.0:
+        return -INF
+    if y == 0.0:
+        return y
+    if y.abs() > 0.75:
+        # 1 − |y| is exact here (Sterbenz), and erfc is the accurate side.
+        return erfcinv(1.0 - y.abs()).copysign(y)
+    # Winitzki's approximation, then Halley's method on erf(x) − y.
+    l := (1.0 - y * y).ln()
+    t := 2.0 / (f64::pi() * 0.147) + 0.5 * l
+    let x = ((t * t - l / 0.147).sqrt() - t).sqrt().copysign(y)
+    for _ in 0..6:
+        f := erf(x) - y
+        slope := TWO_OVER_SQRT_PI * (-x * x).exp()
+        step := f / slope
+        x = x - step / (1.0 + x * step)
+        if step.abs() <= 1.0e-17 * x.abs():
+            break
+    x
+
+## The inverse of `erfc` on [0, 2]: +∞ at 0, −∞ at 2, NaN outside.
+pub fn erfcinv(q: f64) -> f64:
+    if q.is_nan() || q < 0.0 || q > 2.0:
+        return NAN
+    if q == 0.0:
+        return INF
+    if q == 2.0:
+        return -INF
+    if q > 1.0:
+        return -erfcinv(2.0 - q)
+    if q > 0.25:
+        return erfinv(1.0 - q)
+    # erfc(x) ≈ e^(−x²) / (x √π): two fixed-point steps for a start, then
+    # Halley's method on erfc(x) − q.
+    let x = (-q.ln()).sqrt()
+    for _ in 0..2:
+        x = (-(q * SQRT_PI * x).ln()).sqrt()
+    for _ in 0..8:
+        f := erfc(x) - q
+        slope := -TWO_OVER_SQRT_PI * (-x * x).exp()
+        step := f / slope
+        x = x - step / (1.0 + x * step)
+        if step.abs() <= 1.0e-17 * x.abs():
+            break
+    x
+
+# erf(x) = (2/√π) e^(−x²) Σ 2ⁿ x^(2n+1) / (1·3·…·(2n+1)): all terms
+# positive, so no cancellation.
+fn erf_series(x: f64) -> f64:
+    x2 := x * x
+    let term = x
+    let sum = x
+    let n = 0.0
+    while term.abs() > 1.0e-17 * sum.abs():
+        n += 1.0
+        term = term * 2.0 * x2 / (2.0 * n + 1.0)
+        sum += term
+    TWO_OVER_SQRT_PI * (-x2).exp() * sum
+
+# erfc(x) = Q(1/2, x²), by the continued fraction, for x ≥ 1.25.
+fn erfc_fraction(x: f64) -> f64:
+    # The prefactor e^(−x²) (x²)^(1/2) / Γ(1/2), written out exactly.
+    (-x * x).exp() * x * INV_SQRT_PI * upper_cf(0.5, x * x)

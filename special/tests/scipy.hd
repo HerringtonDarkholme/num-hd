@@ -1,0 +1,141 @@
+# Every function at edges, poles and random points over many decades,
+# against exact values (mpmath, 50 digits) and SciPy's conventions where
+# there is no finite value: tests/data/scipy.json, written by
+# reference/special_fixtures.py. A value passes when
+# |got − want| ≤ rtol·|want| + atol; non-finite values must match
+# exactly, sign of ∞ included.
+
+use pkg.{
+    beta,
+    betainc,
+    binom,
+    digamma,
+    erf,
+    erfc,
+    erfcinv,
+    erfinv,
+    expit,
+    factorial,
+    gamma,
+    gammainc,
+    gammaincc,
+    i0,
+    i0e,
+    i1,
+    i1e,
+    j0,
+    j1,
+    ln_beta,
+    ln_gamma,
+    logit,
+    logsumexp,
+}
+use std.encoding.json.{Json, parse}
+use std.fs.{FsRead, read_text}
+use std.path.Path
+
+fn fixtures!() -> Json $ FsRead:
+    text := read_text!(Path("tests/data/scipy.json"))
+        .expect("reference/special_fixtures.py writes tests/data/scipy.json")
+    parse(text).expect("the fixture file parses")
+
+fn number(j: Json) -> f64:
+    match j.as_f64():
+        .Some(x) => x
+        .None =>
+            match j.as_text().unwrap():
+                "inf" => 1.0 / 0.0
+                "-inf" => -1.0 / 0.0
+                _ => 0.0 / 0.0
+
+fn list(j: Json) -> List[Json]:
+    let mut out: List[Json] = []
+    let i = 0
+    while true:
+        match j.at(i):
+            .Some(v) => out.push(v)
+            .None => break
+        i += 1
+    out
+
+# Checks one function's rows; `f` takes the row's arguments.
+fn check!(name: string, rtol: f64, atol: f64, f: fn(&List[f64]) -> f64) -> void $ FsRead:
+    rows := list(fixtures!().get(name).unwrap())
+    assert(rows.len() > 0, reason="$name has rows")
+    let worst = 0.0
+    let worst_at = ""
+    for row in rows:
+        values := [for v in list(row) => number(v)]
+        args := [for k in 0..values.len() - 1 => values[k]]
+        want := values[values.len() - 1]
+        got := f(&args)
+        where := "$name${debug(args)} = $got, exact $want"
+        if want.is_nan() || want.is_infinite():
+            assert(got.is_nan() == want.is_nan() && (want.is_nan() || got == want), reason=where)
+        else:
+            assert(got.is_finite(), reason=where)
+            # In units of the tolerance: above 1 fails.
+            err := (got - want).abs() / (rtol * want.abs() + atol)
+            if err > worst:
+                worst = err
+                worst_at = where
+    assert(worst <= 1.0, reason="worst at ${worst} tolerances: $worst_at")
+
+it("gamma"):
+    check!("gamma", 1.0e-14, 0.0, fn(a: &List[f64]) -> f64: gamma(a[0]))
+
+it("ln_gamma"):
+    # Absolute near the zeros on the negative axis, where the reflection
+    # subtracts two nearly equal logs.
+    check!("ln_gamma", 1.0e-14, 4.0e-15, fn(a: &List[f64]) -> f64: ln_gamma(a[0]))
+
+it("digamma"):
+    check!("digamma", 1.0e-14, 1.0e-15, fn(a: &List[f64]) -> f64: digamma(a[0]))
+
+it("beta"):
+    check!("beta", 1.0e-13, 0.0, fn(a: &List[f64]) -> f64: beta(a[0], a[1]))
+
+it("ln_beta"):
+    # Absolute where B(a, b) is near 1 and the logs cancel.
+    check!("ln_beta", 1.0e-14, 5.0e-15, fn(a: &List[f64]) -> f64: ln_beta(a[0], a[1]))
+
+it("erf and erfc"):
+    check!("erf", 1.0e-15, 1.0e-300, fn(a: &List[f64]) -> f64: erf(a[0]))
+    check!("erfc", 1.0e-14, 1.0e-300, fn(a: &List[f64]) -> f64: erfc(a[0]))
+
+it("erfinv and erfcinv"):
+    check!("erfinv", 1.0e-14, 0.0, fn(a: &List[f64]) -> f64: erfinv(a[0]))
+    check!("erfcinv", 1.0e-14, 0.0, fn(a: &List[f64]) -> f64: erfcinv(a[0]))
+
+it("incomplete gamma"):
+    check!("gammainc", 1.0e-13, 1.0e-300, fn(a: &List[f64]) -> f64: gammainc(a[0], a[1]))
+    check!("gammaincc", 1.0e-13, 1.0e-300, fn(a: &List[f64]) -> f64: gammaincc(a[0], a[1]))
+
+it("incomplete beta"):
+    check!("betainc", 1.0e-13, 1.0e-300, fn(a: &List[f64]) -> f64: betainc(a[0], a[1], a[2]))
+
+it("modified Bessel I0 and I1"):
+    check!("i0", 2.0e-15, 0.0, fn(a: &List[f64]) -> f64: i0(a[0]))
+    check!("i0e", 2.0e-15, 0.0, fn(a: &List[f64]) -> f64: i0e(a[0]))
+    check!("i1", 2.0e-15, 0.0, fn(a: &List[f64]) -> f64: i1(a[0]))
+    check!("i1e", 2.0e-15, 0.0, fn(a: &List[f64]) -> f64: i1e(a[0]))
+
+it("Bessel J0 and J1"):
+    check!("j0", 1.0e-14, 1.0e-16, fn(a: &List[f64]) -> f64: j0(a[0]))
+    check!("j1", 1.0e-14, 1.0e-16, fn(a: &List[f64]) -> f64: j1(a[0]))
+
+it("expit, logit, factorial, binom"):
+    check!("expit", 1.0e-15, 0.0, fn(a: &List[f64]) -> f64: expit(a[0]))
+    check!("logit", 1.0e-15, 0.0, fn(a: &List[f64]) -> f64: logit(a[0]))
+    check!("factorial", 1.0e-14, 0.0, fn(a: &List[f64]) -> f64: factorial(a[0]))
+    check!("binom", 1.0e-14, 0.0, fn(a: &List[f64]) -> f64: binom(a[0], a[1]))
+
+it("logsumexp"):
+    for row in list(fixtures!().get("logsumexp").unwrap()):
+        xs := [for v in list(row.at(0).unwrap()) => number(v)]
+        want := number(row.at(1).unwrap())
+        got := logsumexp(&xs)
+        assert(
+            (got - want).abs() <= 1.0e-15 * want.abs() + 1.0e-15,
+            reason="${debug(xs)}: $got, exact $want",
+        )
