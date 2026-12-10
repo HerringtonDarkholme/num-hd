@@ -12,28 +12,38 @@ notes yet; each gets them before its design is settled.
 
 ## Packages
 
-No package is called `numpy`, `scipy` or `pandas`. Where NumPy and SciPy
-both have a module for a job (`fft`, `linalg`), hd has one package.
+No package is called `numpy`, `scipy` or `pandas`, and the packages are not
+grouped by Python library. NumPy's boundary is partly history: `numpy.fft`,
+`numpy.linalg` and `numpy.random` exist because NumPy's predecessor,
+Numeric, shipped them, and SciPy has the complete `fft` and `linalg`. Python's
+split says where a module happened to land, not what depends on what. So the
+packages are grouped by dependency tier, with the Python counterpart as a
+column, and where NumPy and SciPy both have a module for a job, hd has one
+package.
 
-| Layer | Package | Job | Python counterpart | Status |
+| Tier | Package | Job | Python counterpart | Status |
 |---|---|---|---|---|
-| NumPy | `complex` | `Complex[T]`, `Real` | built-in `complex` | done; meant to move into std ([hd-lang#3013](https://github.com/HerringtonDarkholme/hd-lang/issues/3013)) |
-| NumPy | `ndarray` | n-d array: shape, strides, views, broadcasting, element-wise ops, reductions, apply a kernel along an axis | `numpy.ndarray` | not started |
-| NumPy | `random` | seeded generators (PCG64), distribution sampling; state is a value | `numpy.random` | not started |
-| NumPy + SciPy | `fft` | complex and real FFT, plans; later DCT/DST | `numpy.fft`, `scipy.fft` | reference DFT only |
-| NumPy + SciPy | `linalg` | dense linear algebra on buffers with shape and stride | `numpy.linalg`, `scipy.linalg` | not started |
-| NumPy | `poly` | polynomials in several bases: evaluate, fit, roots | `numpy.polynomial` | not started |
-| SciPy | `special` | gamma, beta, erf, Bessel, incomplete gamma/beta, ... | `scipy.special` | not started |
-| SciPy | `signal` | filter design and filtering, convolution, windows, resampling, STFT | `scipy.signal` | not started; first after `fft` |
-| SciPy | `stats` | descriptive statistics, distributions, tests | `scipy.stats` | not started |
-| SciPy | `optimize` | roots, minimization, least squares, curve fitting | `scipy.optimize` | not started |
-| SciPy | `integrate` | quadrature, ODE solvers, numerical differentiation | `scipy.integrate`, `scipy.differentiate` | not started |
-| SciPy | `interpolate` | 1-D interpolation, splines, scattered n-D | `scipy.interpolate` | not started |
-| SciPy | `ndimage` | n-d filters, morphology, labelling, transforms | `scipy.ndimage` | not started |
-| SciPy | `spatial` | KD-tree, distances, rotations, hulls, Delaunay | `scipy.spatial` | not started |
-| SciPy | `sparse` | sparse matrices, iterative solvers, graph algorithms | `scipy.sparse` | not started |
-| SciPy | `cluster` | k-means, hierarchical clustering | `scipy.cluster` | not started |
-| pandas | `frame` | typed columns with missing values, `DataFrame`, select/filter/sort/group-by/join/pivot, rolling windows, CSV and JSON at the edge | pandas, designed after Polars | not started |
+| Foundation | `complex` | `Complex[T]`, `Real` | built-in `complex` | done; meant to move into std ([hd-lang#3013](https://github.com/HerringtonDarkholme/hd-lang/issues/3013)) |
+| Foundation | `ndarray` | n-d array: shape, strides, views, broadcasting, element-wise ops, reductions, apply a kernel along an axis | `numpy.ndarray` | not started |
+| Foundation | `random` | seeded generators (PCG64), distribution sampling; state is a value | `numpy.random` | not started |
+| Foundation | `special` | gamma, beta, erf, Bessel, incomplete gamma/beta, ... | `scipy.special` | not started |
+| Foundation | `fft` | complex and real FFT, plans; later DCT/DST | `scipy.fft`, `numpy.fft` | reference DFT only |
+| Foundation | `linalg` | dense linear algebra on buffers with shape and stride | `scipy.linalg`, `numpy.linalg` | not started |
+| Algorithms | `poly` | polynomials in several bases: evaluate, fit, roots | `numpy.polynomial` | not started |
+| Algorithms | `signal` | filter design and filtering, convolution, windows, resampling, STFT | `scipy.signal` | not started; first after `fft` |
+| Algorithms | `stats` | descriptive statistics, distributions, tests | `scipy.stats` | not started |
+| Algorithms | `optimize` | roots, minimization, least squares, curve fitting | `scipy.optimize` | not started |
+| Algorithms | `integrate` | quadrature, ODE solvers, numerical differentiation | `scipy.integrate`, `scipy.differentiate` | not started |
+| Algorithms | `interpolate` | 1-D interpolation, splines, scattered n-D | `scipy.interpolate` | not started |
+| Algorithms | `ndimage` | n-d filters, morphology, labelling, transforms | `scipy.ndimage` | not started |
+| Algorithms | `spatial` | KD-tree, distances, rotations, hulls, Delaunay | `scipy.spatial` | not started |
+| Algorithms | `sparse` | sparse matrices, iterative solvers, graph algorithms | `scipy.sparse` | not started |
+| Algorithms | `cluster` | k-means, hierarchical clustering | `scipy.cluster` | not started |
+| Data | `frame` | typed columns with missing values, `DataFrame`, select/filter/sort/group-by/join/pivot, rolling windows, CSV and JSON at the edge | pandas, designed after Polars | not started |
+
+The tier rule: a foundation package depends on nothing or only on other
+foundation packages, and many packages use it. An algorithm package builds on
+the foundation, and may use other algorithm packages. `frame` stands alone.
 
 Left out: `scipy.io` (audio and image files belong to the media libraries),
 `scipy.constants` and `scipy.datasets` (small, and better as plain
@@ -69,7 +79,7 @@ built on typed columns (`Column[T]` with a validity mask), as Polars and
 Apache Arrow are. Statistics over a column are plain-list calls into
 `stats`, made by the user or by a later adapter, not a dependency.
 
-### The pandas layer: Polars' design, not pandas'
+### `frame`: Polars' design, not pandas'
 
 pandas' own regrets, and what `frame` does instead:
 

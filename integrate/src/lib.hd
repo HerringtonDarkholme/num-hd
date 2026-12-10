@@ -1,5 +1,5 @@
 ## Quadrature (adaptive Gauss-Kronrod, Simpson, trapezoid), ODE initial-value solvers (RK45, then stiff methods), numerical differentiation.
 ##
-## Counterpart: `scipy.integrate`, `scipy.differentiate` (SciPy layer).
+## Counterpart: `scipy.integrate`, `scipy.differentiate`.
 ##
 ## Not started. The plan is in docs/DESIGN.md at the repository root.

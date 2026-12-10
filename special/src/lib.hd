@@ -1,5 +1,5 @@
 ## Special functions: gamma and log-gamma, beta, erf and its inverse, Bessel, incomplete gamma and beta, and the rest on demand.
 ##
-## Counterpart: `scipy.special` (SciPy layer).
+## Counterpart: `scipy.special`.
 ##
 ## Not started. The plan is in docs/DESIGN.md at the repository root.

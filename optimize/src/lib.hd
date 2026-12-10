@@ -1,5 +1,5 @@
 ## Root finding and minimization: scalar (Brent, bisection, Newton), multivariate (Nelder-Mead, BFGS, L-BFGS-B), least squares and curve fitting.
 ##
-## Counterpart: `scipy.optimize` (SciPy layer).
+## Counterpart: `scipy.optimize`.
 ##
 ## Not started. The plan is in docs/DESIGN.md at the repository root.

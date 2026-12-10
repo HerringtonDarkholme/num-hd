@@ -1,5 +1,5 @@
 ## The n-dimensional array: element type, shape, strides, views and slicing, broadcasting, element-wise arithmetic, reductions along an axis, and applying a list kernel along an axis. Other packages take plain lists; this one wraps them without copying.
 ##
-## Counterpart: `numpy.ndarray` (NumPy layer).
+## Counterpart: `numpy.ndarray`.
 ##
 ## Not started. The plan is in docs/DESIGN.md at the repository root.

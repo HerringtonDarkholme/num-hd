@@ -1,5 +1,5 @@
 ## Seeded, reproducible generators (PCG64 and a stream splitter) and sampling from common distributions. Pure: the state is a value, not the `Random` capability.
 ##
-## Counterpart: `numpy.random` (NumPy layer).
+## Counterpart: `numpy.random`.
 ##
 ## Not started. The plan is in docs/DESIGN.md at the repository root.

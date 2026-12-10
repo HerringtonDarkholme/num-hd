@@ -1,5 +1,5 @@
 ## 1-D interpolation (linear, cubic, PCHIP, Akima), B-splines and smoothing splines, then scattered n-D interpolation.
 ##
-## Counterpart: `scipy.interpolate` (SciPy layer).
+## Counterpart: `scipy.interpolate`.
 ##
 ## Not started. The plan is in docs/DESIGN.md at the repository root.

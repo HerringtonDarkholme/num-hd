@@ -1,5 +1,5 @@
 ## KD-tree and nearest neighbours, distance functions, rotations, then convex hull and Delaunay triangulation.
 ##
-## Counterpart: `scipy.spatial` (SciPy layer).
+## Counterpart: `scipy.spatial`.
 ##
 ## Not started. The plan is in docs/DESIGN.md at the repository root.
