@@ -1,0 +1,223 @@
+# Every routine against NumPy and SciPy on fixed random matrices and
+# chosen edge cases: tests/data/numpy.json, written by
+# reference/linalg_fixtures.py. Vectors that are unique only up to sign
+# (eigenvectors, singular vectors, Q's columns past the rank) are checked
+# by their defining equations instead.
+
+use dep.complex.Complex
+use pkg.{
+    Matrix,
+    cholesky,
+    cond,
+    det,
+    eigh,
+    eigvals,
+    inv,
+    lstsq,
+    lu,
+    matrix_power,
+    matrix_rank,
+    norm_1,
+    norm_2,
+    norm_fro,
+    norm_inf,
+    pinv,
+    qr,
+    solve,
+    svd,
+}
+use std.encoding.json.{Json, parse}
+use std.fs.{FsRead, read_text}
+use std.path.Path
+
+fn cases!(name: string) -> List[Json] $ FsRead:
+    text := read_text!(Path("tests/data/numpy.json"))
+        .expect("reference/linalg_fixtures.py writes tests/data/numpy.json")
+    all := list(
+        parse(text).expect("the fixture file parses").get(name).expect("the fixture has $name"),
+    )
+    assert(all.len() > 0, reason="$name has cases")
+    all
+
+fn list(j: Json) -> List[Json]:
+    let mut out: List[Json] = []
+    let i = 0
+    while true:
+        match j.at(i):
+            .Some(v) => out.push(v)
+            .None => break
+        i += 1
+    out
+
+fn num(j: Json) -> f64:
+    j.as_f64().unwrap()
+
+fn vector(j: Json) -> List[f64]:
+    [for x in list(j) => num(x)]
+
+fn field(c: &Json, key: string) -> Json:
+    c.get(key).unwrap()
+
+fn matrix(j: Json) -> Matrix[f64]:
+    rows := [for r in list(j) => vector(r)]
+    Matrix::from_rows(&rows)
+
+fn largest(xs: &List[f64]) -> f64:
+    let big = 1.0
+    for x in xs:
+        if x.abs() > big:
+            big = x.abs()
+    big
+
+# |got − want| ≤ tol · max(1, max |want|), element by element.
+fn assert_close(got: &List[f64], want: &List[f64], tol: f64, what: string) -> void:
+    assert(got.len() == want.len(), reason="$what: ${got.len()} values, NumPy ${want.len()}")
+    bound := tol * largest(want)
+    for k in 0..want.len():
+        assert((got[k] - want[k]).abs() <= bound, reason="$what[$k] = ${got[k]}, NumPy ${want[k]}")
+
+fn assert_matrix(got: &Matrix[f64], want: &Matrix[f64], tol: f64, what: string) -> void:
+    assert(got.rows() == want.rows() && got.cols() == want.cols(), reason="$what: shape")
+    assert_close(&got.to_list(), &want.to_list(), tol, what)
+
+fn identity_error(q: &Matrix[f64]) -> f64:
+    # max |QᵀQ − I|
+    g := q.transpose().matmul(q)
+    let worst = 0.0
+    for i in 0..g.rows():
+        for j in 0..g.cols():
+            want := if i == j: 1.0 else: 0.0
+            worst = worst.max((g.get(i, j) - want).abs())
+    worst
+
+it("solve, det and inv"):
+    for c in cases!("solve"):
+        x := solve(&matrix(field(&c, "a")), &vector(field(&c, "b"))).unwrap()
+        assert_close(&x, &vector(field(&c, "x")), 1.0e-12, "solve")
+    for c in cases!("det"):
+        got := det(&matrix(field(&c, "a")))
+        want := num(field(&c, "det"))
+        assert((got - want).abs() <= 1.0e-12 * want.abs().max(1.0), reason="det $got, NumPy $want")
+    for c in cases!("inv"):
+        assert_matrix(
+            &inv(&matrix(field(&c, "a"))).unwrap(),
+            &matrix(field(&c, "inv")),
+            1.0e-12,
+            "inv",
+        )
+
+it("lu matches SciPy's P, L and U"):
+    for c in cases!("lu"):
+        f := lu(&matrix(field(&c, "a")))
+        assert_matrix(&f.p(), &matrix(field(&c, "p")), 0.0, "P")
+        assert_matrix(&f.l(), &matrix(field(&c, "l")), 1.0e-14, "L")
+        assert_matrix(&f.u(), &matrix(field(&c, "u")), 1.0e-14, "U")
+
+it("cholesky"):
+    for c in cases!("cholesky"):
+        assert_matrix(
+            &cholesky(&matrix(field(&c, "a"))).unwrap(),
+            &matrix(field(&c, "l")),
+            1.0e-14,
+            "L",
+        )
+
+it("qr matches NumPy up to the rank"):
+    for c in cases!("qr"):
+        a := matrix(field(&c, "a"))
+        f := qr(&a)
+        want_q := matrix(field(&c, "q"))
+        want_r := matrix(field(&c, "r"))
+        assert_matrix(&f.q.matmul(&f.r), &a, 1.0e-14, "QR")
+        assert(identity_error(&f.q) <= 1.0e-14, reason="Q has orthonormal columns")
+        # Past a zero on R's diagonal the reflections act on rounding
+        # noise, so only the leading part is NumPy's.
+        let rank = 0
+        while rank < want_r.rows() && want_r.get(rank, rank).abs() > 1.0e-10:
+            rank += 1
+        for i in 0..rank:
+            assert_close(&f.r.row(i), &want_r.row(i), 1.0e-13, "R row $i")
+            assert_close(&f.q.column(i), &want_q.column(i), 1.0e-13, "Q column $i")
+
+it("eigh: NumPy's values, and A·V = V·Λ"):
+    for c in cases!("eigh"):
+        a := matrix(field(&c, "a"))
+        e := eigh(&a).unwrap()
+        assert_close(&e.values, &vector(field(&c, "values")), 1.0e-13, "values")
+        assert(identity_error(&e.vectors) <= 1.0e-13, reason="orthonormal vectors")
+        av := a.matmul(&e.vectors)
+        vl := e.vectors.matmul(&Matrix::diagonal(&e.values))
+        assert_matrix(&av, &vl, 1.0e-13, "A·V")
+
+it("eigvals of general matrices"):
+    for c in cases!("eigvals"):
+        let got: List[Complex[f64]] = eigvals(&matrix(field(&c, "a"))).unwrap()
+        let want: List[Complex[f64]] = [for p in list(field(&c, "values")) => Complex::new(
+            num(p.at(0).unwrap()),
+            num(p.at(1).unwrap()),
+        )]
+        assert(got.len() == want.len())
+        # Match each of NumPy's to the nearest unused one of ours.
+        let mut used = [for _ in got => false]
+        for w in want:
+            let best = 0
+            let gap = 1.0 / 0.0
+            for k in 0..got.len():
+                let diff: Complex[f64] = got[k] - w
+                d := diff.abs()
+                if !used[k] && d < gap:
+                    best = k
+                    gap = d
+            used[best] = true
+            assert(
+                gap <= 1.0e-10 * w.abs().max(1.0),
+                reason="eigenvalue ${w.re} + ${w.im}i: nearest is ${got[best].re} + ${got[best].im}i",
+            )
+
+it("svd: NumPy's values, and U·S·Vᵀ = A"):
+    for c in cases!("svd"):
+        a := matrix(field(&c, "a"))
+        d := svd(&a).unwrap()
+        assert_close(&d.s, &vector(field(&c, "s")), 1.0e-14, "s")
+        assert(identity_error(&d.u) <= 1.0e-14, reason="U has orthonormal columns")
+        assert(identity_error(&d.vt.transpose()) <= 1.0e-14, reason="V has orthonormal columns")
+        assert_matrix(&d.u.matmul(&Matrix::diagonal(&d.s)).matmul(&d.vt), &a, 1.0e-14, "U·S·Vᵀ")
+
+it("lstsq, pinv and matrix_rank"):
+    for c in cases!("lstsq"):
+        f := lstsq(&matrix(field(&c, "a")), &vector(field(&c, "b"))).unwrap()
+        assert_close(&f.solution, &vector(field(&c, "x")), 1.0e-12, "x")
+        assert_close(&f.singular_values, &vector(field(&c, "s")), 1.0e-14, "s")
+        assert_equal(f.rank, usize(num(field(&c, "rank"))))
+        assert_close(&[f.residual], &[num(field(&c, "residual"))], 1.0e-12, "residual")
+    for c in cases!("pinv"):
+        assert_matrix(
+            &pinv(&matrix(field(&c, "a"))).unwrap(),
+            &matrix(field(&c, "pinv")),
+            1.0e-12,
+            "pinv",
+        )
+    for c in cases!("rank"):
+        assert_equal(matrix_rank(&matrix(field(&c, "a"))).unwrap(), usize(num(field(&c, "rank"))))
+
+it("norms, cond and matrix_power"):
+    for c in cases!("norms"):
+        a := matrix(field(&c, "a"))
+        assert_close(
+            &[norm_fro(&a), norm_1(&a), norm_inf(&a), norm_2(&a).unwrap()],
+            &[
+                num(field(&c, "fro")),
+                num(field(&c, "one")),
+                num(field(&c, "inf")),
+                num(field(&c, "two")),
+            ],
+            1.0e-14,
+            "norms",
+        )
+        if a.is_square():
+            want := num(field(&c, "cond"))
+            assert_close(&[cond(&a).unwrap() / want], &[1.0], 1.0e-12, "cond")
+    for c in cases!("power"):
+        a := matrix(field(&c, "a"))
+        k := i64(num(field(&c, "k")))
+        assert_matrix(&matrix_power(&a, k).unwrap(), &matrix(field(&c, "power")), 1.0e-12, "A^$k")

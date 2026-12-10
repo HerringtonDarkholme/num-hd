@@ -1,4 +1,5 @@
 use dep.fft.{Complex, Fft, Planner, RealFft, zeros}
+use dep.linalg.{Matrix, eigh, eigvals, inv, qr, solve, svd}
 use dep.ndarray.{Array, arange}
 use std.collections.UniqList
 use std.simd.Simd
@@ -178,9 +179,31 @@ fn ndarray_bench() -> void $ Clock + Console:
         w.get(&[1, 0]).re
     best("nd fft axis 0       ", 5, along_0)
 
+# n × n f64, diagonally dominant so every routine has an easy job: the
+# same matrix as vs_numpy.py builds.
+fn linalg_bench() -> void $ Clock + Console:
+    n := 200
+    a := Matrix::from_list(
+        n,
+        n,
+        [for k in 0..n * n => f64((k / n * 7 + k % n * 13) % 23) * 0.1
+        - 1.1
+        + (if k / n == k % n: f64(n) else: 0.0)]
+    )
+    sym := a + a.transpose()
+    b := [for i in 0..n => f64(i % 5)]
+    best("la matmul 200       ", 7, fn(): a.matmul(&a).get(1, 2))
+    best("la solve 200        ", 7, fn(): solve(&a, &b).unwrap()[3])
+    best("la inv 200          ", 5, fn(): inv(&a).unwrap().get(1, 2))
+    best("la qr 200           ", 5, fn(): qr(&a).r.get(1, 2))
+    best("la eigh 200         ", 3, fn(): eigh(&sym).unwrap().values[3])
+    best("la eigvals 200      ", 3, fn(): eigvals(&a).unwrap()[3].re)
+    best("la svd 200          ", 3, fn(): svd(&a).unwrap().s[3])
+
 pub fn main() -> void $ Clock + Console:
     fft_bench()
     ndarray_bench()
+    linalg_bench()
     n := 10_000_000
     x := [for i in 0..n => f64(i % 1000) * 0.001]
     ux := UniqList::from_list(x)

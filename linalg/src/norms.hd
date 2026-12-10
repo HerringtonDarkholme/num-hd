@@ -1,0 +1,76 @@
+## Matrix norms, the condition number and integer powers.
+
+use dep.complex.Real
+use std.contract.require
+use pkg.lu.inv
+use pkg.matrix.{LinalgError, Matrix}
+use pkg.svd.svdvals
+
+## The Frobenius norm, √(Σ aᵢⱼ²), scaled so the squares don't overflow.
+pub fn norm_fro[T < Real](a: &Matrix[T]) -> T:
+    data := a.to_list()
+    let big = T::zero()
+    for v in data:
+        if v.abs() > big:
+            big = v.abs()
+    if big == T::zero():
+        return big
+    let sum = T::zero()
+    for v in data:
+        r := v / big
+        sum = sum + r * r
+    big * sum.sqrt()
+
+## The largest column sum of absolute values (NumPy's `norm(a, 1)`).
+pub fn norm_1[T < Real](a: &Matrix[T]) -> T:
+    let best = T::zero()
+    for j in 0..a.cols():
+        let s = T::zero()
+        for i in 0..a.rows():
+            s = s + a.get(i, j).abs()
+        if s > best:
+            best = s
+    best
+
+## The largest row sum of absolute values (NumPy's `norm(a, inf)`).
+pub fn norm_inf[T < Real](a: &Matrix[T]) -> T:
+    let best = T::zero()
+    for i in 0..a.rows():
+        let s = T::zero()
+        for j in 0..a.cols():
+            s = s + a.get(i, j).abs()
+        if s > best:
+            best = s
+    best
+
+## The spectral norm: the largest singular value (NumPy's `norm(a, 2)`).
+pub fn norm_2[T < Real](a: &Matrix[T]) -> Result[T, LinalgError]:
+    s := svdvals(a)?
+    .Ok(if s.len() == 0: T::zero() else: s[0])
+
+## The 2-norm condition number σ_max / σ_min; ∞ for a singular matrix.
+pub fn cond[T < Real](a: &Matrix[T]) -> Result[T, LinalgError]:
+    s := svdvals(a)?
+    if s.len() == 0:
+        return .Ok(T::zero())
+    low := s[s.len() - 1]
+    if low == T::zero():
+        return .Ok(T::one() / T::zero())
+    .Ok(s[0] / low)
+
+## `A^k` by repeated squaring; a negative `k` inverts first.
+pub fn matrix_power[T < Real](a: &Matrix[T], k: i64) -> Result[Matrix[T], LinalgError]:
+    require("square"):
+        a.is_square()
+    let base: Matrix[T] = if k < 0: inv(a)? else: *a
+    let e = if k < 0: -k else: k
+    let result = Matrix::identity(a.rows())
+    let first = true
+    while e > 0:
+        if e % 2 == 1:
+            result = if first: base else: result.matmul(&base)
+            first = false
+        e = e / 2
+        if e > 0:
+            base = base.matmul(&base)
+    .Ok(result)

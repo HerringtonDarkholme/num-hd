@@ -5,7 +5,7 @@ the jobs NumPy, SciPy and pandas do in Python, one package each.
 
 | Tier | Packages | Python counterparts | Status |
 |---|---|---|---|
-| Foundation | `complex`, `ndarray`, `random`, `special`, `fft`, `linalg` | `complex`, `numpy.ndarray`, `numpy.random`, `scipy.special`, `scipy.fft`, `scipy.linalg` | `complex` done; `fft` done (plans, mixed radix and Bluestein, real FFT, norms); `ndarray` done (views, broadcasting, reductions, lane kernels); `special` done (gamma family, erf, incomplete gamma/beta, Bessel I and J); the rest not started |
+| Foundation | `complex`, `ndarray`, `random`, `special`, `fft`, `linalg` | `complex`, `numpy.ndarray`, `numpy.random`, `scipy.special`, `scipy.fft`, `scipy.linalg` | `complex` done; `fft` done (plans, mixed radix and Bluestein, real FFT, norms); `ndarray` done (views, broadcasting, reductions, lane kernels); `special` done (gamma family, erf, incomplete gamma/beta, Bessel I and J); `linalg` done (LU, Cholesky, QR, least squares, eigenvalues, SVD); the rest not started |
 | Algorithms | `poly`, `signal`, `stats`, `optimize`, `integrate`, `interpolate`, `ndimage`, `spatial`, `sparse`, `cluster` | `numpy.polynomial` and the matching `scipy.*` modules | not started |
 | Data | `frame` | pandas (designed after Polars) | not started |
 

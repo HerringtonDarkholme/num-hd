@@ -72,3 +72,15 @@ ms,r=best(lambda: np.fft.fft(z,axis=1), 5); print(f"nd fft axis 1 numpy {ms:8.3f
 ms,r=best(lambda: sf.fft(z,axis=1), 5); print(f"nd fft axis 1 scipy {ms:8.3f} ms  {r[0,1].real}")
 ms,r=best(lambda: np.fft.fft(z,axis=0), 5); print(f"nd fft axis 0 numpy {ms:8.3f} ms  {r[1,0].real}")
 ms,r=best(lambda: sf.fft(z,axis=0), 5); print(f"nd fft axis 0 scipy {ms:8.3f} ms  {r[1,0].real}")
+# linalg: 200 x 200, diagonally dominant (the same matrix as main.hd).
+n=200
+k=np.arange(n*n); a=((k//n*7 + k%n*13)%23)*0.1-1.1; a=a.reshape(n,n)+n*np.eye(n)
+sym=a+a.T; bb=(np.arange(n)%5).astype(float)
+ms,r=best(lambda: a@a, 7); print(f"la matmul 200       {ms:8.3f} ms  {r[1,2]}")
+ms,r=best(lambda: np.linalg.solve(a,bb), 7); print(f"la solve 200        {ms:8.3f} ms  {r[3]}")
+ms,r=best(lambda: np.linalg.inv(a), 5); print(f"la inv 200          {ms:8.3f} ms  {r[1,2]}")
+ms,r=best(lambda: np.linalg.qr(a)[1], 5); print(f"la qr 200           {ms:8.3f} ms  {r[1,2]}")
+ms,r=best(lambda: np.linalg.eigvalsh(sym), 3); print(f"la eigh 200 (vals)  {ms:8.3f} ms  {r[3]}")
+ms,r=best(lambda: np.linalg.eigh(sym)[0], 3); print(f"la eigh 200         {ms:8.3f} ms  {r[3]}")
+ms,r=best(lambda: np.linalg.eigvals(a), 3); print(f"la eigvals 200      {ms:8.3f} ms  {sorted(r, key=lambda z: z.real)[3].real}")
+ms,r=best(lambda: np.linalg.svd(a)[1], 3); print(f"la svd 200          {ms:8.3f} ms  {r[3]}")

@@ -5,10 +5,15 @@ Python, as one workspace of small packages that each stand alone and are
 released on their own.
 
 Research behind it, with sources: [research/fft.md](research/fft.md) (how
-rustfft, realfft, gonum, numpy/scipy and JS libraries design FFTs) and
+rustfft, realfft, gonum, numpy/scipy and JS libraries design FFTs),
 [research/dsp.md](research/dsp.md) (filters, convolution, resampling,
-loudness across the same ecosystems). The other packages have no research
-notes yet; each gets them before its design is settled.
+loudness across the same ecosystems),
+[research/ndarray.md](research/ndarray.md) (NumPy, Rust's ndarray and
+Julia's arrays), [research/special.md](research/special.md) (Cephes,
+Boost.Math, SciPy and statrs) and [research/linalg.md](research/linalg.md)
+(LAPACK through NumPy and SciPy, nalgebra, faer, gonum, JAMA). The other
+packages have no research notes yet; each gets them before its design is
+settled.
 
 ## Packages
 
@@ -28,7 +33,7 @@ package.
 | Foundation | `random` | seeded generators (PCG64), distribution sampling; state is a value | `numpy.random` | not started |
 | Foundation | `special` | gamma, beta, erf, Bessel, incomplete gamma/beta, ... | `scipy.special` | done: gamma family, erf and inverses, incomplete gamma/beta, I₀ I₁ J₀ J₁, logistic; f64 only |
 | Foundation | `fft` | complex and real FFT, plans; later DCT/DST | `scipy.fft`, `numpy.fft` | done: plans, mixed radix 2/3/4/5, Bluestein, real FFT, norms; no SIMD path yet |
-| Foundation | `linalg` | dense linear algebra on buffers with shape and stride | `scipy.linalg`, `numpy.linalg` | not started |
+| Foundation | `linalg` | dense linear algebra on buffers with shape and stride | `scipy.linalg`, `numpy.linalg` | done: `Matrix[T]`, LU, Cholesky, QR, least squares, symmetric eigen, general eigenvalues, SVD, pinv, norms; real matrices only |
 | Algorithms | `poly` | polynomials in several bases: evaluate, fit, roots | `numpy.polynomial` | not started |
 | Algorithms | `signal` | filter design and filtering, convolution, windows, resampling, STFT | `scipy.signal` | not started; first after `fft` |
 | Algorithms | `stats` | descriptive statistics, distributions, tests | `scipy.stats` | not started |
@@ -275,6 +280,50 @@ expit, logit, logsumexp
   incomplete integrals. `stats` will need the incomplete-gamma and
   incomplete-beta inverses for quantiles.
 
+### `linalg`: what was built
+
+```
+Matrix[T]: from_list, from_rows, zeros, identity, diagonal, get/set, row,
+           column, transpose, matmul, matvec, trace, map, + − ·scalar
+lu → Lu (l, u, p, order, det, slogdet, solve, solve_matrix, is_singular)
+solve, det, slogdet, inv, cholesky, solve_triangular
+qr → Qr (q, r)                         reduced, NumPy's signs
+eigh → Eigh (values, vectors), eigvalsh, eigvals → List[Complex[T]]
+svd → Svd (u, s, vt), svdvals, lstsq → Lstsq, pinv, matrix_rank
+norm_fro, norm_1, norm_inf, norm_2, cond, matrix_power
+```
+
+- **`Matrix[T]` is its own type**, row-major and contiguous, generic
+  over `Real` (f32 and f64). It is not an `ndarray` view, since kernels
+  don't depend on `ndarray`. That departs from this table's "buffers with
+  shape and stride": an `Array` is copied in with `to_standard()`. A
+  strided entry point waits until a profile asks for it.
+- **Same answers as NumPy and SciPy where they are unique.** LU pivots
+  as `getrf` does, so `P`, `L` and `U` match SciPy's `lu`. QR reflects as
+  `geqrf` does, so `Q` and `R` match NumPy's up to the rank. Eigenvalues
+  and singular values match to 1e-13–1e-14. Vectors that are unique only
+  up to sign are tested by `A·V = V·Λ`, `U·S·Vᵀ = A` and
+  orthonormality, on 450 random shapes in f32 and f64, rank-deficient
+  ones included.
+- **Errors:** a wrong shape fails a `require`. `Singular`,
+  `NotPositiveDefinite` and `NoConvergence` come back as `LinalgError`.
+  `lu` never fails: `is_singular()` reports a zero pivot, as `getrf`'s
+  `info` does.
+- **Algorithms are the textbook unblocked ones**, because hd's
+  per-element cost, not memory traffic, is the limit. They are LAPACK's
+  LU and Householder QR; EISPACK's `tred2`/`tql2` and
+  `balanc`/`orthes`/`hqr` by way of JAMA; and one-sided Jacobi for the
+  SVD, chosen for accuracy and simplicity over speed. The property tests
+  found two bugs in the transcribed `hqr`: one is JAMA's, one came from
+  the transcription. Both are written up in research/linalg.md.
+- **One cutoff** for rank, `lstsq` and `pinv`: `max(m, n)·ε·σ_max`,
+  NumPy's for the first two. NumPy's `pinv` defaults to `1e-15·σ_max`,
+  which means nothing in f32.
+- **Not built:** complex matrices, eigenvectors of general matrices,
+  Schur/QZ, `expm`/`sqrtm`, banded and structured solvers, LDLᵀ, stacks
+  of matrices, blocked or SIMD kernels. `poly`'s roots need only
+  `eigvals`.
+
 ## Principles
 
 **One API per job.** Python has three FFT modules (`numpy.fft`,
@@ -367,6 +416,19 @@ against `numpy.fft.fft(z, axis=k)` / `scipy.fft.fft`.
 | FFT along axis 1 | 2.8 (SciPy 2.7) | 9.4 | pocketfft 3.4x faster |
 | FFT along axis 0 | 7.2 (SciPy 6.6) | 19.4 | pocketfft 2.7–2.9x faster |
 
+`linalg` on a 200 × 200 f64 matrix (ms per call). NumPy calls Apple
+Accelerate's LAPACK; the times are the same with one thread.
+
+| Operation | NumPy | hd (`linalg`) | Result |
+|---|---|---|---|
+| `a @ a` | 0.05 | 6.4 | BLAS 125x faster |
+| `solve` | 0.12 | 3.6 | 30x |
+| `inv` | 0.22 | 9.8 | 45x |
+| `qr` | 0.59 | 8.7 | 15x |
+| `eigh` (values and vectors) | 1.3–1.5 | 8.2 | 6x |
+| `eigvals` | 1.8–2.4 | 10.3 | 4–6x |
+| `svd` | 2.3–2.6 | 117 | 50x: Jacobi does several times LAPACK's flops |
+
 What this says:
 
 - **hd wins whenever NumPy has to go through Python:** small arrays, many
@@ -388,6 +450,11 @@ What this says:
   and wasm SIMD has two lanes. Reductions are 2–5x slower. In code that
   calls NumPy from Python per small array, hd wins, as the 64-element row
   shows.
+- **linalg:** hd runs about 0.8 ns per multiply-add, the same generic or
+  hand-written for f64. That is 4–6x behind LAPACK on the iterative
+  eigenvalue codes and 15–125x behind on the BLAS-3-shaped ones (matmul,
+  inverse, LU). A faster SVD needs Golub–Kahan bidiagonalization. For
+  real speed, the plan in "Build order" stands: bind a native LAPACK.
 - **FFT:** per call, hd is level with NumPy at 1024 points, because NumPy
   pays Python's call overhead. Kernel against kernel, pocketfft is about 2x
   faster, from SIMD. In a loop of many small transforms driven from Python,

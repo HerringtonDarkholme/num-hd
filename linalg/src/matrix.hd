@@ -1,0 +1,175 @@
+## The dense matrix: a row-major buffer with its number of rows and
+## columns, its products, and element-wise arithmetic.
+
+use dep.complex.Real
+use std.contract.require
+use std.ops.{Add, Mul, Sub}
+
+## Why a factorization or solve failed. A wrong shape is a `require`
+## failure instead: that is a caller's bug, these are properties of the
+## numbers.
+@derive(Eq, Debug)
+pub enum LinalgError:
+    ## A zero pivot: the matrix has no inverse.
+    Singular
+    ## Cholesky met a pivot ≤ 0.
+    NotPositiveDefinite
+    ## An iteration (eigenvalues, SVD) ran past its limit.
+    NoConvergence
+
+## An `rows × cols` matrix of `T`, stored row by row.
+@derive(Eq, Debug)
+pub struct Matrix[T < Real]:
+    rows: usize
+    cols: usize
+    data: List[T]
+
+impl[T < Real] Matrix[T]:
+    ## The matrix whose rows are `data` read `cols` at a time.
+    pub fn from_list(rows: usize, cols: usize, data: List[T]) -> Matrix[T]:
+        n := data.len()
+        require("data holds rows × cols elements"):
+            n == rows * cols
+        Matrix { rows, cols, data }
+
+    ## The matrix with these rows, all of one length.
+    pub fn from_rows(rows: &List[List[T]]) -> Matrix[T]:
+        cols := if rows.len() == 0: 0 else: rows[0].len()
+        let mut data: List[T] = []
+        for r in rows:
+            require("every row has the same length"):
+                r.len() == cols
+            for v in r:
+                data.push(v)
+        Matrix { rows: rows.len(), cols, data }
+
+    pub fn zeros(rows: usize, cols: usize) -> Matrix[T]:
+        Matrix { rows, cols, data: [for _ in 0..rows * cols => T::zero()] }
+
+    pub fn identity(n: usize) -> Matrix[T]:
+        Matrix::diagonal(&[for _ in 0..n => T::one()])
+
+    ## The square matrix with `values` on its diagonal.
+    pub fn diagonal(values: &List[T]) -> Matrix[T]:
+        n := values.len()
+        let mut m = Matrix::zeros(n, n)
+        for i in 0..n:
+            m.data[i * n + i] = values[i]
+        m
+
+    pub fn rows(&self) -> usize:
+        self.rows
+
+    pub fn cols(&self) -> usize:
+        self.cols
+
+    pub fn is_square(&self) -> bool:
+        self.rows == self.cols
+
+    pub fn get(&self, i: usize, j: usize) -> T:
+        require("the element exists"):
+            i < self.rows && j < self.cols
+        self.data[i * self.cols + j]
+
+    pub fn set(&mut self, i: usize, j: usize, value: T) -> void:
+        require("the element exists"):
+            i < self.rows && j < self.cols
+        self.data[i * self.cols + j] = value
+
+    ## The elements row by row.
+    pub fn to_list(&self) -> List[T]:
+        self.data
+
+    pub fn row(&self, i: usize) -> List[T]:
+        require("the row exists"):
+            i < self.rows
+        [for j in 0..self.cols => self.data[i * self.cols + j]]
+
+    pub fn column(&self, j: usize) -> List[T]:
+        require("the column exists"):
+            j < self.cols
+        [for i in 0..self.rows => self.data[i * self.cols + j]]
+
+    pub fn transpose(&self) -> Matrix[T]:
+        let mut out: List[T] = []
+        out.reserve(self.data.len())
+        for j in 0..self.cols:
+            for i in 0..self.rows:
+                out.push(self.data[i * self.cols + j])
+        Matrix { rows: self.cols, cols: self.rows, data: out }
+
+    ## The matrix product `self · other`. (`*` is element-wise.)
+    pub fn matmul(&self, other: &Matrix[T]) -> Matrix[T]:
+        require("inner dimensions agree"):
+            self.cols == other.rows
+        m := self.rows
+        k := self.cols
+        n := other.cols
+        let mut out = [for _ in 0..m * n => T::zero()]
+        # i-k-j order: the inner loop runs along rows of both.
+        for i in 0..m:
+            for p in 0..k:
+                a := self.data[i * k + p]
+                if a != T::zero():
+                    for j in 0..n:
+                        out[i * n + j] = out[i * n + j] + a * other.data[p * n + j]
+        Matrix { rows: m, cols: n, data: out }
+
+    ## The product with a column vector.
+    pub fn matvec(&self, x: &List[T]) -> List[T]:
+        require("x has one entry per column"):
+            x.len() == self.cols
+        let mut out: List[T] = []
+        for i in 0..self.rows:
+            let s = T::zero()
+            for j in 0..self.cols:
+                s = s + self.data[i * self.cols + j] * x[j]
+            out.push(s)
+        out
+
+    ## The sum of the diagonal.
+    pub fn trace(&self) -> T:
+        require("square"):
+            self.rows == self.cols
+        let s = T::zero()
+        for i in 0..self.rows:
+            s = s + self.data[i * self.cols + i]
+        s
+
+    ## `f` of each element.
+    pub fn map(&self, f: fn(T) -> T) -> Matrix[T]:
+        Matrix { rows: self.rows, cols: self.cols, data: [for v in self.data => f(v)] }
+
+impl[T < Real] Add for Matrix[T]:
+    type Out = Matrix[T]
+    fn add(self, rhs: Matrix[T]) -> Matrix[T]:
+        require("same shape"):
+            self.rows == rhs.rows && self.cols == rhs.cols
+        Matrix {
+            rows: self.rows,
+            cols: self.cols,
+            data: [for k in 0..self.data.len() => self.data[k] + rhs.data[k]],
+        }
+
+impl[T < Real] Sub for Matrix[T]:
+    type Out = Matrix[T]
+    fn sub(self, rhs: Matrix[T]) -> Matrix[T]:
+        require("same shape"):
+            self.rows == rhs.rows && self.cols == rhs.cols
+        Matrix {
+            rows: self.rows,
+            cols: self.cols,
+            data: [for k in 0..self.data.len() => self.data[k] - rhs.data[k]],
+        }
+
+impl[T < Real] Mul[T] for Matrix[T]:
+    type Out = Matrix[T]
+    fn mul(self, rhs: T) -> Matrix[T]:
+        Matrix { rows: self.rows, cols: self.cols, data: [for v in self.data => v * rhs] }
+
+## The machine epsilon of `T`: 2⁻⁵² for f64, 2⁻²³ for f32.
+pub fn epsilon[T < Real]() -> T:
+    if T::from_f64(1.0 + 1.0e-10).to_f64() == 1.0:
+        T::from_f64(1.1920928955078125e-7)
+    else:
+        T::from_f64(2.220446049250313e-16)

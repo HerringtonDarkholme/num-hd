@@ -1,0 +1,105 @@
+## QR by Householder reflections, and least squares.
+
+use dep.complex.Real
+use std.contract.require
+use pkg.matrix.Matrix
+
+## `A = Q·R` in NumPy's reduced form: for `A` m × n with k = min(m, n),
+## `Q` is m × k with orthonormal columns and `R` is k × n upper
+## triangular.
+pub struct Qr[T < Real]:
+    pub q: Matrix[T]
+    pub r: Matrix[T]
+
+## The QR factorization. The reflections follow LAPACK's `geqrf`, so the
+## signs of `R`'s diagonal match NumPy's and SciPy's.
+pub fn qr[T < Real](a: &Matrix[T]) -> Qr[T]:
+    m := a.rows()
+    n := a.cols()
+    k := if m < n: m else: n
+    let mut w = a.to_list()
+    let mut taus: List[T] = []
+    for c in 0..k:
+        # The reflection H = I − τ v vᵀ, v = (1, w[c+1.., c]), that maps
+        # column c below the diagonal to (β, 0, …, 0).
+        alpha := w[c * n + c]
+        let tail = T::zero()
+        for i in c + 1..m:
+            tail = tail + w[i * n + c] * w[i * n + c]
+        if tail == T::zero():
+            taus.push(T::zero())
+            continue
+        let beta = hypot(alpha, tail.sqrt())
+        if alpha >= T::zero():
+            beta = -beta
+        tau := (beta - alpha) / beta
+        scale := T::one() / (alpha - beta)
+        for i in c + 1..m:
+            w[i * n + c] = w[i * n + c] * scale
+        w[c * n + c] = beta
+        taus.push(tau)
+        for j in c + 1..n:
+            let s = w[c * n + j]
+            for i in c + 1..m:
+                s = s + w[i * n + c] * w[i * n + j]
+            s = s * tau
+            w[c * n + j] = w[c * n + j] - s
+            for i in c + 1..m:
+                w[i * n + j] = w[i * n + j] - s * w[i * n + c]
+    # Q's k columns: apply H₀ ⋯ H_{k−1} to the first k columns of I, last
+    # reflection first, as LAPACK's `orgqr`.
+    let mut q = [for idx in 0..m * k => if idx / k == idx % k: T::one() else: T::zero()]
+    let c = k
+    while c > 0:
+        c -= 1
+        tau := taus[c]
+        if tau == T::zero():
+            continue
+        for j in c..k:
+            let s = q[c * k + j]
+            for i in c + 1..m:
+                s = s + w[i * n + c] * q[i * k + j]
+            s = s * tau
+            q[c * k + j] = q[c * k + j] - s
+            for i in c + 1..m:
+                q[i * k + j] = q[i * k + j] - s * w[i * n + c]
+    r := [for idx in 0..k * n => if idx / n <= idx % n: w[idx] else: T::zero()]
+    Qr { q: Matrix::from_list(m, k, q), r: Matrix::from_list(k, n, r) }
+
+## `x` with `T·x = b` for triangular `T`: lower when `lower`, else upper.
+## A zero on the diagonal gives ±∞ or NaN, as SciPy's `solve_triangular`
+## raises on: check `T` first when that matters.
+pub fn solve_triangular[T < Real](t: &Matrix[T], b: &List[T], lower: bool) -> List[T]:
+    require("square"):
+        t.is_square()
+    n := t.rows()
+    require("b has one entry per row"):
+        b.len() == n
+    let mut x = *b
+    data := t.to_list()
+    if lower:
+        for i in 0..n:
+            let s = x[i]
+            for j in 0..i:
+                s = s - data[i * n + j] * x[j]
+            x[i] = s / data[i * n + i]
+    else:
+        let i = n
+        while i > 0:
+            i -= 1
+            let s = x[i]
+            for j in i + 1..n:
+                s = s - data[i * n + j] * x[j]
+            x[i] = s / data[i * n + i]
+    x
+
+## √(a² + b²) without overflow or underflow in the squares.
+pub fn hypot[T < Real](a: T, b: T) -> T:
+    x := a.abs()
+    y := b.abs()
+    big := if x > y: x else: y
+    small := if x > y: y else: x
+    if big == T::zero():
+        return big
+    r := small / big
+    big * (T::one() + r * r).sqrt()

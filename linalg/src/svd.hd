@@ -1,0 +1,233 @@
+## The singular value decomposition, and what it gives: least squares,
+## pseudo-inverse, rank, the 2-norm and condition number.
+
+use dep.complex.Real
+use std.contract.require
+use pkg.matrix.{LinalgError, Matrix, epsilon}
+
+MAX_SWEEPS := 60
+
+## `A = U·diag(s)·Vᵀ` in NumPy's reduced form: for `A` m × n with
+## k = min(m, n), `u` is m × k, `s` has k values in descending order,
+## and `vt` is k × n. The columns of `u` and rows of `vt` are
+## orthonormal. Singular vectors are unique only up to sign (and within
+## repeated values), so they need not match NumPy's.
+pub struct Svd[T < Real]:
+    pub u: Matrix[T]
+    pub s: List[T]
+    pub vt: Matrix[T]
+
+## The SVD, by one-sided Jacobi rotations (Hestenes): rotate pairs of
+## columns until all are orthogonal. Slower than LAPACK's
+## bidiagonalization for large matrices, and accurate to high relative
+## precision even for the small singular values.
+pub fn svd[T < Real](a: &Matrix[T]) -> Result[Svd[T], LinalgError]:
+    m := a.rows()
+    n := a.cols()
+    if m < n:
+        # Aᵀ = V·S·Uᵀ.
+        t := svd(&a.transpose())?
+        return .Ok(Svd { u: t.vt.transpose(), s: t.s, vt: t.u.transpose() })
+    # m ≥ n. Work on the rows of W = Aᵀ (the columns of A), so that each
+    # rotation runs along contiguous memory.
+    let mut w = a.transpose().to_list()
+    let mut v = [for idx in 0..n * n => if idx / n == idx % n: T::one() else: T::zero()]
+    eps := epsilon::[T]()
+    let sweeps = 0
+    let rotated = true
+    while rotated:
+        rotated = false
+        sweeps += 1
+        if sweeps > MAX_SWEEPS:
+            return .Err(.NoConvergence)
+        for p in 0..n:
+            for q in p + 1..n:
+                let alpha = T::zero()
+                let beta = T::zero()
+                let gamma = T::zero()
+                for i in 0..m:
+                    x := w[p * m + i]
+                    y := w[q * m + i]
+                    alpha = alpha + x * x
+                    beta = beta + y * y
+                    gamma = gamma + x * y
+                if gamma == T::zero() || gamma.abs() <= eps * (alpha * beta).sqrt():
+                    continue
+                rotated = true
+                zeta := (beta - alpha) / (gamma + gamma)
+                let t = T::one() / (zeta.abs() + (T::one() + zeta * zeta).sqrt())
+                if zeta < T::zero():
+                    t = -t
+                c := T::one() / (T::one() + t * t).sqrt()
+                s := c * t
+                for i in 0..m:
+                    x := w[p * m + i]
+                    y := w[q * m + i]
+                    w[p * m + i] = c * x - s * y
+                    w[q * m + i] = s * x + c * y
+                for i in 0..n:
+                    x := v[p * n + i]
+                    y := v[q * n + i]
+                    v[p * n + i] = c * x - s * y
+                    v[q * n + i] = s * x + c * y
+    # Singular values are the row norms of W; sort descending.
+    norms := [for p in 0..n => row_norm(&w, p, m)]
+    let mut order = [for p in 0..n => p]
+    for i in 0..n:
+        let best = i
+        for j in i + 1..n:
+            if norms[order[j]] > norms[order[best]]:
+                best = j
+        t := order[i]
+        order[i] = order[best]
+        order[best] = t
+    s := [for i in 0..n => norms[order[i]]]
+    # Rows of Uᵀ: the rows of W over their norms. A zero singular value
+    # leaves its row to be completed to an orthonormal set.
+    let mut ut = [for _ in 0..n * m => T::zero()]
+    tiny := if n == 0: T::zero() else: s[0] * eps * T::from_f64(f64(m))
+    let done = 0
+    for i in 0..n:
+        if s[i] > tiny && s[i] > T::zero():
+            src := order[i]
+            for k in 0..m:
+                ut[i * m + k] = w[src * m + k] / s[i]
+            done += 1
+    complete_rows(&mut ut, done, n, m)
+    let mut vt: List[T] = []
+    vt.reserve(n * n)
+    for i in 0..n:
+        src := order[i]
+        for k in 0..n:
+            vt.push(v[src * n + k])
+    .Ok(Svd { u: Matrix::from_list(n, m, ut).transpose(), s, vt: Matrix::from_list(n, n, vt) })
+
+## The singular values alone, descending (NumPy's `svd(compute_uv=False)`
+## and `svdvals`).
+pub fn svdvals[T < Real](a: &Matrix[T]) -> Result[List[T], LinalgError]:
+    .Ok(svd(a)?.s)
+
+## The default cutoff below which a singular value counts as zero:
+## NumPy's `max(m, n)·ε·σ_max`.
+pub fn default_tolerance[T < Real](rows: usize, cols: usize, s: &List[T]) -> T:
+    if s.len() == 0:
+        return T::zero()
+    big := if rows > cols: rows else: cols
+    T::from_f64(f64(big)) * epsilon::[T]() * s[0]
+
+## The number of singular values above `default_tolerance` (NumPy's
+## `matrix_rank`).
+pub fn matrix_rank[T < Real](a: &Matrix[T]) -> Result[usize, LinalgError]:
+    s := svdvals(a)?
+    tol := default_tolerance(a.rows(), a.cols(), &s)
+    let rank = 0
+    for v in s:
+        if v > tol:
+            rank += 1
+    .Ok(rank)
+
+## The Moore–Penrose pseudo-inverse, n × m, with singular values at or
+## below `default_tolerance` treated as zero: NumPy's `pinv(a, rtol=None)`.
+## NumPy's bare default cuts at 1e-15·σ_max instead, which is below f32's
+## ε; the two differ only for singular values between the cutoffs.
+pub fn pinv[T < Real](a: &Matrix[T]) -> Result[Matrix[T], LinalgError]:
+    d := svd(a)?
+    m := a.rows()
+    n := a.cols()
+    k := d.s.len()
+    tol := default_tolerance(m, n, &d.s)
+    let mut out = [for _ in 0..n * m => T::zero()]
+    for p in 0..k:
+        sv := d.s[p]
+        if sv > tol:
+            inv := T::one() / sv
+            for i in 0..n:
+                f := d.vt.get(p, i) * inv
+                if f != T::zero():
+                    for j in 0..m:
+                        out[i * m + j] = out[i * m + j] + f * d.u.get(j, p)
+    .Ok(Matrix::from_list(n, m, out))
+
+## The least-squares solution of `A·x = b`.
+pub struct Lstsq[T < Real]:
+    ## The `x` minimizing ‖A·x − b‖, the one of least norm when `A` is
+    ## rank-deficient.
+    pub solution: List[T]
+    ## ‖A·x − b‖², always (NumPy returns it only for full column rank
+    ## with m > n).
+    pub residual: T
+    pub rank: usize
+    pub singular_values: List[T]
+
+## The least-squares solution through the SVD, as NumPy's `lstsq` (LAPACK
+## `gelsd`) with its default cutoff.
+pub fn lstsq[T < Real](a: &Matrix[T], b: &List[T]) -> Result[Lstsq[T], LinalgError]:
+    m := a.rows()
+    n := a.cols()
+    require("b has one entry per row"):
+        b.len() == m
+    d := svd(a)?
+    tol := default_tolerance(m, n, &d.s)
+    let mut x = [for _ in 0..n => T::zero()]
+    let rank = 0
+    for p in 0..d.s.len():
+        sv := d.s[p]
+        if sv > tol:
+            rank += 1
+            let c = T::zero()
+            for j in 0..m:
+                c = c + d.u.get(j, p) * b[j]
+            c = c / sv
+            for i in 0..n:
+                x[i] = x[i] + c * d.vt.get(p, i)
+    fit := a.matvec(&x)
+    let residual = T::zero()
+    for j in 0..m:
+        r := b[j] - fit[j]
+        residual = residual + r * r
+    .Ok(Lstsq { solution: x, residual, rank, singular_values: d.s })
+
+fn row_norm[T < Real](w: &List[T], row: usize, len: usize) -> T:
+    # Scaled, so the squares neither overflow nor underflow.
+    let big = T::zero()
+    for i in 0..len:
+        a := w[row * len + i].abs()
+        if a > big:
+            big = a
+    if big == T::zero():
+        return big
+    let sum = T::zero()
+    for i in 0..len:
+        r := w[row * len + i] / big
+        sum = sum + r * r
+    big * sum.sqrt()
+
+# Rows `done..rows` of `u` (rows × len, the first `done` orthonormal) are
+# filled with unit vectors orthogonal to the rest: standard basis vectors
+# orthogonalized twice (Gram–Schmidt), skipping those already spanned.
+fn complete_rows[T < Real](u: &mut List[T], done: usize, rows: usize, len: usize) -> void:
+    # The finished rows are the top ones: singular values are sorted, so
+    # the zero ones come last.
+    # Of the basis vectors' residuals, the largest has norm at least
+    # √((len − filled)/len), so it is far from zero; take that one.
+    for filled in done..rows:
+        let mut best: List[T] = []
+        let best_norm = T::zero()
+        for basis in 0..len:
+            let mut cand = [for k in 0..len => if k == basis: T::one() else: T::zero()]
+            for _ in 0..2:
+                for r in 0..filled:
+                    let dot = T::zero()
+                    for k in 0..len:
+                        dot = dot + u[r * len + k] * cand[k]
+                    for k in 0..len:
+                        cand[k] = cand[k] - dot * u[r * len + k]
+            let norm = T::zero()
+            for k in 0..len:
+                norm = norm + cand[k] * cand[k]
+            if norm > best_norm:
+                best_norm = norm
+                best = cand
+        norm := best_norm.sqrt()
+        for k in 0..len:
+            u[filled * len + k] = best[k] / norm

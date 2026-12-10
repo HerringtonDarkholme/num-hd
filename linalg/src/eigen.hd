@@ -1,0 +1,495 @@
+## Eigenvalues: symmetric matrices with their vectors, general real
+## matrices without.
+##
+## The algorithms are EISPACK's, by way of JAMA: `tred2`/`tql2` for the
+## symmetric case, `balanc`/`orthes`/`hqr` for the general one.
+
+use dep.complex.{Complex, Real}
+use std.contract.require
+use pkg.matrix.{LinalgError, Matrix, epsilon}
+use pkg.qr.hypot
+
+MAX_ITER := 60
+
+## Eigenvalues in ascending order and orthonormal eigenvectors as the
+## columns of `vectors`: `A·vectors[:, j] = values[j]·vectors[:, j]`.
+pub struct Eigh[T < Real]:
+    pub values: List[T]
+    pub vectors: Matrix[T]
+
+## The eigen-decomposition of a symmetric matrix (NumPy's `eigh`). Reads
+## the lower triangle only.
+pub fn eigh[T < Real](a: &Matrix[T]) -> Result[Eigh[T], LinalgError]:
+    require("square"):
+        a.is_square()
+    n := a.rows()
+    if n == 0:
+        return .Ok(Eigh { values: [], vectors: Matrix::zeros(0, 0) })
+    src := a.to_list()
+    let mut v = [for idx in 0..n * n => if idx / n >= idx % n:
+        src[idx]
+    else:
+        src[(idx % n) * n + idx / n]]
+    let mut d = [for _ in 0..n => T::zero()]
+    let mut e = [for _ in 0..n => T::zero()]
+    tridiagonalize(n, &mut v, &mut d, &mut e)
+    ql_implicit(n, &mut v, &mut d, &mut e)?
+    # Sort ascending, carrying the vectors (selection sort, as JAMA).
+    for i in 0..n:
+        let k = i
+        let p = d[i]
+        for j in i + 1..n:
+            if d[j] < p:
+                k = j
+                p = d[j]
+        if k != i:
+            d[k] = d[i]
+            d[i] = p
+            for r in 0..n:
+                t := v[r * n + i]
+                v[r * n + i] = v[r * n + k]
+                v[r * n + k] = t
+    .Ok(Eigh { values: d, vectors: Matrix::from_list(n, n, v) })
+
+## The eigenvalues of a symmetric matrix, ascending (NumPy's
+## `eigvalsh`).
+pub fn eigvalsh[T < Real](a: &Matrix[T]) -> Result[List[T], LinalgError]:
+    .Ok(eigh(a)?.values)
+
+## The eigenvalues of a general real square matrix (NumPy's `eigvals`).
+## Complex ones come in conjugate pairs, positive imaginary part first.
+## The order is the algorithm's, as NumPy's is: sort to compare.
+pub fn eigvals[T < Real](a: &Matrix[T]) -> Result[List[Complex[T]], LinalgError]:
+    require("square"):
+        a.is_square()
+    n := a.rows()
+    let mut h = a.to_list()
+    balance(n, &mut h)
+    hessenberg(n, &mut h)
+    hessenberg_eigenvalues(n, &mut h)
+
+# Householder reduction of the symmetric `v` to tridiagonal form, with
+# the transformation accumulated in `v` (EISPACK tred2).
+fn tridiagonalize[T < Real](n: usize, v: &mut List[T], d: &mut List[T], e: &mut List[T]) -> void:
+    zero := T::zero()
+    for j in 0..n:
+        d[j] = v[(n - 1) * n + j]
+    let i = n - 1
+    while i > 0:
+        let scale = zero
+        let h = zero
+        for k in 0..i:
+            scale = scale + d[k].abs()
+        if scale == zero:
+            e[i] = d[i - 1]
+            for j in 0..i:
+                d[j] = v[(i - 1) * n + j]
+                v[i * n + j] = zero
+                v[j * n + i] = zero
+        else:
+            for k in 0..i:
+                d[k] = d[k] / scale
+                h = h + d[k] * d[k]
+            let f = d[i - 1]
+            let g = h.sqrt()
+            if f > zero:
+                g = -g
+            e[i] = scale * g
+            h = h - f * g
+            d[i - 1] = f - g
+            for j in 0..i:
+                e[j] = zero
+            for j in 0..i:
+                f = d[j]
+                v[j * n + i] = f
+                g = e[j] + v[j * n + j] * f
+                for k in j + 1..i:
+                    g = g + v[k * n + j] * d[k]
+                    e[k] = e[k] + v[k * n + j] * f
+                e[j] = g
+            f = zero
+            for j in 0..i:
+                e[j] = e[j] / h
+                f = f + e[j] * d[j]
+            hh := f / (h + h)
+            for j in 0..i:
+                e[j] = e[j] - hh * d[j]
+            for j in 0..i:
+                f = d[j]
+                g = e[j]
+                for k in j..i:
+                    v[k * n + j] = v[k * n + j] - (f * e[k] + g * d[k])
+                d[j] = v[(i - 1) * n + j]
+                v[i * n + j] = zero
+        d[i] = h
+        i -= 1
+    # Accumulate the transformations.
+    for i in 0..n - 1:
+        v[(n - 1) * n + i] = v[i * n + i]
+        v[i * n + i] = T::one()
+        h := d[i + 1]
+        if h != zero:
+            for k in 0..i + 1:
+                d[k] = v[k * n + i + 1] / h
+            for j in 0..i + 1:
+                let g = zero
+                for k in 0..i + 1:
+                    g = g + v[k * n + i + 1] * v[k * n + j]
+                for k in 0..i + 1:
+                    v[k * n + j] = v[k * n + j] - g * d[k]
+        for k in 0..i + 1:
+            v[k * n + i + 1] = zero
+    for j in 0..n:
+        d[j] = v[(n - 1) * n + j]
+        v[(n - 1) * n + j] = zero
+    v[(n - 1) * n + n - 1] = T::one()
+    e[0] = zero
+
+# The symmetric tridiagonal QL algorithm with implicit shifts, applied to
+# the vectors in `v` (EISPACK tql2).
+fn ql_implicit[T < Real](
+    n: usize,
+    v: &mut List[T],
+    d: &mut List[T],
+    e: &mut List[T],
+) -> Result[void, LinalgError]:
+    zero := T::zero()
+    one := T::one()
+    two := one + one
+    for i in 1..n:
+        e[i - 1] = e[i]
+    e[n - 1] = zero
+    eps := epsilon::[T]()
+    let f = zero
+    let tst1 = zero
+    for l in 0..n:
+        size := d[l].abs() + e[l].abs()
+        if size > tst1:
+            tst1 = size
+        let m = l
+        while m < n - 1:
+            if e[m].abs() <= eps * tst1:
+                break
+            m += 1
+        if m > l:
+            let iter = 0
+            while true:
+                iter += 1
+                if iter > MAX_ITER:
+                    return .Err(.NoConvergence)
+                let g = d[l]
+                let p = (d[l + 1] - g) / (two * e[l])
+                let r = hypot(p, one)
+                if p < zero:
+                    r = -r
+                d[l] = e[l] / (p + r)
+                d[l + 1] = e[l] * (p + r)
+                dl1 := d[l + 1]
+                let h = g - d[l]
+                for i in l + 2..n:
+                    d[i] = d[i] - h
+                f = f + h
+                p = d[m]
+                let c = one
+                let c2 = one
+                let c3 = one
+                el1 := e[l + 1]
+                let s = zero
+                let s2 = zero
+                let i = m
+                while i > l:
+                    i -= 1
+                    c3 = c2
+                    c2 = c
+                    s2 = s
+                    g = c * e[i]
+                    h = c * p
+                    r = hypot(p, e[i])
+                    e[i + 1] = s * r
+                    s = e[i] / r
+                    c = p / r
+                    p = c * d[i] - s * g
+                    d[i + 1] = h + s * (c * g + s * d[i])
+                    for k in 0..n:
+                        hk := v[k * n + i + 1]
+                        v[k * n + i + 1] = s * v[k * n + i] + c * hk
+                        v[k * n + i] = c * v[k * n + i] - s * hk
+                p = -s * s2 * c3 * el1 * e[l] / dl1
+                e[l] = s * p
+                d[l] = c * p
+                if !(e[l].abs() > eps * tst1):
+                    break
+        d[l] = d[l] + f
+        e[l] = zero
+    .Ok(())
+
+# Scale rows and columns by powers of two so their norms are close
+# (EISPACK balanc, without the permutations). Similar, and exact in
+# binary, so the eigenvalues don't change; the badly scaled ones (a
+# companion matrix) get much more accurate.
+fn balance[T < Real](n: usize, a: &mut List[T]) -> void:
+    radix := T::from_f64(2.0)
+    sqrdx := radix * radix
+    let done = false
+    while !done:
+        done = true
+        for i in 0..n:
+            let c = T::zero()
+            let r = T::zero()
+            for j in 0..n:
+                if j != i:
+                    c = c + a[j * n + i].abs()
+                    r = r + a[i * n + j].abs()
+            if c != T::zero() && r != T::zero():
+                let g = r / radix
+                let f = T::one()
+                s := c + r
+                while c < g:
+                    f = f * radix
+                    c = c * sqrdx
+                g = r * radix
+                while c > g:
+                    f = f / radix
+                    c = c / sqrdx
+                if (c + r) / f < T::from_f64(0.95) * s:
+                    done = false
+                    gi := T::one() / f
+                    for j in 0..n:
+                        a[i * n + j] = a[i * n + j] * gi
+                    for j in 0..n:
+                        a[j * n + i] = a[j * n + i] * f
+
+# Householder reduction to upper Hessenberg form (EISPACK orthes).
+fn hessenberg[T < Real](n: usize, h: &mut List[T]) -> void:
+    if n < 3:
+        return
+    zero := T::zero()
+    high := n - 1
+    let mut ort = [for _ in 0..n => zero]
+    for m in 1..high:
+        let scale = zero
+        for i in m..high + 1:
+            scale = scale + h[i * n + m - 1].abs()
+        if scale == zero:
+            continue
+        let hh = zero
+        let i = high + 1
+        while i > m:
+            i -= 1
+            ort[i] = h[i * n + m - 1] / scale
+            hh = hh + ort[i] * ort[i]
+        let g = hh.sqrt()
+        if ort[m] > zero:
+            g = -g
+        hh = hh - ort[m] * g
+        ort[m] = ort[m] - g
+        for j in m..n:
+            let f = zero
+            for i in m..high + 1:
+                f = f + ort[i] * h[i * n + j]
+            f = f / hh
+            for i in m..high + 1:
+                h[i * n + j] = h[i * n + j] - f * ort[i]
+        for i in 0..high + 1:
+            let f = zero
+            for j in m..high + 1:
+                f = f + ort[j] * h[i * n + j]
+            f = f / hh
+            for j in m..high + 1:
+                h[i * n + j] = h[i * n + j] - f * ort[j]
+        ort[m] = scale * ort[m]
+        h[m * n + m - 1] = scale * g
+
+# The eigenvalues of an upper Hessenberg matrix by Francis's double-shift
+# QR (EISPACK hqr, as JAMA's hqr2 without the vectors).
+fn hessenberg_eigenvalues[T < Real](
+    size: usize,
+    h: &mut List[T],
+) -> Result[List[Complex[T]], LinalgError]:
+    zero := T::zero()
+    one := T::one()
+    two := one + one
+    nn := size
+    let mut d = [for _ in 0..nn => zero]
+    let mut e = [for _ in 0..nn => zero]
+    if nn == 0:
+        return .Ok([])
+    eps := epsilon::[T]()
+    let norm = zero
+    for i in 0..nn:
+        for j in (if i > 0: i - 1 else: 0)..nn:
+            norm = norm + h[i * nn + j].abs()
+    let exshift = zero
+    let p = zero
+    let q = zero
+    let r = zero
+    let s = zero
+    let z = zero
+    let x = zero
+    let y = zero
+    let w = zero
+    let iter = 0
+    let total = 0
+    # `n` is the bottom of the active block, as a signed index.
+    let n = i64(nn) - 1
+    while n >= 0:
+        un := usize(n)
+        let l = un
+        while l > 0:
+            s = h[(l - 1) * nn + l - 1].abs() + h[l * nn + l].abs()
+            if s == zero:
+                s = norm
+            # `<=`, not JAMA's `<`: an all-zero block has s = 0 and must
+            # still split.
+            if h[l * nn + l - 1].abs() <= eps * s:
+                break
+            l -= 1
+        if l == un:
+            # One root.
+            h[un * nn + un] = h[un * nn + un] + exshift
+            d[un] = h[un * nn + un]
+            e[un] = zero
+            n -= 1
+            iter = 0
+        else:
+            if l + 1 == un:
+                # Two roots.
+                w = h[un * nn + un - 1] * h[(un - 1) * nn + un]
+                p = (h[(un - 1) * nn + un - 1] - h[un * nn + un]) / two
+                q = p * p + w
+                z = q.abs().sqrt()
+                h[un * nn + un] = h[un * nn + un] + exshift
+                h[(un - 1) * nn + un - 1] = h[(un - 1) * nn + un - 1] + exshift
+                x = h[un * nn + un]
+                if q >= zero:
+                    z = if p >= zero: p + z else: p - z
+                    d[un - 1] = x + z
+                    d[un] = d[un - 1]
+                    if z != zero:
+                        d[un] = x - w / z
+                    e[un - 1] = zero
+                    e[un] = zero
+                else:
+                    d[un - 1] = x + p
+                    d[un] = x + p
+                    e[un - 1] = z
+                    e[un] = -z
+                n -= 2
+                iter = 0
+            else:
+                # No convergence yet: a double QR step on rows and columns l..n.
+                x = h[un * nn + un]
+                y = zero
+                w = zero
+                if l < un:
+                    y = h[(un - 1) * nn + un - 1]
+                    w = h[un * nn + un - 1] * h[(un - 1) * nn + un]
+                if iter == 10:
+                    # Wilkinson's exceptional shift.
+                    # Rows above the active block too: `exshift` is added
+                    # back to every eigenvalue still to come.
+                    exshift = exshift + x
+                    for i in 0..un + 1:
+                        h[i * nn + i] = h[i * nn + i] - x
+                    s = h[un * nn + un - 1].abs() + h[(un - 1) * nn + un - 2].abs()
+                    x = T::from_f64(0.75) * s
+                    y = x
+                    w = T::from_f64(-0.4375) * s * s
+                if iter == 30:
+                    # MATLAB's ad hoc shift.
+                    s = (y - x) / two
+                    s = s * s + w
+                    if s > zero:
+                        s = s.sqrt()
+                        if y < x:
+                            s = -s
+                        s = x - w / ((y - x) / two + s)
+                        for i in 0..un + 1:
+                            h[i * nn + i] = h[i * nn + i] - s
+                        exshift = exshift + s
+                        x = T::from_f64(0.964)
+                        y = x
+                        w = x
+                iter += 1
+                total += 1
+                if total > MAX_ITER * nn:
+                    return .Err(.NoConvergence)
+                # Look for two consecutive small subdiagonal elements.
+                let m = un - 2
+                while true:
+                    z = h[m * nn + m]
+                    r = x - z
+                    s = y - z
+                    p = (r * s - w) / h[(m + 1) * nn + m] + h[m * nn + m + 1]
+                    q = h[(m + 1) * nn + m + 1] - z - r - s
+                    r = h[(m + 2) * nn + m + 1]
+                    s = p.abs() + q.abs() + r.abs()
+                    p = p / s
+                    q = q / s
+                    r = r / s
+                    if m == l:
+                        break
+                    lhs := h[m * nn + m - 1].abs() * (q.abs() + r.abs())
+                    rhs := (
+                        eps
+                        * (
+                            p.abs()
+                            * (
+                                h[(m - 1) * nn + m - 1].abs()
+                                + z.abs()
+                                + h[(m + 1) * nn + m + 1].abs()
+                            )
+                        )
+                    )
+                    if lhs < rhs:
+                        break
+                    m -= 1
+                for i in m + 2..un + 1:
+                    h[i * nn + i - 2] = zero
+                    if i > m + 2:
+                        h[i * nn + i - 3] = zero
+                for k in m..un:
+                    notlast := k != un - 1
+                    if k != m:
+                        p = h[k * nn + k - 1]
+                        q = h[(k + 1) * nn + k - 1]
+                        r = if notlast: h[(k + 2) * nn + k - 1] else: zero
+                        x = p.abs() + q.abs() + r.abs()
+                        if x == zero:
+                            continue
+                        p = p / x
+                        q = q / x
+                        r = r / x
+                    s = (p * p + q * q + r * r).sqrt()
+                    if p < zero:
+                        s = -s
+                    if s != zero:
+                        if k != m:
+                            h[k * nn + k - 1] = -s * x
+                        else:
+                            if l != m:
+                                h[k * nn + k - 1] = -h[k * nn + k - 1]
+                        p = p + s
+                        x = p / s
+                        y = q / s
+                        z = r / s
+                        q = q / p
+                        r = r / p
+                        # Row modification.
+                        for j in k..nn:
+                            let pj = h[k * nn + j] + q * h[(k + 1) * nn + j]
+                            if notlast:
+                                pj = pj + r * h[(k + 2) * nn + j]
+                                h[(k + 2) * nn + j] = h[(k + 2) * nn + j] - pj * z
+                            h[k * nn + j] = h[k * nn + j] - pj * x
+                            h[(k + 1) * nn + j] = h[(k + 1) * nn + j] - pj * y
+                        # Column modification.
+                        top := if un < k + 3: un else: k + 3
+                        for i in 0..top + 1:
+                            let pi = x * h[i * nn + k] + y * h[i * nn + k + 1]
+                            if notlast:
+                                pi = pi + z * h[i * nn + k + 2]
+                                h[i * nn + k + 2] = h[i * nn + k + 2] - pi * r
+                            h[i * nn + k] = h[i * nn + k] - pi
+                            h[i * nn + k + 1] = h[i * nn + k + 1] - pi * q
+    .Ok([for i in 0..nn => Complex::new(d[i], e[i])])
