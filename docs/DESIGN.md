@@ -166,11 +166,16 @@ Where it departs from the rules below:
   reads a buffer directly makes a later write through it panic with a
   false `borrow-conflict` when the caller's list is boxed or captured by a
   closure ([hd-lang#3017](https://github.com/HerringtonDarkholme/hd-lang/issues/3017)).
-- No `Simd[f64, 2]` path. `Simd` loads and stores only `UniqList` of the
-  lane type, and the public buffers are `List[Complex[T]]`. A SIMD path
-  would need either an internal copy into a `UniqList[f64]` per call or a
-  second buffer type in the API. Neither fits the plain-buffer rule, so
-  it waits for a way to view a `List[Complex[f64]]` as `f64` lanes.
+- No `Simd[f64, 2]` path yet. `Simd` loads and stores `UniqList` only,
+  so the route is: copy the `List[Complex[f64]]` into a `UniqList[f64]`
+  in scratch, run the passes on lanes, copy back. Measured on a 1024-point
+  radix-4 pass set, that route took 10.3 µs against 5.2 µs scalar. The
+  two copies cost 2.5 µs, and the SIMD passes alone were slower than the
+  scalar ones. `UniqList` indexing and `Simd::load`/`store` reload the
+  list's pointer and length on every access
+  ([hd-lang#3019](https://github.com/HerringtonDarkholme/hd-lang/issues/3019)).
+  Once that is fixed, the SIMD path goes behind the same plans, and a
+  property test checks it against the scalar path.
 
 ## Principles
 
