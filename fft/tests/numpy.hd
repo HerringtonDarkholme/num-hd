@@ -1,0 +1,101 @@
+# The transforms, norms and helpers against NumPy and SciPy outputs that
+# reference/fft_fixtures.py wrote to tests/data/numpy.json.
+
+use pkg.{Complex, Norm, fft, fftfreq, ifft, irfft, next_fast_len, rfft, rfftfreq}
+use std.encoding.Deserialize
+use std.encoding.json.decode
+use std.fs.read_text
+use std.path.Path
+
+@derive(Deserialize, Debug)
+struct Case:
+    op: string
+    n: usize
+    norm: string
+    in_re: List[f64]
+    in_im: List[f64]
+    out_re: List[f64]
+    out_im: List[f64]
+
+@derive(Deserialize, Debug)
+struct Fixtures:
+    numpy: string
+    scipy: string
+    cases: List[Case]
+
+fn norm_of(name: string) -> Norm:
+    match name:
+        "ortho" => .Ortho
+        "forward" => .Forward
+        _ => .Backward
+
+fn complex_list(re: &List[f64], im: &List[f64]) -> List[Complex[f64]]:
+    [for i in 0..re.len() => Complex::new(re[i], im[i])]
+
+# NumPy's pocketfft and this package round differently: allow an error
+# that grows like an FFT's, relative to the largest possible output.
+fn assert_close(
+    actual: &List[Complex[f64]],
+    expected: &List[Complex[f64]],
+    scale: f64,
+    what: string,
+) -> void:
+    assert_equal(actual.len(), expected.len(), reason=what)
+    tol := 1.0e-14 * (scale + 1.0) * (f64(actual.len()) + 1.0).sqrt()
+    for i in 0..actual.len():
+        err := (actual[i] - expected[i]).abs()
+        assert(err <= tol, reason="$what: bin $i off by $err, tolerance $tol")
+
+it("matches NumPy and SciPy"):
+    text := read_text!(Path("tests/data/numpy.json"))
+        .expect("reference/fft_fixtures.py writes tests/data/numpy.json")
+    fixtures := decode::[Fixtures](text).expect("the fixture file decodes")
+    assert(fixtures.cases.len() > 80, reason="all cases are there")
+    for c in fixtures.cases:
+        what := "${c.op} n=${c.n} norm=${c.norm}"
+        expected := complex_list(&c.out_re, &c.out_im)
+        let mut scale = 0.0
+        for v in c.in_re:
+            scale += v.abs()
+        for v in c.in_im:
+            scale += v.abs()
+        match c.op:
+            "fft" =>
+                assert_close(
+                    &fft(&complex_list(&c.in_re, &c.in_im), norm=norm_of(c.norm)),
+                    &expected,
+                    scale,
+                    what,
+                )
+            "ifft" =>
+                assert_close(
+                    &ifft(&complex_list(&c.in_re, &c.in_im), norm=norm_of(c.norm)),
+                    &expected,
+                    scale,
+                    what,
+                )
+            "rfft" => assert_close(&rfft(&c.in_re, norm=norm_of(c.norm)), &expected, scale, what)
+            "irfft" =>
+                samples := irfft(&complex_list(&c.in_re, &c.in_im), c.n, norm=norm_of(c.norm))
+                assert_close(
+                    &[for v in samples => Complex::new(v, 0.0)],
+                    &expected,
+                    2.0 * scale,
+                    what,
+                )
+            "fftfreq" =>
+                assert_close(
+                    &[for v in fftfreq(c.n, c.in_re[0]) => Complex::new(v, 0.0)],
+                    &expected,
+                    1.0,
+                    what,
+                )
+            "rfftfreq" =>
+                assert_close(
+                    &[for v in rfftfreq(c.n, c.in_re[0]) => Complex::new(v, 0.0)],
+                    &expected,
+                    1.0,
+                    what,
+                )
+            "next_fast_len" => assert_equal(f64(next_fast_len(c.n)), c.out_re[0], reason=what)
+            _ => panic("unknown op ${c.op}")
