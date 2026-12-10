@@ -7,7 +7,7 @@
 ## are a `require` failure; a singular matrix or an iteration that
 ## doesn't converge is a `LinalgError`.
 ##
-## ```
+## ```hd
 ## use pkg.{Matrix, solve}
 ##
 ## a := Matrix::from_rows(&[[2.0, 1.0], [1.0, 3.0]])

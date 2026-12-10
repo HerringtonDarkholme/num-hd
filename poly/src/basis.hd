@@ -1,0 +1,52 @@
+## The six bases and the three-term recurrence that defines each one.
+
+## A polynomial basis. Every one but `Power` is orthogonal for a weight
+## on an interval, and all six satisfy
+## `P₍ₖ₊₁₎(x) = (αₖ·x + βₖ)·Pₖ(x) − γₖ·Pₖ₋₁(x)` with `P₀ = 1`, which is
+## all the generic code here needs.
+@derive(Eq, Hash, Debug)
+pub enum Basis:
+    ## `1, x, x², …`: NumPy's `Polynomial`.
+    Power
+    ## `Tₖ`, orthogonal on [−1, 1] for `1/√(1 − x²)`: `Chebyshev`.
+    Chebyshev
+    ## `Pₖ`, orthogonal on [−1, 1] for 1: `Legendre`.
+    Legendre
+    ## `Lₖ`, orthogonal on [0, ∞) for `e^(−x)`: `Laguerre`.
+    Laguerre
+    ## The physicists' `Hₖ`, orthogonal on ℝ for `e^(−x²)`: `Hermite`.
+    Hermite
+    ## The probabilists' `Heₖ`, orthogonal on ℝ for `e^(−x²/2)`:
+    ## `HermiteE`.
+    HermiteE
+
+impl Basis:
+    ## `(αₖ, βₖ, γₖ)` of the recurrence. `γ₀` is unused (`P₋₁ = 0`).
+    pub fn recurrence(self, k: usize) -> (f64, f64, f64):
+        kf := f64(k)
+        match self:
+            .Power => (1.0, 0.0, 0.0)
+            .Chebyshev =>
+                (if k == 0: 1.0 else: 2.0, 0.0, 1.0)
+            .Legendre => ((2.0 * kf + 1.0) / (kf + 1.0), 0.0, kf / (kf + 1.0))
+            .Laguerre => (-1.0 / (kf + 1.0), (2.0 * kf + 1.0) / (kf + 1.0), kf / (kf + 1.0))
+            .Hermite => (2.0, 0.0, 2.0 * kf)
+            .HermiteE => (1.0, 0.0, kf)
+
+    ## NumPy's default window, which is also the default domain: [0, 1]
+    ## for Laguerre, [−1, 1] for the others.
+    pub fn default_window(self) -> (f64, f64):
+        match self:
+            .Laguerre => (0.0, 1.0)
+            _ => (-1.0, 1.0)
+
+    ## `∫ w(x) dx` over the basis's interval, the total of its Gauss
+    ## weights. None for `Power`, which has no weight.
+    pub fn weight_total(self) -> f64?:
+        match self:
+            .Power => .None
+            .Chebyshev => .Some(f64::pi())
+            .Legendre => .Some(2.0)
+            .Laguerre => .Some(1.0)
+            .Hermite => .Some(f64::pi().sqrt())
+            .HermiteE => .Some((2.0 * f64::pi()).sqrt())

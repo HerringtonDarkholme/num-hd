@@ -11,7 +11,8 @@ loudness across the same ecosystems),
 [research/ndarray.md](research/ndarray.md) (NumPy, Rust's ndarray and
 Julia's arrays), [research/special.md](research/special.md) (Cephes,
 Boost.Math, SciPy and statrs) and [research/linalg.md](research/linalg.md)
-(LAPACK through NumPy and SciPy, nalgebra, faer, gonum, JAMA). The other
+(LAPACK through NumPy and SciPy, nalgebra, faer, gonum, JAMA) and
+[research/poly.md](research/poly.md) (numpy.polynomial, Chebfun, Boost). The other
 packages have no research notes yet; each gets them before its design is
 settled.
 
@@ -34,7 +35,7 @@ package.
 | Foundation | `special` | gamma, beta, erf, Bessel, incomplete gamma/beta, ... | `scipy.special` | done: gamma family, erf and inverses, incomplete gamma/beta, I₀ I₁ J₀ J₁, logistic; f64 only |
 | Foundation | `fft` | complex and real FFT, plans; later DCT/DST | `scipy.fft`, `numpy.fft` | done: plans, mixed radix 2/3/4/5, Bluestein, real FFT, norms; no SIMD path yet |
 | Foundation | `linalg` | dense linear algebra on buffers with shape and stride | `scipy.linalg`, `numpy.linalg` | done: `Matrix[T]`, LU, Cholesky, QR, least squares, symmetric eigen, general eigenvalues, SVD, pinv, norms; real matrices only |
-| Algorithms | `poly` | polynomials in several bases: evaluate, fit, roots | `numpy.polynomial` | not started |
+| Algorithms | `poly` | polynomials in several bases: evaluate, fit, roots | `numpy.polynomial` | done: six bases as one `Series`, arithmetic, calculus, fit, roots, conversion, Gauss rules |
 | Algorithms | `signal` | filter design and filtering, convolution, windows, resampling, STFT | `scipy.signal` | not started; first after `fft` |
 | Algorithms | `stats` | descriptive statistics, distributions, tests | `scipy.stats` | not started |
 | Algorithms | `optimize` | roots, minimization, least squares, curve fitting | `scipy.optimize` | not started |
@@ -323,6 +324,37 @@ norm_fro, norm_1, norm_inf, norm_2, cond, matrix_power
   Schur/QZ, `expm`/`sqrtm`, banded and structured solvers, LDLᵀ, stacks
   of matrices, blocked or SIMD kernels. `poly`'s roots need only
   `eigvals`.
+
+### `poly`: what was built
+
+```
+Basis: Power Chebyshev Legendre Laguerre Hermite HermiteE
+Series[T]: new, with_domain, from_roots, fit, fit_weighted, eval,
+           eval_list, eval_complex, + − × ÷ (divmod), pow, deriv, integ,
+           roots, convert, trim, cutdeg, mapparms
+vander, mulx, from_complex_roots, gauss, chebpts1, chebpts2,
+chebinterpolate
+```
+
+- **One type for NumPy's six classes.** The basis is a value. Every
+  operation except differentiation and integration is written once, from
+  the basis's three-term recurrence: Clenshaw for evaluation,
+  multiplication and conversion; the comrade matrix for roots;
+  Golub–Welsch for Gauss rules.
+- **NumPy's semantics:** low-to-high coefficients, domain and window,
+  `fit` on the data's range with scaled Vandermonde columns, `convert`
+  to the default domain, roots sorted by real then imaginary part. The
+  results match NumPy to 1e-14 for evaluation, arithmetic and calculus,
+  and to 1e-11 for roots.
+- **Gauss rules are checked against exact values** (mpmath), not
+  NumPy's, which are 2.3e-12 off at 60 Legendre points. These come
+  within 1e-13.
+- **Tests that scale with conditioning.** Laguerre and Hermite
+  coefficients can be large and cancel. The property tests bound the
+  error by `Σ |cₖ|·|Pₖ(x)|`, not by `|p(x)|`.
+- **Not built:** NumPy's legacy highest-first API (`polyfit`, `poly1d`),
+  printing, and companion-matrix scaling. Balancing in `eigvals` does
+  that job. No benchmark yet: `signal` will time the paths it uses.
 
 ## Principles
 

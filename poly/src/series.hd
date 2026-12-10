@@ -1,0 +1,539 @@
+## A polynomial as coefficients in a basis, with NumPy's domain and window.
+
+use dep.complex.{Complex, Real}
+use dep.linalg.{LinalgError, Matrix, eigvals, lstsq}
+use std.contract.require
+use std.ops.{Add, Mul, Neg, Sub}
+use pkg.basis.Basis
+
+## `Σ coef[k]·Pₖ(m(x))`, where `Pₖ` is the basis and `m` maps `domain`
+## onto `window` linearly: NumPy's `Polynomial`, `Chebyshev`,
+## `Legendre`, `Laguerre`, `Hermite` and `HermiteE` as one type.
+## Coefficients run from low degree to high.
+##
+## The domain and window are NumPy's: a fit on data in [a, b] keeps
+## `domain = (a, b)` and works on the window [−1, 1], where the basis is
+## well conditioned. `convert` gives the same function with the default
+## domain, for coefficients in plain `x`.
+@derive(Eq, Debug)
+pub struct Series[T < Real]:
+    basis: Basis
+    coef: List[T]
+    domain: (T, T)
+    window: (T, T)
+
+impl[T < Real] Series[T]:
+    ## The series with the basis's default domain and window. No
+    ## coefficients means the zero polynomial.
+    pub fn new(basis: Basis, coef: List[T]) -> Series[T]:
+        w := default_window::[T](basis)
+        Series { basis, coef: nonempty(coef), domain: w, window: w }
+
+    ## The series with its own domain and window.
+    pub fn with_domain(basis: Basis, coef: List[T], domain: (T, T), window: (T, T)) -> Series[T]:
+        require("the domain and window have nonzero length"):
+            domain._0 != domain._1 && window._0 != window._1
+        Series { basis, coef: nonempty(coef), domain, window }
+
+    ## The monic series with these real roots, `Π (x − rᵢ)`, in `basis`
+    ## (NumPy's `fromroots` with the default domain).
+    pub fn from_roots(basis: Basis, roots: &List[T]) -> Series[T]:
+        let mut acc: List[T] = [T::one()]
+        x := mulx(basis, &[T::one()])
+        for r in roots:
+            let mut factor = x
+            factor[0] = factor[0] - r
+            acc = multiply(basis, &acc, &factor)
+        Series::new(basis, acc)
+
+    ## The least-squares fit of degree `deg` to the points `(x, y)`, on the
+    ## domain [min x, max x] mapped to the default window: NumPy's
+    ## `fit`. Rank-deficient fits get the least-norm coefficients.
+    pub fn fit(
+        basis: Basis,
+        x: &List[T],
+        y: &List[T],
+        deg: usize,
+    ) -> Result[Series[T], LinalgError]:
+        weights := [for _ in x => T::one()]
+        Series::fit_weighted(basis, x, y, deg, &weights)
+
+    ## `fit`, minimizing `Σ (wᵢ·(p(xᵢ) − yᵢ))²`.
+    pub fn fit_weighted(
+        basis: Basis,
+        x: &List[T],
+        y: &List[T],
+        deg: usize,
+        w: &List[T],
+    ) -> Result[Series[T], LinalgError]:
+        n := x.len()
+        require("x, y and w have the same nonzero length"):
+            n > 0 && y.len() == n && w.len() == n
+        let lo = x[0]
+        let hi = x[0]
+        for v in x:
+            if v < lo:
+                lo = v
+            if v > hi:
+                hi = v
+        window := default_window::[T](basis)
+        # One distinct x leaves no interval to map; NumPy divides by zero.
+        domain := if lo == hi: window else: (lo, hi)
+        let (off, scl) = mapparms(domain, window)
+        mapped := [for v in x => off + scl * v]
+        van := vander(basis, &mapped, deg)
+        cols := deg + 1
+        # Scale each column to unit norm, as NumPy does, for conditioning.
+        let mut data = van.to_list()
+        for i in 0..n:
+            for j in 0..cols:
+                data[i * cols + j] = data[i * cols + j] * w[i]
+        let mut norms = [for _ in 0..cols => T::zero()]
+        for i in 0..n:
+            for j in 0..cols:
+                norms[j] = norms[j] + data[i * cols + j] * data[i * cols + j]
+        for j in 0..cols:
+            norms[j] = if norms[j] == T::zero(): T::one() else: norms[j].sqrt()
+        for i in 0..n:
+            for j in 0..cols:
+                data[i * cols + j] = data[i * cols + j] / norms[j]
+        rhs := [for i in 0..n => y[i] * w[i]]
+        solution := lstsq(&Matrix::from_list(n, cols, data), &rhs)?.solution
+        coef := [for j in 0..cols => solution[j] / norms[j]]
+        .Ok(Series { basis, coef, domain, window })
+
+    pub fn basis(&self) -> Basis:
+        self.basis
+
+    ## The coefficients, low degree first.
+    pub fn coef(&self) -> List[T]:
+        self.coef
+
+    pub fn domain(&self) -> (T, T):
+        self.domain
+
+    pub fn window(&self) -> (T, T):
+        self.window
+
+    ## The number of coefficients less one; trailing zeros count.
+    pub fn degree(&self) -> usize:
+        self.coef.len() - 1
+
+    ## `(off, scl)` with `m(x) = off + scl·x` mapping the domain onto the
+    ## window.
+    pub fn mapparms(&self) -> (T, T):
+        mapparms(self.domain, self.window)
+
+    ## The value at `x`, by Clenshaw's recurrence (Horner's rule for the
+    ## power basis).
+    pub fn eval(&self, x: T) -> T:
+        let (off, scl) = self.mapparms()
+        clenshaw(self.basis, &self.coef, off + scl * x)
+
+    pub fn eval_list(&self, xs: &List[T]) -> List[T]:
+        let (off, scl) = self.mapparms()
+        [for x in xs => clenshaw(self.basis, &self.coef, off + scl * x)]
+
+    ## The value at a complex point.
+    pub fn eval_complex(&self, z: Complex[T]) -> Complex[T]:
+        let (off, scl) = self.mapparms()
+        u := Complex::new(off + scl * z.re, scl * z.im)
+        let b1: Complex[T] = Complex::zero()
+        let b2: Complex[T] = Complex::zero()
+        let k = self.coef.len()
+        while k > 0:
+            k -= 1
+            let (a, b, _) = rec::[T](self.basis, k)
+            let (_, _, g) = rec::[T](self.basis, k + 1)
+            factor := Complex::new(a * u.re + b, a * u.im)
+            t := Complex::new(self.coef[k], T::zero()) + factor * b1 - b2.scale(g)
+            b2 = b1
+            b1 = t
+        b1
+
+    ## The same function in `basis`, with that basis's default domain
+    ## and window (NumPy's `convert(kind=...)`). Evaluates the series at
+    ## the identity series of the target, as NumPy does.
+    pub fn convert(&self, basis: Basis) -> Series[T]:
+        w := default_window::[T](basis)
+        # The target's domain is its window, so its variable is x itself;
+        # this series's variable is off + scl·x.
+        let (off, scl) = self.mapparms()
+        coef := compose(self.basis, &self.coef, off, scl, basis, &[T::one()])
+        Series { basis, coef, domain: w, window: w }
+
+    ## The `m`-th derivative (NumPy's `deriv`).
+    pub fn deriv(&self, m: usize) -> Series[T]:
+        let (_, scl) = self.mapparms()
+        let mut c = self.coef
+        for _ in 0..m:
+            c = derivative(self.basis, &c, scl)
+        Series { basis: self.basis, coef: c, domain: self.domain, window: self.window }
+
+    ## The `m`-th integral, with constant `k[i]` for the i-th integration
+    ## (0 past the end of `k`) fixed so the integral is that constant at
+    ## `lbnd` (NumPy's `integ`).
+    pub fn integ(&self, m: usize, k: &List[T], lbnd: T) -> Series[T]:
+        let (off, scl) = self.mapparms()
+        at := off + scl * lbnd
+        let mut c = self.coef
+        for i in 0..m:
+            constant := if i < k.len(): k[i] else: T::zero()
+            c = integral(self.basis, &c, constant, at, T::one() / scl)
+        Series { basis: self.basis, coef: c, domain: self.domain, window: self.window }
+
+    ## Quotient and remainder of polynomial division in the basis.
+    pub fn divmod(&self, other: &Series[T]) -> (Series[T], Series[T]):
+        self.same_kind(other)
+        let (q, r) = divide(self.basis, &trimmed(&self.coef), &trimmed(&other.coef))
+        (self.with_coef(q), self.with_coef(r))
+
+    ## `self` multiplied by itself `n` times.
+    pub fn pow(&self, n: usize) -> Series[T]:
+        let mut acc: List[T] = [T::one()]
+        for _ in 0..n:
+            acc = multiply(self.basis, &acc, &self.coef)
+        self.with_coef(acc)
+
+    ## The roots, as eigenvalues of the basis's companion matrix, mapped
+    ## back to the domain and sorted by real then imaginary part (NumPy's
+    ## `roots`). Trailing zero coefficients are dropped first.
+    pub fn roots(&self) -> Result[List[Complex[T]], LinalgError]:
+        c := trimmed(&self.coef)
+        n := c.len() - 1
+        if n == 0:
+            return .Ok([])
+        let mut found: List[Complex[T]] = []
+        if n == 1:
+            let (a, b, _) = rec::[T](self.basis, 0)
+            found.push(Complex::new(-(c[0] / c[1] + b) / a, T::zero()))
+        else:
+            found = eigvals(&companion(self.basis, &c))?
+        let (off, scl) = mapparms(self.window, self.domain)
+        let mut out = [for z in found => Complex::new(off + scl * z.re, scl * z.im)]
+        sort_complex(&mut out)
+        .Ok(out)
+
+    ## Trailing coefficients with `|c| ≤ tol` removed, keeping at least
+    ## one (NumPy's `trim`).
+    pub fn trim(&self, tol: T) -> Series[T]:
+        let n = self.coef.len()
+        while n > 1 && self.coef[n - 1].abs() <= tol:
+            n -= 1
+        self.with_coef([for k in 0..n => self.coef[k]])
+
+    ## The series cut to degree `deg` (NumPy's `cutdeg`).
+    pub fn cutdeg(&self, deg: usize) -> Series[T]:
+        n := if deg + 1 < self.coef.len(): deg + 1 else: self.coef.len()
+        self.with_coef([for k in 0..n => self.coef[k]])
+
+    fn with_coef(&self, coef: List[T]) -> Series[T]:
+        Series { basis: self.basis, coef: nonempty(coef), domain: self.domain, window: self.window }
+
+    fn same_kind(&self, other: &Series[T]) -> void:
+        require("both series have the same basis, domain and window"):
+            self.basis == other.basis && self.domain == other.domain && self.window == other.window
+
+impl[T < Real] Add for Series[T]:
+    type Out = Series[T]
+    fn add(self, rhs: Series[T]) -> Series[T]:
+        self.same_kind(&rhs)
+        let mut out = self.coef
+        accumulate(&mut out, T::one(), &rhs.coef)
+        self.with_coef(trim_zeros(out))
+
+impl[T < Real] Sub for Series[T]:
+    type Out = Series[T]
+    fn sub(self, rhs: Series[T]) -> Series[T]:
+        self.same_kind(&rhs)
+        let mut out = self.coef
+        accumulate(&mut out, -T::one(), &rhs.coef)
+        self.with_coef(trim_zeros(out))
+
+impl[T < Real] Mul for Series[T]:
+    type Out = Series[T]
+    fn mul(self, rhs: Series[T]) -> Series[T]:
+        self.same_kind(&rhs)
+        self.with_coef(trim_zeros(multiply(self.basis, &self.coef, &rhs.coef)))
+
+impl[T < Real] Mul[T] for Series[T]:
+    type Out = Series[T]
+    fn mul(self, rhs: T) -> Series[T]:
+        self.with_coef([for c in self.coef => c * rhs])
+
+impl[T < Real] Neg for Series[T]:
+    type Out = Series[T]
+    fn neg(self) -> Series[T]:
+        self.with_coef([for c in self.coef => -c])
+
+## The coefficients, low degree first, of the monic `Π (x − rᵢ)` in the
+## power basis, for complex roots (NumPy's `poly` reversed). Conjugate
+## pairs give real coefficients up to rounding.
+pub fn from_complex_roots[T < Real](roots: &List[Complex[T]]) -> List[Complex[T]]:
+    let mut acc: List[Complex[T]] = [Complex::one()]
+    for r in roots:
+        let mut next: List[Complex[T]] = [for _ in 0..acc.len() + 1 => Complex::zero()]
+        for k in 0..acc.len():
+            next[k + 1] = next[k + 1] + acc[k]
+            next[k] = next[k] - acc[k] * r
+        acc = next
+    acc
+
+## The pseudo-Vandermonde matrix: row i holds `P₀(xᵢ), …, P_deg(xᵢ)`
+## (NumPy's `polyvander`, `chebvander`, …).
+pub fn vander[T < Real](basis: Basis, x: &List[T], deg: usize) -> Matrix[T]:
+    cols := deg + 1
+    let mut data: List[T] = []
+    data.reserve(x.len() * cols)
+    for v in x:
+        let prev = T::zero()
+        let here = T::one()
+        data.push(here)
+        for k in 0..deg:
+            let (a, b, g) = rec::[T](basis, k)
+            next := (a * v + b) * here - g * prev
+            prev = here
+            here = next
+            data.push(here)
+    Matrix::from_list(x.len(), cols, data)
+
+## `(off, scl)` with `off + scl·x` mapping `old` onto `new`, computed as
+## NumPy's `mapparms` does.
+pub fn mapparms[T < Real](old: (T, T), new: (T, T)) -> (T, T):
+    old_len := old._1 - old._0
+    new_len := new._1 - new._0
+    ((old._1 * new._0 - old._0 * new._1) / old_len, new_len / old_len)
+
+## `x·Σ cₖPₖ` in the same basis: `x·Pₖ = (P₍ₖ₊₁₎ − βₖPₖ + γₖPₖ₋₁)/αₖ`.
+pub fn mulx[T < Real](basis: Basis, c: &List[T]) -> List[T]:
+    n := c.len()
+    let mut out = [for _ in 0..n + 1 => T::zero()]
+    for k in 0..n:
+        let (a, b, g) = rec::[T](basis, k)
+        ck := c[k] / a
+        out[k + 1] = out[k + 1] + ck
+        out[k] = out[k] - b * ck
+        if k > 0:
+            out[k - 1] = out[k - 1] + g * ck
+    out
+
+fn rec[T < Real](basis: Basis, k: usize) -> (T, T, T):
+    let (a, b, g) = basis.recurrence(k)
+    (T::from_f64(a), T::from_f64(b), T::from_f64(g))
+
+fn default_window[T < Real](basis: Basis) -> (T, T):
+    let (lo, hi) = basis.default_window()
+    (T::from_f64(lo), T::from_f64(hi))
+
+fn nonempty[T < Real](coef: List[T]) -> List[T]:
+    if coef.len() == 0: [T::zero()] else: coef
+
+# Exact trailing zeros removed, keeping one (NumPy's `trimseq`).
+fn trim_zeros[T < Real](coef: List[T]) -> List[T]:
+    let n = coef.len()
+    while n > 1 && coef[n - 1] == T::zero():
+        n -= 1
+    if n == coef.len(): coef else: [for k in 0..n => coef[k]]
+
+fn trimmed[T < Real](coef: &List[T]) -> List[T]:
+    trim_zeros(*coef)
+
+# acc += factor·x, growing acc to x's length.
+fn accumulate[T < Real](acc: &mut List[T], factor: T, x: &List[T]) -> void:
+    while acc.len() < x.len():
+        acc.push(T::zero())
+    for k in 0..x.len():
+        acc[k] = acc[k] + factor * x[k]
+
+# Σ cₖ·Pₖ(x) by Clenshaw's recurrence.
+fn clenshaw[T < Real](basis: Basis, c: &List[T], x: T) -> T:
+    let b1 = T::zero()
+    let b2 = T::zero()
+    let k = c.len()
+    while k > 0:
+        k -= 1
+        let (a, b, _) = rec::[T](basis, k)
+        let (_, _, g) = rec::[T](basis, k + 1)
+        t := c[k] + (a * x + b) * b1 - g * b2
+        b2 = b1
+        b1 = t
+    b1
+
+# Σ cₖ·Pₖ(off + scl·t)·seed(t) with Pₖ in `from`, and `seed` and the
+# result in `to`: Clenshaw's recurrence with series for values. Gives
+# basis conversion (seed 1) and multiplication (from = to, off 0, scl 1).
+fn compose[T < Real](
+    from: Basis,
+    c: &List[T],
+    off: T,
+    scl: T,
+    to: Basis,
+    seed: &List[T],
+) -> List[T]:
+    let mut b1: List[T] = [T::zero()]
+    let mut b2: List[T] = [T::zero()]
+    let k = c.len()
+    while k > 0:
+        k -= 1
+        let (a, b, _) = rec::[T](from, k)
+        let (_, _, g) = rec::[T](from, k + 1)
+        let mut t: List[T] = []
+        accumulate(&mut t, c[k], seed)
+        accumulate(&mut t, a * off + b, &b1)
+        accumulate(&mut t, a * scl, &mulx(to, &b1))
+        accumulate(&mut t, -g, &b2)
+        b2 = b1
+        b1 = t
+    # Each step's mulx adds a coefficient; the top one is an exact zero.
+    n := c.len() + seed.len() - 1
+    [for k in 0..n => if k < b1.len(): b1[k] else: T::zero()]
+
+fn multiply[T < Real](basis: Basis, x: &List[T], y: &List[T]) -> List[T]:
+    # Clenshaw over the shorter one.
+    if x.len() > y.len():
+        return multiply(basis, y, x)
+    compose(basis, x, T::zero(), T::one(), basis, y)
+
+# Long division in the basis (NumPy's generic `_div`).
+fn divide[T < Real](basis: Basis, x: &List[T], y: &List[T]) -> (List[T], List[T]):
+    require("the divisor is not zero"):
+        y[y.len() - 1] != T::zero()
+    if x.len() < y.len():
+        return ([T::zero()], *x)
+    if y.len() == 1:
+        return ([for v in x => v / y[0]], [T::zero()])
+    let mut quo = [for _ in 0..x.len() - y.len() + 1 => T::zero()]
+    let mut rem = *x
+    let i = x.len() - y.len() + 1
+    while i > 0:
+        i -= 1
+        let mut unit = [for _ in 0..i + 1 => T::zero()]
+        unit[i] = T::one()
+        p := multiply(basis, &unit, y)
+        q := rem[rem.len() - 1] / p[p.len() - 1]
+        rem = [for k in 0..rem.len() - 1 => rem[k] - q * p[k]]
+        quo[i] = q
+    (quo, trim_zeros(rem))
+
+# One derivative, with each coefficient scaled by `scl` first (NumPy's
+# `polyder`, `chebder`, … for one order).
+fn derivative[T < Real](basis: Basis, coef: &List[T], scl: T) -> List[T]:
+    if coef.len() <= 1:
+        return [T::zero()]
+    n := coef.len() - 1
+    let mut c = [for v in coef => v * scl]
+    let mut der = [for _ in 0..n => T::zero()]
+    two := T::one() + T::one()
+    match basis:
+        .Power =>
+            for j in 1..n + 1:
+                der[j - 1] = T::from_f64(f64(j)) * c[j]
+        .Hermite =>
+            for j in 1..n + 1:
+                der[j - 1] = T::from_f64(2.0 * f64(j)) * c[j]
+        .HermiteE =>
+            for j in 1..n + 1:
+                der[j - 1] = T::from_f64(f64(j)) * c[j]
+        .Chebyshev =>
+            let j = n
+            while j > 2:
+                jf := T::from_f64(f64(j))
+                der[j - 1] = two * jf * c[j]
+                c[j - 2] = c[j - 2] + jf * c[j] / T::from_f64(f64(j - 2))
+                j -= 1
+            if n > 1:
+                der[1] = T::from_f64(4.0) * c[2]
+            der[0] = c[1]
+        .Legendre =>
+            let j = n
+            while j > 2:
+                der[j - 1] = T::from_f64(f64(2 * j - 1)) * c[j]
+                c[j - 2] = c[j - 2] + c[j]
+                j -= 1
+            if n > 1:
+                der[1] = T::from_f64(3.0) * c[2]
+            der[0] = c[1]
+        .Laguerre =>
+            let j = n
+            while j > 1:
+                der[j - 1] = -c[j]
+                c[j - 1] = c[j - 1] + c[j]
+                j -= 1
+            der[0] = -c[1]
+    der
+
+# One integral, coefficients scaled by `scl` first, with the constant
+# chosen so the value at `lbnd` is `k` (NumPy's `polyint`, `chebint`, …
+# for one order).
+fn integral[T < Real](basis: Basis, coef: &List[T], k: T, lbnd: T, scl: T) -> List[T]:
+    c := [for v in coef => v * scl]
+    n := c.len()
+    if n == 1 && c[0] == T::zero():
+        return [k]
+    let mut tmp = [for _ in 0..n + 1 => T::zero()]
+    match basis:
+        .Power =>
+            for j in 0..n:
+                tmp[j + 1] = c[j] / T::from_f64(f64(j + 1))
+        .Chebyshev =>
+            tmp[1] = c[0]
+            if n > 1:
+                tmp[2] = c[1] / T::from_f64(4.0)
+            for j in 2..n:
+                tmp[j + 1] = c[j] / T::from_f64(2.0 * f64(j + 1))
+                tmp[j - 1] = tmp[j - 1] - c[j] / T::from_f64(2.0 * f64(j - 1))
+        .Legendre =>
+            tmp[1] = c[0]
+            if n > 1:
+                tmp[2] = c[1] / T::from_f64(3.0)
+            for j in 2..n:
+                t := c[j] / T::from_f64(f64(2 * j + 1))
+                tmp[j + 1] = t
+                tmp[j - 1] = tmp[j - 1] - t
+        .Laguerre =>
+            tmp[0] = c[0]
+            tmp[1] = -c[0]
+            for j in 1..n:
+                tmp[j] = tmp[j] + c[j]
+                tmp[j + 1] = -c[j]
+        .Hermite =>
+            tmp[1] = c[0] / T::from_f64(2.0)
+            for j in 1..n:
+                tmp[j + 1] = c[j] / T::from_f64(2.0 * f64(j + 1))
+        .HermiteE =>
+            tmp[1] = c[0]
+            for j in 1..n:
+                tmp[j + 1] = c[j] / T::from_f64(f64(j + 1))
+    tmp[0] = tmp[0] + k - clenshaw(basis, &tmp, lbnd)
+    tmp
+
+# The companion ("comrade") matrix: its eigenvector for eigenvalue x is
+# (P₀(x), …, P₍ₙ₋₁₎(x)), from x·Pₖ = (P₍ₖ₊₁₎ − βₖPₖ + γₖPₖ₋₁)/αₖ and, at
+# a root, Pₙ = −Σ (cⱼ/cₙ)·Pⱼ.
+fn companion[T < Real](basis: Basis, c: &List[T]) -> Matrix[T]:
+    n := c.len() - 1
+    let mut m = Matrix::zeros(n, n)
+    for k in 0..n:
+        let (a, b, g) = rec::[T](basis, k)
+        m.set(k, k, -b / a)
+        if k > 0:
+            m.set(k, k - 1, g / a)
+        if k + 1 < n:
+            m.set(k, k + 1, T::one() / a)
+    let (a, _, _) = rec::[T](basis, n - 1)
+    for j in 0..n:
+        m.set(n - 1, j, m.get(n - 1, j) - c[j] / (c[n] * a))
+    m
+
+# By real part, then imaginary part, as NumPy sorts complex arrays.
+fn sort_complex[T < Real](zs: &mut List[Complex[T]]) -> void:
+    for i in 1..zs.len():
+        let j = i
+        while j > 0 && before(zs[j], zs[j - 1]):
+            t := zs[j]
+            zs[j] = zs[j - 1]
+            zs[j - 1] = t
+            j -= 1
+
+fn before[T < Real](a: Complex[T], b: Complex[T]) -> bool:
+    a.re < b.re || (a.re == b.re && a.im < b.im)

@@ -1,0 +1,260 @@
+# Every operation in all six bases against numpy.polynomial:
+# tests/data/numpy.json, written by reference/poly_fixtures.py.
+
+use dep.complex.Complex
+use pkg.{Basis, Series, chebinterpolate, chebpts1, chebpts2, from_complex_roots, gauss, vander}
+use std.encoding.json.{Json, parse}
+use std.fs.{FsRead, read_text}
+use std.path.Path
+
+BASES := [
+    ("Power", Basis.Power),
+    ("Chebyshev", Basis.Chebyshev),
+    ("Legendre", Basis.Legendre),
+    ("Laguerre", Basis.Laguerre),
+    ("Hermite", Basis.Hermite),
+    ("HermiteE", Basis.HermiteE),
+]
+
+fn fixtures!() -> Json $ FsRead:
+    text := read_text!(Path("tests/data/numpy.json"))
+        .expect("reference/poly_fixtures.py writes tests/data/numpy.json")
+    parse(text).expect("the fixture file parses")
+
+fn list(j: Json) -> List[Json]:
+    let mut out: List[Json] = []
+    let i = 0
+    while true:
+        match j.at(i):
+            .Some(v) => out.push(v)
+            .None => break
+        i += 1
+    out
+
+fn num(j: Json) -> f64:
+    j.as_f64().unwrap()
+
+fn field(j: &Json, key: string) -> Json:
+    j.get(key).expect("fixture field $key")
+
+fn vector(j: Json) -> List[f64]:
+    [for x in list(j) => num(x)]
+
+fn complexes(j: Json) -> List[Complex[f64]]:
+    [for p in list(j) => Complex::new(num(p.at(0).unwrap()), num(p.at(1).unwrap()))]
+
+fn pair(j: Json) -> (f64, f64):
+    v := vector(j)
+    (v[0], v[1])
+
+# |got − want| ≤ tol · max(1, max |want|), element by element.
+fn assert_close(got: &List[f64], want: &List[f64], tol: f64, what: string) -> void:
+    assert(
+        got.len() == want.len(),
+        reason="$what: ${got.len()} values, NumPy ${want.len()}: ${debug(*got)}",
+    )
+    let big = 1.0
+    for w in want:
+        big = big.max(w.abs())
+    for k in 0..want.len():
+        assert(
+            (got[k] - want[k]).abs() <= tol * big,
+            reason="$what[$k] = ${got[k]}, NumPy ${want[k]}",
+        )
+
+# Each of NumPy's roots has one of ours within tol · max(1, |root|).
+fn assert_roots(
+    got: &List[Complex[f64]],
+    want: &List[Complex[f64]],
+    tol: f64,
+    what: string,
+) -> void:
+    assert(got.len() == want.len(), reason="$what: ${got.len()} roots, NumPy ${want.len()}")
+    let mut used = [for _ in 0..got.len() => false]
+    for w in want:
+        let best = 0
+        let gap = 1.0 / 0.0
+        for k in 0..got.len():
+            let diff: Complex[f64] = got[k] - w
+            if !used[k] && diff.abs() < gap:
+                best = k
+                gap = diff.abs()
+        used[best] = true
+        assert(
+            gap <= tol * w.abs().max(1.0),
+            reason="$what: NumPy's root ${w.re} + ${w.im}i, nearest ${got[best].re} + ${got[best].im}i",
+        )
+
+it("evaluation"):
+    all := fixtures!()
+    for (name, basis) in BASES:
+        for c in list(field(&all, name).get("eval").unwrap()):
+            s := Series::new(basis, vector(field(&c, "coef")))
+            assert_close(
+                &s.eval_list(&vector(field(&c, "x"))),
+                &vector(field(&c, "y")),
+                1.0e-14,
+                "$name eval",
+            )
+
+it("multiplication and division"):
+    all := fixtures!()
+    for (name, basis) in BASES:
+        group := field(&all, name)
+        for c in list(field(&group, "mul")):
+            a := Series::new(basis, vector(field(&c, "a")))
+            b := Series::new(basis, vector(field(&c, "b")))
+            assert_close(&(a * b).coef(), &vector(field(&c, "product")), 1.0e-14, "$name mul")
+        for c in list(field(&group, "divmod")):
+            a := Series::new(basis, vector(field(&c, "a")))
+            b := Series::new(basis, vector(field(&c, "b")))
+            let (q, r) = a.divmod(&b)
+            assert_close(&q.coef(), &vector(field(&c, "quo")), 1.0e-12, "$name quotient")
+            assert_close(&r.coef(), &vector(field(&c, "rem")), 1.0e-12, "$name remainder")
+
+it("derivatives and integrals"):
+    all := fixtures!()
+    for (name, basis) in BASES:
+        group := field(&all, name)
+        for c in list(field(&group, "deriv")):
+            s := Series::new(basis, vector(field(&c, "coef")))
+            m := usize(num(field(&c, "m")))
+            assert_close(&s.deriv(m).coef(), &vector(field(&c, "out")), 1.0e-14, "$name deriv $m")
+        for c in list(field(&group, "integ")):
+            s := Series::new(basis, vector(field(&c, "coef")))
+            m := usize(num(field(&c, "m")))
+            out := s.integ(m, &vector(field(&c, "k")), num(field(&c, "lbnd")))
+            assert_close(&out.coef(), &vector(field(&c, "out")), 1.0e-14, "$name integ $m")
+
+it("roots and from_roots"):
+    all := fixtures!()
+    for (name, basis) in BASES:
+        group := field(&all, name)
+        for c in list(field(&group, "roots")):
+            s := Series::new(basis, vector(field(&c, "coef")))
+            assert_roots(
+                &s.roots().unwrap(),
+                &complexes(field(&c, "roots")),
+                1.0e-11,
+                "$name roots",
+            )
+        f := field(&group, "fromroots")
+        made := Series::from_roots(basis, &vector(field(&f, "roots")))
+        assert_close(&made.coef(), &vector(field(&f, "coef")), 1.0e-14, "$name fromroots")
+    z := field(&all, "from_complex_roots")
+    got := from_complex_roots(&complexes(field(&z, "roots")))
+    want := complexes(field(&z, "coef"))
+    assert_close(&[for w in got => w.re], &[for w in want => w.re], 1.0e-15, "poly re")
+    assert_close(&[for w in got => w.im], &[for w in want => w.im], 1.0e-15, "poly im")
+
+it("conversion between bases"):
+    all := fixtures!()
+    for (name, basis) in BASES:
+        group := field(&all, name)
+        t := field(&group, "to_power")
+        assert_close(
+            &Series::new(basis, vector(field(&t, "coef"))).convert(Basis.Power).coef(),
+            &vector(field(&t, "out")),
+            1.0e-13,
+            "$name to power",
+        )
+        f := field(&group, "from_power")
+        assert_close(
+            &Series::new(Basis.Power, vector(field(&f, "coef"))).convert(basis).coef(),
+            &vector(field(&f, "out")),
+            1.0e-13,
+            "$name from power",
+        )
+
+it("least-squares fits"):
+    all := fixtures!()
+    for (name, basis) in BASES:
+        f := field(&field(&all, name), "fit")
+        x := vector(field(&f, "x"))
+        y := vector(field(&f, "y"))
+        s := Series::fit(basis, &x, &y, 5).unwrap()
+        # Loose: Laguerre's fit on [0, 1] has coefficients near 3e4 that
+        # cancel, so rounding moves them by 1e-11 relative.
+        assert_close(&s.coef(), &vector(field(&f, "coef")), 1.0e-10, "$name fit")
+        assert_equal(s.domain(), pair(field(&f, "domain")))
+        w := Series::fit_weighted(basis, &x, &y, 4, &vector(field(&f, "w"))).unwrap()
+        assert_close(&w.coef(), &vector(field(&f, "weighted")), 1.0e-10, "$name weighted fit")
+
+it("Vandermonde matrices"):
+    all := fixtures!()
+    for (name, basis) in BASES:
+        v := field(&field(&all, name), "vander")
+        m := vander(basis, &vector(field(&v, "x")), usize(num(field(&v, "deg"))))
+        let mut want: List[f64] = []
+        for row in list(field(&v, "matrix")):
+            for x in vector(row):
+                want.push(x)
+        assert_close(&m.to_list(), &want, 1.0e-14, "$name vander")
+
+it("a domain other than the window"):
+    all := fixtures!()
+    for (name, basis) in BASES:
+        d := field(&field(&all, name), "domain")
+        s := Series::with_domain(
+            basis,
+            vector(field(&d, "coef")),
+            pair(field(&d, "domain")),
+            pair(field(&d, "window")),
+        )
+        assert_close(
+            &s.eval_list(&vector(field(&d, "x"))),
+            &vector(field(&d, "y")),
+            1.0e-14,
+            "$name eval",
+        )
+        assert_close(&s.deriv(1).coef(), &vector(field(&d, "deriv")), 1.0e-14, "$name deriv")
+        assert_close(
+            &s.integ(1, &[0.0], 3.0).coef(),
+            &vector(field(&d, "integ")),
+            1.0e-14,
+            "$name integ",
+        )
+        assert_roots(&s.roots().unwrap(), &complexes(field(&d, "roots")), 1.0e-11, "$name roots")
+        assert_close(
+            &s.convert(basis).coef(),
+            &vector(field(&d, "converted")),
+            1.0e-13,
+            "$name convert",
+        )
+
+it("Gauss quadrature rules, against exact ones"):
+    all := fixtures!()
+    for (name, basis) in BASES:
+        if basis == Basis.Power:
+            continue
+        for g in list(field(&field(&all, name), "gauss")):
+            n := usize(num(field(&g, "n")))
+            let (x, w) = gauss::[f64](basis, n).unwrap()
+            assert_close(&x, &vector(field(&g, "x")), 1.0e-14, "$name $n nodes")
+            # Relative per weight: the outer Hermite weights are tiny.
+            want := vector(field(&g, "w"))
+            for i in 0..n:
+                assert(
+                    (w[i] - want[i]).abs() <= 1.0e-13 * want[i],
+                    reason="$name $n weight $i: ${w[i]}, exact ${want[i]}",
+                )
+
+it("Chebyshev points and interpolation"):
+    all := fixtures!()
+    for c in list(field(&all, "chebpts1")):
+        assert_close(
+            &chebpts1::[f64](usize(num(field(&c, "n")))),
+            &vector(field(&c, "x")),
+            1.0e-16,
+            "chebpts1",
+        )
+    for c in list(field(&all, "chebpts2")):
+        assert_close(
+            &chebpts2::[f64](usize(num(field(&c, "n")))),
+            &vector(field(&c, "x")),
+            1.0e-16,
+            "chebpts2",
+        )
+    for c in list(field(&all, "chebinterpolate_exp")):
+        s := chebinterpolate(fn(x: f64) -> f64: x.exp(), usize(num(field(&c, "deg"))))
+        assert_close(&s.coef(), &vector(field(&c, "coef")), 1.0e-15, "chebinterpolate")

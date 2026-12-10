@@ -36,6 +36,11 @@ fn random[T < Real](rows: usize, cols: usize, rank: usize, seed: u64) -> Matrix[
     right := Matrix::from_list(rank, cols, [for _ in 0..rank * cols => T::from_f64(next())])
     left.matmul(&right)
 
+it("the lib.hd example (hd test doesn't run doc examples)"):
+    a := Matrix::from_rows(&[[2.0, 1.0], [1.0, 3.0]])
+    x := solve(&a, &[3.0, 5.0]).unwrap()
+    assert((x[0] - 0.8).abs() < 1.0e-15 && (x[1] - 1.4).abs() < 1.0e-15)
+
 it("solves a small system, and reports a singular one"):
     a := Matrix::from_rows(&[[2.0, 1.0], [1.0, 3.0]])
     assert_equal(solve(&a, &[3.0, 5.0]).unwrap(), [0.8, 1.4])

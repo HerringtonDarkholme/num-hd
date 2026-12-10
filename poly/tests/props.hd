@@ -1,0 +1,177 @@
+# Algebraic identities on random series in every basis: arithmetic
+# agrees with pointwise evaluation, conversion round-trips, integration
+# inverts differentiation, division reassembles, roots come back, fits
+# reproduce polynomials, and Gauss rules integrate exactly.
+
+use dep.complex.{Complex, Real}
+use pkg.{Basis, Series, gauss, vander}
+use std.testing.{Choices, it_prop_with}
+
+BASES := [
+    Basis.Power,
+    Basis.Chebyshev,
+    Basis.Legendre,
+    Basis.Laguerre,
+    Basis.Hermite,
+    Basis.HermiteE,
+]
+
+fn coefs(c: &mut Choices, max_len: usize) -> List[f64]:
+    [for _ in 0..c.int(1usize..=max_len) => c.float(-2.0..=2.0)]
+
+fn two(c: &mut Choices) -> (Basis, List[f64], List[f64], f64):
+    (c.choose(BASES), coefs(c, 7), coefs(c, 7), c.float(-1.0..=1.0))
+
+# |a − b| ≤ tol · max(1, |b|)
+fn near(a: f64, b: f64, tol: f64) -> bool:
+    (a - b).abs() <= tol * b.abs().max(1.0)
+
+# Σ |cₖ|·|Pₖ(t)|: the size of the terms that sum to s(t), which bounds
+# its rounding error. Laguerre and Hermite coefficients can be large and
+# cancel, so |s(t)| alone would be too strict. Default domain only.
+fn magnitude(s: &Series[f64], t: f64) -> f64:
+    c := s.coef()
+    p := vander(s.basis(), &[t], c.len() - 1)
+    let sum = 0.0
+    for k in 0..c.len():
+        sum += c[k].abs() * p.get(0, k).abs()
+    sum.max(1.0)
+
+it_prop_with("a·b, a + b and −a evaluate pointwise", gen=two, cases=300, prop=fn!(
+    input: (Basis, List[f64], List[f64], f64),
+):
+    let (basis, x, y, t) = input
+    a := Series::new(basis, x)
+    b := Series::new(basis, y)
+    ab := a * b
+    bound := 1.0e-14 * (magnitude(&ab, t) + magnitude(&a, t) * magnitude(&b, t))
+    assert((ab.eval(t) - a.eval(t) * b.eval(t)).abs() <= 16.0 * bound, reason="product at $t")
+    assert(near((a + b).eval(t), a.eval(t) + b.eval(t), 1.0e-13), reason="sum")
+    assert(near((-a).eval(t), -a.eval(t), 0.0), reason="negation")
+    z := a.eval_complex(Complex::new(t, 0.0))
+    assert(
+        near(z.re, a.eval(t), 1.0e-14) && z.im == 0.0,
+        reason="complex evaluation on the real line",
+    )
+    if b.trim(0.0).coef() != [0.0]:
+        let (q, r) = a.divmod(&b)
+        assert(near((q * b + r).eval(t), a.eval(t), 1.0e-9), reason="q·b + r = a")
+        assert(
+            r.degree() < b.trim(0.0).degree() || r.coef() == [0.0],
+            reason="the remainder has lower degree",
+        )
+)
+
+it_prop_with("conversion keeps the function; integ then deriv is the identity", gen=two, cases=300, prop=fn!(
+    input: (Basis, List[f64], List[f64], f64),
+):
+    let (basis, x, _, t) = input
+    s := Series::new(basis, x)
+    for other in BASES:
+        there := s.convert(other)
+        bound := 1.0e-14 * (magnitude(&there, t) + magnitude(&s, t))
+        assert((there.eval(t) - s.eval(t)).abs() <= 8.0 * bound, reason="via ${debug(other)}")
+        back := there.convert(basis)
+        assert(
+            (back.eval(t) - s.eval(t)).abs() <= 8.0 * bound,
+            reason="round trip via ${debug(other)}",
+        )
+    i := s.integ(1, &[0.75], t)
+    assert(near(i.eval(t), 0.75, 1.0e-13), reason="the constant is fixed at the lower bound")
+    d := i.deriv(1)
+    for k in 0..x.len():
+        assert(near(d.coef()[k], x[k], 1.0e-12), reason="coefficient $k")
+)
+
+fn roots_input(c: &mut Choices) -> (Basis, List[f64]):
+    # Distinct, separated real roots, so they are well conditioned.
+    let mut roots: List[f64] = []
+    let next = c.float(-3.0..=-2.0)
+    for _ in 0..c.int(1usize..=6):
+        roots.push(next)
+        next = next + c.float(0.4..=1.2)
+    (c.choose(BASES), roots)
+
+it_prop_with("from_roots then roots gives the roots back", gen=roots_input, cases=300, prop=fn!(
+    input: (Basis, List[f64]),
+):
+    let (basis, roots) = input
+    s := Series::from_roots(basis, &roots)
+    for r in roots:
+        assert(s.eval(r).abs() <= 1.0e-14 * magnitude(&s, r), reason="vanishes at $r")
+    found := s.roots().unwrap()
+    assert_equal(found.len(), roots.len())
+    for i in 0..roots.len():
+        assert(
+            near(found[i].re, roots[i], 1.0e-9) && found[i].im.abs() <= 1.0e-9,
+            reason="root $i: ${found[i].re} + ${found[i].im}i, want ${roots[i]}",
+        )
+)
+
+fn fit_input(c: &mut Choices) -> (Basis, List[f64], f64, f64):
+    lo := c.float(-5.0..=5.0)
+    (c.choose(BASES), coefs(c, 6), lo, lo + c.float(0.5..=10.0))
+
+it_prop_with("a fit to a polynomial's values reproduces it", gen=fit_input, cases=200, prop=fn!(
+    input: (Basis, List[f64], f64, f64),
+):
+    let (basis, x, lo, hi) = input
+    truth := Series::new(Basis.Power, x)
+    n := 3 * x.len() + 2
+    xs := [for i in 0..n => lo + (hi - lo) * f64(i) / f64(n - 1)]
+    ys := truth.eval_list(&xs)
+    fitted := Series::fit(basis, &xs, &ys, x.len() - 1).unwrap()
+    let scale = 1.0
+    for y in ys:
+        scale = scale.max(y.abs())
+    for i in 0..n:
+        assert((fitted.eval(xs[i]) - ys[i]).abs() <= 1.0e-10 * scale, reason="at ${xs[i]}")
+)
+
+fn gauss_input(c: &mut Choices) -> (Basis, usize):
+    (
+        c.choose([Basis.Chebyshev, Basis.Legendre, Basis.Laguerre, Basis.Hermite, Basis.HermiteE]),
+        c.int(1usize..=40),
+    )
+
+it_prop_with("an n-point Gauss rule integrates P₀ … P₂ₙ₋₁ exactly", gen=gauss_input, cases=200, prop=fn!(
+    input: (Basis, usize),
+):
+    let (basis, n) = input
+    let (x, w) = gauss::[f64](basis, n).unwrap()
+    total := basis.weight_total().unwrap()
+    for k in 0..2 * n:
+        let mut c = [for _ in 0..k + 1 => 0.0]
+        c[k] = 1.0
+        p := Series::new(basis, c)
+        let sum = 0.0
+        for i in 0..n:
+            sum += w[i] * p.eval(x[i])
+        # ∫ w·Pₖ = 0 for k ≥ 1 by orthogonality. The error scales with
+        # ‖Pₖ‖ = √(∫ w·Pₖ²), from a rule exact for it.
+        let (xs, ws) = gauss::[f64](basis, k + 1).unwrap()
+        let norm = 0.0
+        for i in 0..k + 1:
+            v := p.eval(xs[i])
+            norm += ws[i] * v * v
+        want := if k == 0: total else: 0.0
+        assert(
+            (sum - want).abs() <= 1.0e-14 * (total * norm).sqrt().max(1.0),
+            reason="k = $k: $sum",
+        )
+    for i in 1..n:
+        assert(x[i] > x[i - 1], reason="ascending nodes")
+)
+
+it("f32 series agree with f64 to f32 precision"):
+    x := [0.5, -1.25, 2.0, 0.125]
+    for basis in BASES:
+        wide := Series::new(basis, x)
+        narrow := Series::new(basis, [for v in x => f32(v)])
+        product := narrow * narrow
+        for t in [-0.75, 0.0, 0.3, 0.9]:
+            want := wide.eval(t) * wide.eval(t)
+            assert(
+                (f64(product.eval(f32(t))) - want).abs() <= 1.0e-5 * want.abs().max(1.0),
+                reason=debug(basis),
+            )

@@ -1,0 +1,123 @@
+## Gauss quadrature rules and Chebyshev points and interpolation.
+
+use dep.complex.Real
+use dep.linalg.{LinalgError, Matrix, eigvalsh}
+use std.contract.require
+use pkg.basis.Basis
+use pkg.series.{Series, vander}
+
+## The `n`-point Gauss rule for the basis's weight: nodes in ascending
+## order and weights, with `Σ wᵢ·f(xᵢ) = ∫ w(x)·f(x) dx` exactly for
+## polynomials of degree below 2n (NumPy's `leggauss`, `chebgauss`,
+## `laggauss`, `hermgauss`, `hermegauss`). NumPy's `chebgauss` lists its
+## nodes in descending order.
+##
+## Golub–Welsch: the nodes are the eigenvalues of the symmetric
+## tridiagonal Jacobi matrix, polished by one Newton step as NumPy does;
+## the weights come from the orthonormal polynomials at the nodes,
+## `1 / Σₖ p̃ₖ(xᵢ)²`, which keeps the tiny outer weights accurate in
+## relative terms.
+pub fn gauss[T < Real](basis: Basis, n: usize) -> Result[(List[T], List[T]), LinalgError]:
+    require("an orthogonal basis (Power has no weight)"):
+        basis != Basis.Power
+    require("at least one point"):
+        n > 0
+    total := T::from_f64(basis.weight_total().unwrap())
+    if basis == Basis.Chebyshev:
+        pi := T::from_f64(f64::pi())
+        nodes := [for i in 0..n => (pi * T::from_f64(f64(2 * (n - 1 - i) + 1) / f64(2 * n))).cos()]
+        return .Ok((nodes, [for _ in 0..n => total / T::from_f64(f64(n))]))
+    # Orthonormal recurrence x·p̃ₖ = bₖ₊₁·p̃ₖ₊₁ + aₖ·p̃ₖ + bₖ·p̃ₖ₋₁.
+    diag := [for k in 0..n => jacobi_diag::[T](basis, k)]
+    off := [for k in 0..n + 1 => jacobi_off::[T](basis, k)]
+    let mut j = Matrix::zeros(n, n)
+    for k in 0..n:
+        j.set(k, k, diag[k])
+        if k + 1 < n:
+            j.set(k + 1, k, off[k + 1])
+            j.set(k, k + 1, off[k + 1])
+    let mut nodes = eigvalsh(&j)?
+    p0 := T::one() / total.sqrt()
+    let mut weights: List[T] = []
+    for i in 0..n:
+        let x = nodes[i]
+        # One Newton step on p̃ₙ, then the Christoffel weight.
+        let (value, slope, _) = orthonormal(&diag, &off, p0, x, n)
+        if slope != T::zero():
+            x = x - value / slope
+        nodes[i] = x
+        let (_, _, squares) = orthonormal(&diag, &off, p0, x, n)
+        weights.push(T::one() / squares)
+    # Symmetric weights give symmetric rules: make them exactly so.
+    if basis != Basis.Laguerre:
+        two := T::one() + T::one()
+        let mut sym_nodes = [for i in 0..n => (nodes[i] - nodes[n - 1 - i]) / two]
+        let mut sym_weights = [for i in 0..n => (weights[i] + weights[n - 1 - i]) / two]
+        nodes = sym_nodes
+        weights = sym_weights
+    # The weights sum to ∫ w; scaling to it removes a common rounding.
+    let sum = T::zero()
+    for w in weights:
+        sum = sum + w
+    .Ok((nodes, [for w in weights => w * total / sum]))
+
+## The Chebyshev points of the first kind, `sin(π·(2i − n + 1)/(2n))`
+## for i < n: ascending, the roots of `Tₙ` (NumPy's `chebpts1`).
+pub fn chebpts1[T < Real](n: usize) -> List[T]:
+    require("at least one point"):
+        n > 0
+    [for i in 0..n => T::from_f64((0.5 * f64::pi() * (2.0 * f64(i) - f64(n) + 1.0) / f64(n)).sin())]
+
+## The Chebyshev points of the second kind, `cos(π·(i/(n − 1) − 1))`:
+## ascending from −1 to 1, the extrema of `Tₙ₋₁` (NumPy's `chebpts2`).
+pub fn chebpts2[T < Real](n: usize) -> List[T]:
+    require("at least two points"):
+        n > 1
+    step := f64::pi() / f64(n - 1)
+    [for i in 0..n => T::from_f64((if i == n - 1: 0.0 else: -f64::pi() + f64(i) * step).cos())]
+
+## The Chebyshev series of degree `deg` that interpolates `f` at the
+## `deg + 1` Chebyshev points of the first kind (NumPy's
+## `chebinterpolate`). Near-best uniform approximation on [−1, 1].
+pub fn chebinterpolate[T < Real](f: fn(T) -> T, deg: usize) -> Series[T]:
+    order := deg + 1
+    x := chebpts1::[T](order)
+    y := [for v in x => f(v)]
+    m := vander(Basis.Chebyshev, &x, deg)
+    let mut c: List[T] = []
+    for j in 0..order:
+        let s = T::zero()
+        for i in 0..order:
+            s = s + m.get(i, j) * y[i]
+        c.push(s / T::from_f64(if j == 0: f64(order) else: 0.5 * f64(order)))
+    Series::new(Basis.Chebyshev, c)
+
+fn jacobi_diag[T < Real](basis: Basis, k: usize) -> T:
+    let (a, b, _) = basis.recurrence(k)
+    T::from_f64(-b / a)
+
+# bₖ = √(γₖ / (αₖ₋₁·αₖ)) for k ≥ 1; b₀ is unused.
+fn jacobi_off[T < Real](basis: Basis, k: usize) -> T:
+    if k == 0:
+        return T::zero()
+    let (prev, _, _) = basis.recurrence(k - 1)
+    let (a, _, g) = basis.recurrence(k)
+    T::from_f64((g / (prev * a)).sqrt())
+
+# p̃ₙ(x), its derivative, and Σₖ₍ₖ<ₙ₎ p̃ₖ(x)².
+fn orthonormal[T < Real](diag: &List[T], off: &List[T], p0: T, x: T, n: usize) -> (T, T, T):
+    let prev = T::zero()
+    let here = p0
+    let dprev = T::zero()
+    let dhere = T::zero()
+    let squares = p0 * p0
+    for k in 0..n:
+        next := ((x - diag[k]) * here - off[k] * prev) / off[k + 1]
+        dnext := ((x - diag[k]) * dhere + here - off[k] * dprev) / off[k + 1]
+        prev = here
+        here = next
+        dprev = dhere
+        dhere = dnext
+        if k + 1 < n:
+            squares = squares + here * here
+    (here, dhere, squares)
