@@ -3,6 +3,6 @@
 ## sort, group-by with aggregation, join, pivot and melt, rolling windows,
 ## and CSV and JSON reading and writing at the edge.
 ##
-## Counterpart: pandas (pandas layer), designed after Polars.
+## Counterpart: pandas; designed after Polars.
 ##
 ## Not started. The plan is in docs/DESIGN.md at the repository root.
