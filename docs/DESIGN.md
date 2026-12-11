@@ -32,18 +32,18 @@ package.
 | Tier | Package | Job | Python counterpart | Status |
 |---|---|---|---|---|
 | Foundation | `complex` | `Complex[T]`, `Real` | built-in `complex` | done; meant to move into std ([hd-lang#3013](https://github.com/HerringtonDarkholme/hd-lang/issues/3013)) |
-| Foundation | `ndarray` | n-d array: shape, strides, views, broadcasting, element-wise ops, reductions, apply a kernel along an axis | `numpy.ndarray` | done: views, broadcasting, operators, reductions, lane kernels, NumPy's float ufuncs, `clip`, `cumsum`/`cumprod`; no fancy indexing yet |
-| Foundation | `random` | seeded generators (PCG64), distribution sampling; state is a value | `numpy.random` | done: NumPy's streams exactly: `SeedSequence`, PCG64 and PCG64DXSM, 31 scalar distributions, multinomial, Dirichlet, multivariate normal, shuffle and `choice` |
+| Foundation | `ndarray` | n-d array: shape, strides, views, broadcasting, element-wise ops, reductions, apply a kernel along an axis | `numpy.ndarray` | done: views, broadcasting, operators, reductions, lane kernels, NumPy's float ufuncs, `clip`, `cumsum`/`cumprod`, `matmul`, `where`, masks, `tile`, `crop`; no fancy indexing yet |
+| Foundation | `random` | seeded generators (PCG64), distribution sampling; state is a value | `numpy.random` | done: NumPy's streams exactly: `SeedSequence`, PCG64 and PCG64DXSM, 31 scalar distributions, multinomial, Dirichlet, multivariate normal, shuffle and `choice`; many draws come as `Array`s, and `shuffle` permutes an `Array`'s rows |
 | Foundation | `special` | gamma, beta, erf, Bessel, incomplete gamma/beta, ... | `scipy.special` | done: gamma family, erf and inverses, incomplete gamma/beta, I₀ I₁ J₀ J₁, logistic; f64 only |
 | Foundation | `fft` | complex and real FFT, plans; later DCT/DST | `scipy.fft`, `numpy.fft` | done: takes and returns `Array`s, along any axis; plans, mixed radix 2/3/4/5, Bluestein, real FFT, norms; no SIMD path yet |
 | Foundation | `linalg` | dense linear algebra on buffers with shape and stride | `scipy.linalg`, `numpy.linalg` | done: takes 2-D `Array`s; LU, Cholesky, QR, least squares, symmetric eigen, general eigenvalues, SVD, pinv, norms; real matrices only |
-| Algorithms | `poly` | polynomials in several bases: evaluate, fit, roots | `numpy.polynomial` | done: six bases as one `Series`, arithmetic, calculus, fit, roots, conversion, Gauss rules |
-| Algorithms | `signal` | filter design and filtering, convolution, windows, resampling, STFT | `scipy.signal` | done: 14 windows, convolution (direct and FFT), `lfilter`/`sosfilt`/`filtfilt` and a streaming `SosFilter`, Butterworth/Chebyshev/Bessel design, `firwin`, cookbook biquads, resampling, Welch; no STFT or elliptic design yet |
-| Algorithms | `stats` | descriptive statistics, distributions, tests | `scipy.stats` | done |
+| Algorithms | `poly` | polynomials in several bases: evaluate, fit, roots | `numpy.polynomial` | done: takes and returns `Array`s; six bases as one `Series`, evaluation on any shape, arithmetic, calculus, fit, roots, conversion, Gauss rules |
+| Algorithms | `signal` | filter design and filtering, convolution, windows, resampling, STFT | `scipy.signal` | done, on `Array`s along an axis: 14 windows, convolution (direct and FFT, 1-D), `lfilter`/`sosfilt`/`filtfilt` and a streaming `SosFilter`, Butterworth/Chebyshev/Bessel design, `firwin`, cookbook biquads, resampling, Welch; no STFT or elliptic design yet |
+| Algorithms | `stats` | descriptive statistics, distributions, tests | `scipy.stats` | done: takes `Array`s; reductions over every element or along an axis, 23 distributions (scalar methods, applied with `map`), SciPy's tests |
 | Algorithms | `optimize` | roots, minimization, least squares, curve fitting | `scipy.optimize` | not started |
 | Algorithms | `integrate` | quadrature, ODE solvers, numerical differentiation | `scipy.integrate`, `scipy.differentiate` | not started |
 | Algorithms | `interpolate` | 1-D interpolation, splines, scattered n-D | `numpy.interp`, `scipy.interpolate` | started: `interp`, bit-exact with `numpy.interp`; no splines or n-D yet |
-| Algorithms | `ndimage` | n-d filters, morphology, labelling, transforms | `scipy.ndimage` | started: `label` and count/sum/mean/minimum/maximum over labels, as SciPy numbers and computes them; no filters, morphology or transforms yet |
+| Algorithms | `ndimage` | n-d filters, morphology, labelling, transforms | `scipy.ndimage` | started: `label`, `find_objects`, and count/sum/mean/minimum/maximum over labels as `Array`s shaped like the index, as SciPy numbers and computes them; no filters, morphology or transforms yet |
 | Algorithms | `spatial` | KD-tree, distances, rotations, hulls, Delaunay | `scipy.spatial` | not started |
 | Algorithms | `sparse` | sparse matrices, iterative solvers, graph algorithms | `scipy.sparse` | not started |
 | Algorithms | `cluster` | k-means, hierarchical clustering | `scipy.cluster` | not started |
@@ -67,11 +67,11 @@ complex   special                             (no dependencies)
 ndarray ─→ complex
 fft ─→ complex, ndarray
 linalg ─→ complex
-random ─→ linalg
-poly ─→ complex, linalg
+random ─→ linalg, ndarray
+poly ─→ complex, linalg, ndarray
 signal ─→ complex, fft, linalg, ndarray, poly, special
 optimize, integrate, interpolate, spatial, sparse ─→ linalg
-stats ─→ special, random
+stats ─→ ndarray, special, random
 cluster ─→ spatial, linalg, random
 ndimage ─→ ndarray, fft, linalg
 frame                                          (no dependencies)
@@ -91,8 +91,9 @@ altogether. That was the wrong trade, and is gone. See
 
 **`frame` is its own island.** pandas is built on NumPy arrays; `frame` is
 built on typed columns (`Column[T]` with a validity mask), as Polars and
-Apache Arrow are. Statistics over a column are plain-list calls into
-`stats`, made by the user or by a later adapter, not a dependency.
+Apache Arrow are. Statistics over a column are calls into `stats` on an
+`Array` of its values, made by the user or by a later adapter, not a
+dependency.
 
 ### `frame`: Polars' design, not pandas'
 
@@ -223,11 +224,14 @@ Research: [research/ndarray.md](research/ndarray.md). Signatures are in
 `ndarray/src/array.hd` and `hd doc`.
 
 ```
-Array[T]: from_list(data, shape), vector, full, from_fn(shape, f)
-          shape, ndim, len, strides, is_standard_layout, get, set, fill, a[[i, j]]
-          to_list, to_standard
+Array[T]: from_list(data, shape), vector, scalar (0-d), full, from_fn(shape, f);
+          Array::from(list) and list.into() (IntoArray)
+          shape, ndim, len, strides, is_standard_layout, get, set, fill, fill_where
+          a[i], a[(i, j)], a[(i, j, k)] (no allocation), a[[i, j]]
+          to_list, to_standard, to_memory_list, memory_axes
   views:  transpose, permute_axes, swap_axes, slice_axis(axis, a..b, step),
           index_axis, flip, expand_dims, squeeze, broadcast_to, reshape, flatten
+  copies: crop(ranges), extract(mask), tile(reps)
   math:   map, map_in_place, zip_with (broadcasting); + - * / with an array
           (broadcasting) or a scalar on the right; unary -
           sin, cos, exp, log, tanh, abs, sign, round(decimals), clip(lo, hi)
@@ -238,6 +242,8 @@ Array[T]: from_list(data, shape), vector, full, from_fn(shape, f)
           as_list_mut (the whole buffer, row-major, for a list kernel; no copy when owned)
 zeros, ones, arange, linspace, eye, concatenate, stack, broadcast_shape
 matmul, inner, trace
+where(cond, a, b), nonzero(mask), maximum, minimum
+ArrayLike: to_array, for Array, List, numbers and Complex (NumPy's array_like)
 ```
 
 - **One type.** `Array[T]` is a `List[T]` buffer, a shape, strides in
@@ -262,7 +268,15 @@ matmul, inner, trace
 - **NumPy's numbers, exactly.** `sum` is pairwise over contiguous data.
   Along a leading axis it adds whole rows in memory order. These are
   NumPy's two methods, so sums match NumPy bit for bit, which the
-  fixtures check. `min` and `max` return NaN when any element is NaN, as
+  fixtures check. Like NumPy's iterator, both follow the buffer, not the
+  axis order: `a.transpose().sum()` adds the buffer as it lies, so it
+  equals `a.sum()` bit for bit, and `sum_axis` on a transposed view
+  reduces in memory order and permutes the result back. Length-1 axes
+  are dropped first, as NumPy drops them, so summing axis 1 of a
+  2 × 8 × 1 array is pairwise. `memory_axes` gives the axes from
+  outermost to innermost in the buffer, and `to_memory_list` is NumPy's
+  `ravel(order='K')`. Flipped views (negative strides) still reduce in
+  axis order; NumPy reverses them first. `min` and `max` return NaN when any element is NaN, as
   NumPy's do. `argmin`/`argmax` give the first NaN, then the first
   extreme. `linspace` uses NumPy's `start + i·step`.
 - **Kernels along an axis.** `update_lanes(axis, kernel)` runs a list
@@ -290,7 +304,15 @@ matmul, inner, trace
     it stays within 1 ulp of the correctly rounded value and 2 ulp of
     NumPy, and in the cases measured it was correctly rounded more often
     than NumPy ([research](research/ndarray.md)).
-- **Not built:** index arrays and boolean masks ("fancy indexing"),
+- **Indexing without allocation.** `a[i]`, `a[(i, j)]` and
+  `a[(i, j, k)]` read an element from integer keys; `a[[i, j]]` and
+  `get(&[..])` take a list of any length and allocate it. An index
+  computed from an unannotated integer (`n := 10` then `a[n - 1]`)
+  needs a type, `let n: usize = 10`: with several `Index` impls, hd
+  0.0.11 picks none for it
+  ([hd-lang#3049](https://github.com/HerringtonDarkholme/hd-lang/issues/3049)).
+- **Not built:** index arrays and `a[mask]` syntax ("fancy indexing";
+  masks go through `where`, `extract` and `fill_where`),
   `assign` to a region, batched (3-D) `matmul`, sorting,
   printing with NumPy's line wrapping and `...` elision. Of the ufuncs,
   only the ones above: no `tan`, `arcsin`, `log10`, `expm1`, `power` or
@@ -415,11 +437,19 @@ norm_fro, norm_1, norm_inf, norm_2, cond, matrix_power, epsilon
 ```
 Basis: Power Chebyshev Legendre Laguerre Hermite HermiteE
 Series[T]: new, with_domain, from_roots, fit, fit_weighted, eval,
-           eval_list, eval_complex, + − × ÷ (divmod), pow, deriv, integ,
+           eval_array, eval_complex, + − × ÷ (divmod), pow, deriv, integ,
            roots, convert, trim, cutdeg, mapparms
 vander, mulx, from_complex_roots, gauss, chebpts1, chebpts2,
 chebinterpolate
 ```
+
+- **Arrays at the edge, lists inside.** Coefficients, roots, points,
+  fit data, integration constants, Gauss nodes and weights go in and
+  come out as one-axis `Array`s; `Series` keeps a private coefficient
+  list. `eval_array` is NumPy's `p(x)`: any shape and layout, the result
+  in `x`'s shape, each element equal to the scalar `eval`. `vander`
+  takes any shape too and appends an axis of length `deg + 1`, as
+  NumPy's `polyvander` does.
 
 - **One type for NumPy's six classes.** The basis is a value. Every
   operation except differentiation and integration is written once, from
@@ -444,18 +474,42 @@ chebinterpolate
 ### `signal`: what was built
 
 ```
-Window (14 kinds), get_window
-convolve, correlate, fftconvolve (Mode: Full Same Valid; Method: Auto Direct Fft)
-lfilter, lfilter_with, lfilter_zi, filtfilt
-sosfilt, sosfilt_with, sosfilt_zi, sosfiltfilt, SosFilter (process, reset, state)
-Ba, Zpk, Sos, Section: to_zpk, to_ba, to_sos, response, analog_response; freqz_grid
+Window (14 kinds), get_window, hanning, hamming, blackman, bartlett -> Array[f64]
+convolve, correlate, fftconvolve(&Array[T], &Array[T], Mode, Method) -> Array[T]   (1-D)
+lfilter(&b, &a, &x, axis=) -> Array[T]; lfilter_with(.., &zi, axis=) -> (y, zf); lfilter_zi
+filtfilt(&b, &a, &x, padlen=, axis=) -> Result[Array[T], _]
+sosfilt, sosfilt_with, sosfilt_zi (sections × 2), sosfiltfilt (axis=)
+SosFilter: process(&mut Array[T]), reset, state, set_state     (state: sections × 2)
+Ba { b, a: Array[f64] }, Zpk { zeros, poles: Array[Complex[f64]], gain }, Sos, Section
+  to_zpk, to_ba, to_sos, response(&Array[f64], fs), analog_response(&Array[f64])
+  Sos::from_array, to_array (n × 6); Section::to_array (6); freqz_grid -> Array[f64]
 iirfilter, butter, cheby1, cheby2, bessel, prototype, lp2lp, lp2hp, lp2bp, lp2bs, bilinear
-firwin, kaiser_beta, kaiser_atten, kaiserord, sinc
+firwin(numtaps, &Array[f64], fs, ..) -> Array[f64]; kaiser_beta, kaiser_atten, kaiserord, sinc
 cookbook (RBJ: lowpass, highpass, bandpass, notch, allpass, peaking, shelves)
-upfirdn, resample_poly, resample
-welch, periodogram, hilbert, detrend
+upfirdn, resample_poly, resample (axis=)
+welch, periodogram (axis=) -> (Array[f64], Array[f64]); hilbert, detrend (axis=)
 ```
 
+- **Arrays along an axis.** Filters, resamplers and spectral functions
+  take `axis: usize? = .None` (the last axis) and keep the others: a
+  channels × samples array is filtered channel by channel, and `welch`'s
+  spectrum keeps the channel axis. States are shaped as SciPy's:
+  `lfilter_with`'s `zi` is `x`'s shape with the axis `max(len a, len b) − 1`
+  long; `sosfilt_with`'s is `(sections, …)` with the axis 2 long, so
+  `(sections, 2)` for one channel. Internally the axis moves last, one
+  `to_list` gives the lanes back to back, and the DF2T and section loops
+  run on that list; on a standard-layout array along the last axis
+  nothing is copied. Property tests check, bit for bit, that filtering
+  along either axis of a matrix equals filtering each lane alone, and
+  that a transposed input gives its contiguous copy's numbers.
+- **SciPy's defaults, including the odd one.** `resample` and
+  `resample_poly` take `axis: usize = 0`, the first axis, as SciPy's
+  do; every other function's `.None` is the last axis (SciPy's
+  `axis=-1`).
+- **Not n-D: convolution.** `convolve`, `correlate` and `fftconvolve`
+  take one-axis arrays (`require`d); SciPy's convolve every axis of
+  n-D inputs. `Window.GeneralCosine` keeps its coefficients as a
+  `List[f64]`: a window is a parameter, like `Mode`, and keeps `Debug`.
 - **Design in f64, filter in the signal's type.** Coefficients are
   always f64; `lfilter`, `sosfilt`, `SosFilter` and the resamplers are
   generic over `T < Real`, so f32 audio stays f32.
@@ -464,8 +518,11 @@ welch, periodogram, hilbert, detrend
   `zpk2sos` pairing (`'nearest'`) step by step, so the sections equal
   SciPy's section for section, to 1e-9.
 - **A stateful filter for streams.** `SosFilter` keeps its state and
-  processes blocks in place without allocating. A property test checks
-  that any split into blocks equals one `sosfilt` call, bit for bit.
+  processes a one-axis block in place: an array that owns its buffer is
+  filtered in it (`as_list_mut`), without copying or allocating. A
+  property test checks that any split into blocks equals one `sosfilt`
+  call, bit for bit. `Ba` and `Zpk` hold arrays, so they derive `Eq`
+  but no longer `Debug`.
 - **SciPy's edge handling.** `filtfilt` and `sosfiltfilt` use odd
   extension and steady-state initial conditions with SciPy's default
   padding. `resample_poly` uses SciPy's Kaiser (β = 5) filter, length
@@ -503,6 +560,8 @@ BitGenerator (trait): next_u64, next_u32, from_sequence, spawn_sequences
 Pcg64, Pcg64Dxsm: from_seed, new, state, advance, jumped
 Generator[B < BitGenerator], default_rng: random, random_f32, uniform,
   integers, bytes, spawn
+  random_array, uniform_array, integers_array, standard_normal_array,
+  normal_array, standard_exponential_array, exponential_array
   normal, standard_normal, exponential, standard_exponential, gamma,
   standard_gamma, beta, chisquare, noncentral_chisquare, f, noncentral_f,
   standard_t, standard_cauchy, lognormal, laplace, logistic, gumbel,
@@ -528,15 +587,57 @@ Generator[B < BitGenerator], default_rng: random, random_f32, uniform,
   replay it, `spawn` for independent children (NumPy's spawn tree).
   `Generator` is generic over its bit generator, so draws dispatch
   statically.
-- **Methods, not `size=`.** Arrays of draws come from comprehensions,
-  `[for _ in 0..n => g.normal(0.0, 1.0)]`, which draw the same values
-  NumPy's fills do.
+- **`size=` is an `*_array` method.** NumPy's
+  `rng.normal(loc, scale, size=(2, 3))` is
+  `rng.normal_array([2, 3], &loc, &scale)`: `size` comes first and is a
+  shape (`[]` is one 0-d draw), the parameters are array-like (an
+  `Array`, a list or a number) and must broadcast to `size`, as NumPy
+  raises otherwise. Element k, in row-major order, is the scalar draw
+  with the parameters at k, so the call draws exactly what those scalar
+  calls draw and leaves the stream where they leave it (checked against
+  NumPy 2.5.5 for 0- to 3-axis sizes, a row of means over a matrix of
+  scales, and sizes with a 0, which draw nothing). The forms:
+  `random_array`, `standard_normal_array` and
+  `standard_exponential_array` (size only), `uniform_array(size, low,
+  high)`, `normal_array(size, loc, scale)`, `exponential_array(size,
+  scale)`, and `integers_array(size, low, high, endpoint)`.
+  - `size` is required. NumPy's `size=None` with array parameters means
+    their broadcast shape; hd has no defaulted parameter before required
+    ones, so write `broadcast_shape(&loc.shape(), &scale.shape())`.
+  - `integers_array` takes number bounds; array bounds are not built.
+    NumPy's int64 path for them draws, per element, what the scalar
+    `integers` draws (checked on 300 broadcast cases across the 32/64-bit
+    switch, buffered half included), so an `ArrayLike[i64]` form would be
+    the same loop.
+  - Other distributions build the list with a comprehension and
+    `Array::from_list`.
+- **Arrays in, arrays out.** Every array input is array-like (`&X` with
+  `X < ArrayLike[f64]`, converted once on entry), so
+  `rng.dirichlet(&[1.0, 2.0])` works. `multinomial(n, pvals)` and
+  `dirichlet(alpha)` take one axis and return one;
+  `multivariate_normal` takes `mean` of one axis and `cov` of two and
+  returns one axis; `choice_weighted` takes `p` of one axis. Any layout:
+  a strided view draws what its contiguous copy draws. `shuffle` takes
+  `&mut Array[T]` and permutes along the first axis as NumPy's does, so
+  the rows of a matrix move as wholes; it draws what `permutation` of
+  the row count draws, and nothing for an empty array. `permutation`
+  and `choice` return `Array[usize]`: NumPy's int64 there is its index
+  type, and hd's is `usize`, as `ndarray`'s `argmax` returns.
+- **Key material stays `List`.** `SeedSequence`'s words (`from_seeds`,
+  `from_words`, `spawn_key`, `generate_state`, `generate_state64`),
+  `spawn`'s generators and `bytes` are seeds and raw bytes, not data to
+  compute with, so the `Array` rule does not cover them.
 - **Tests:** NumPy fixtures for seeding, both bit generators (including
   advance and jumped), each distribution over its algorithm's branches
   (BTPE, PTRS, HRUA, the gamma and beta paths), and the multivariate and
-  permutation methods. Properties check jump-ahead against stepping,
-  integer bounds at the 32/64-bit switch, distinctness without
-  replacement, and 27 sample means within five standard errors.
+  permutation methods; shaped draws with broadcast parameters, bit for
+  bit, stream position included. Properties check jump-ahead against
+  stepping, integer bounds at the 32/64-bit switch, distinctness without
+  replacement, `shuffle` on matrices and transposed views against
+  `permutation`, every shaped draw against its scalar draws (and a row
+  of parameters over a matrix against element-wise draws), strided
+  weights against their contiguous copies, and 27 sample means within
+  five standard errors.
 - **Speed** (ms per 1M draws, hd release vs NumPy 2.5.5): raw PCG64
   4.9 vs 4.0; `random` 6.2 vs 3.9; `standard_normal` 14.2 vs 4.4;
   `standard_exponential` 8.6 vs 4.5; gamma(2.5) 34 vs 11; `integers`
@@ -549,7 +650,8 @@ Generator[B < BitGenerator], default_rng: random, random_f32, uniform,
   and is 14 of `integers`' 19.8 ns.
 - **Not built:** the legacy `RandomState` and MT19937, Philox and
   SFC64, `multivariate_hypergeometric`, `permuted`, the `out=` and
-  `dtype=` variants, and f32 ziggurats.
+  `dtype=` variants, f32 ziggurats, `integers` with array bounds, and
+  `size=` forms of the other distributions.
 
 ### `stats`: what was built
 
@@ -568,7 +670,8 @@ Discrete (trait): pmf, logpmf, cdf, sf, logcdf, logsf, ppf, isf,
 sum, mean, var, std, sem, moment, skew, kurtosis, gmean, hmean,
   variation, zscore, trim_mean, mode, sorted, cov, describe
 quantile, quantiles, quantile_sorted, median, iqr (QuantileMethod: NumPy's nine)
-rankdata (RankMethod), rank_with_ties
+mean_axis, var_axis, std_axis, median_axis, quantile_axis
+rankdata (RankMethod)
 ttest_1samp, ttest_ind, ttest_rel (+ confidence_interval)
 pearsonr, spearmanr, kendalltau, linregress
 chisquare, chisquare_expected, chi2_contingency, fisher_exact, binomtest
@@ -595,12 +698,32 @@ skewtest, kurtosistest, normaltest
   support, and `ppf(1)` is its top (`i64` max when unbounded, where
   SciPy says ∞). An invalid p is a contract failure, because an integer
   has no NaN.
-- **Descriptive statistics are NumPy's, bit for bit.** `sum`, `mean`
-  and `var` reproduce NumPy's pairwise summation (blocks of 128, eight
-  accumulators). `quantile` reproduces NumPy's nine methods, including
-  its special case for `linear`. A single quantile selects in O(n)
-  rather than sorting. NaN propagates; `mode` counts NaN as one more
-  value, as SciPy does.
+- **On `Array`s.** A reduction takes any shape and layout and reduces
+  every element (SciPy's `axis=None`). `zscore` keeps the shape;
+  `rankdata` and `sorted` flatten, as SciPy's and NumPy's do with
+  `axis=None`. `mean_axis`, `var_axis`, `std_axis`, `median_axis` and
+  `quantile_axis` drop the axis (SciPy's `axis=k`): the mean and
+  variance through `ndarray`'s `sum_axis`, the median and quantiles by
+  running the scalar reduction on every lane. Tests
+  take one-axis samples (a contract failure otherwise, since SciPy
+  would test along an axis), groups as `List[Array]`, and
+  `chi2_contingency` a two-axis table; `Contingency.expected` is an
+  `Array` of the table's shape. Distributions keep scalar methods.
+- **Descriptive statistics are NumPy's, bit for bit.** `sum` is
+  `ndarray`'s `Array.sum`, NumPy's pairwise summation (blocks of 128,
+  eight accumulators); `mean` and `var` sum through it, and the axis
+  forms through `sum_axis`. Like NumPy's, both add in memory order: a
+  transposed view sums its buffer as it lies, so `mean(&a.transpose())`
+  equals `mean(&a)` bit for bit, not the mean of the transposed copy.
+  Along an axis other than the innermost, whole rows are added in
+  order, and length-1 axes are dropped first, as NumPy does. Fixtures
+  check `mean_axis`, `var_axis` and `std_axis` against NumPy 2.5.5 bit
+  for bit on 2- and 3-axis arrays, transposed views included. Order-free
+  results (`median`, `quantile`, `rankdata`) don't depend on the
+  layout. `quantile` reproduces NumPy's nine methods, including its
+  special case for `linear`. A single quantile selects in O(n) rather
+  than sorting. NaN propagates; `mode` counts NaN as one more value, as
+  SciPy does.
 - **Tests follow SciPy 1.18's definitions**, read from its source:
   - the `auto` rules for choosing exact or asymptotic p-values;
   - the two-sided minimum-likelihood sums for `binomtest` (relative
@@ -813,14 +936,16 @@ remainder(a, b)                    NumPy's floor modulo, used by period
 ### `ndimage`: what was built
 
 Research: [research/ndimage.md](research/ndimage.md). Signatures are in
-`ndimage/src/label.hd` and `ndimage/src/measure.hd`.
+`ndimage/src/label.hd`, `ndimage/src/objects.hd` and
+`ndimage/src/measure.hd`.
 
 ```
 label(input: &Array[bool], structure=.None) -> (Array[i32], usize)
 generate_binary_structure(rank, connectivity) -> Array[bool]
-Regions: All | Label(i32) | Labels(List[i32])        SciPy's index argument
-count, sum, mean, minimum, maximum(input: &Array[f64], labels: &Array[i32],
-                                   index=&.All) -> List[...]
+find_objects(labels: &Array[i32], max_label=0) -> List[List[Range[usize]]?]
+Regions: All | Label(i32) | Labels(Array[i32])       SciPy's index argument
+count(input: &Array[f64], labels: &Array[i32], index=&.All) -> Array[usize]
+sum, mean, minimum, maximum(input, labels, index=&.All) -> Array[f64]
 ```
 
 - **SciPy's numbers.** Components are numbered in the order of their
@@ -831,17 +956,38 @@ count, sum, mean, minimum, maximum(input: &Array[f64], labels: &Array[i32],
   other structures, and empty arrays. A property test compares `label`
   with a flood fill run in row-major order on random masks at random
   connectivity. Another compares the measurements with direct loops,
-  including labels spread far apart, which take the map path.
-- **`index` changes the arithmetic, as in SciPy.** A list of labels sums
-  one element at a time from +0 (SciPy's `bincount`). A single label or
+  including labels spread far apart, which take the map path. Others
+  check that transposed input, labels and index give their contiguous
+  copies' bits, and that a 2-D index gives a 2-D result whose elements
+  are each label measured alone.
+- **`index` changes the arithmetic, as in SciPy.** `.Labels` sums one
+  element at a time from +0 (SciPy's `bincount`). A single label or
   `.All` sums pairwise (NumPy's `sum`). An absent label gives 0 for
-  `sum`, `minimum` and `maximum` and NaN for `mean`. For a list, NaN
+  `sum`, `minimum` and `maximum` and NaN for `mean`. For `.Labels`, NaN
   sorts last, so `minimum` is NaN only when a whole region is NaN. With
   one label, any NaN gives NaN, and an empty region is a `require`
   failure where SciPy raises. The fixtures check every measurement bit
   for bit.
+- **Results are `Array`s shaped like the index.** `.Labels(a)` gives
+  one result per element of `a`, in `a`'s shape, as SciPy 1.18.1 does
+  for an array index: `mean(img, lbl, index=np.array([[1, 2], [3, 4]]))`
+  is (2, 2). A 0-d `a` (`Array::scalar(l)`) gives a 0-d result with the
+  list path's arithmetic, as SciPy's `minimum` and `maximum` do; SciPy's
+  `sum_labels` and `mean` raise `TypeError` there. `.All` and `.Label`
+  give a one-element 1-D array where SciPy returns a scalar, so every
+  measurement has one return type and `r[0]` reads it; there is no
+  scalar twin. Input, labels and index may have any layout: kernels
+  read `to_list()`, so a transposed view gives its contiguous copy's
+  bits.
 - **`count`** is not in SciPy. It is the divisor of `mean`, equal to
-  `sum_labels(ones_like(input), labels, index)`.
+  `sum_labels(ones_like(input), labels, index)`. It is `Array[usize]`:
+  SciPy counts with `bincount`, whose `intp` is NumPy's index type, and
+  `usize` is hd's (`len`, `argmax`). `sum_labels` of ones would be
+  float64, but a count is a whole number.
+- **`find_objects` returns a list,** not an `Array`: SciPy returns a
+  Python list of slice tuples, and a box is ranges, not numbers. Each
+  box is one `Range[usize]` per axis, `.None` for an absent label, and
+  `image.crop(&box)` cuts it out.
 - **`Regions`, not `Index`,** so the type isn't confused with std's
   `Index` trait. Variants are written `Regions.All` or, where the type is
   known, `.All`.
@@ -850,9 +996,9 @@ count, sum, mean, minimum, maximum(input: &Array[f64], labels: &Array[i32],
   opening, closing, fill holes, distance transforms), geometric
   transforms (shift, zoom, rotate, affine, `map_coordinates`, spline
   filters), and the other measurements: variance, standard deviation,
-  median, extrema positions, center of mass, `find_objects`,
-  `histogram`, `labeled_comprehension`, watershed. Also missing: labels
-  of other integer types, `labels` broadcasting against `input`, and an
+  median, extrema positions, center of mass, `histogram`,
+  `labeled_comprehension`, watershed. Also missing: labels of other
+  integer types, `labels` broadcasting against `input`, and an
   `output` argument.
 
 ## Principles
@@ -899,7 +1045,9 @@ package's next release (0.0.2) carries the change.
 2. **n dimensions where NumPy has them.** A function SciPy runs along an
    axis takes `axis: usize? = .None`, where `.None` is the last axis
    (SciPy's `axis=-1`), and keeps every other axis: `lfilter` on a
-   channels × samples array filters each channel. Element-wise functions
+   channels × samples array filters each channel. Where SciPy's default
+   is another axis, the default follows it: `resample` and
+   `resample_poly` take `axis: usize = 0`. Element-wise functions
    keep the input's shape (`interp`'s `x`). `special`'s functions take
    and return one number and apply to an array as `x.map(gamma)`;
    reductions follow `ndarray`'s `sum` / `sum_axis` pair (`logsumexp`,
@@ -911,16 +1059,31 @@ package's next release (0.0.2) carries the change.
 4. **Writing in place goes through `&mut Array`.** Writing into an array
    held by one owner does not copy (copy-on-write copies only shared
    buffers; measured: 20 passes over a million elements in place, 22 ms).
-5. **Short literals:** `[1.0, -0.5].into()` with
+5. **Inputs are array-like.** An input array parameter is `x: &X` with
+   `X < ArrayLike[T]` (one type parameter per array, named after it:
+   `xp: &Xp`), rebound once on entry as `x := &x.to_array()`, as NumPy
+   calls `asarray`. So a list literal or a single number is accepted
+   directly: `interp(&0.5, &xp, &fp)`, `solve(&a, &[1.0, 2.0])`,
+   `logsumexp(&[1.0, 2.0])`, `Series::new(Basis.Power, [1.0, 2.0])`.
+   A list is one axis, a number is 0-d, and an `Array` passes through
+   without a copy. Outputs (`&mut Array`), `self` and results stay
+   `Array`. To build an `Array` value, `[1.0, -0.5].into()` with
    `use dep.ndarray.{IntoArray}`, or `Array::from([...])` with
-   `use std.convert.{From}`. hd's std has `From` but no `Into`, so
-   `ndarray` supplies the `into` method itself.
+   `use std.convert.{From}` (hd's std has `From` but no `Into`, so
+   `ndarray` supplies the `into` method itself). hd 0.0.11 infers a
+   literal's element type from a concrete parameter but not through the
+   trait bound: integer literals default to `usize`, and an empty
+   literal has no type ([hd-lang#3052](https://github.com/HerringtonDarkholme/hd-lang/issues/3052)). So `ndimage`'s `labels: &Array[i32]` and
+   `stats`' `mean_axis` / `median_axis` (called with
+   `Array::from_list([], ...)`) stay `&Array`.
 6. **Kernels can stay private list functions.** A loop that is easiest
    on a `List` lives as a private `fn …_list` inside its package; the
    public function converts once at the boundary. No public list twin.
 
 **Not changed.** `frame`'s typed columns (`Column[T]` with a validity
 mask) are their own design; joining them to `Array` is a later adapter.
+`random`'s seed words (`SeedSequence`), `spawn` and `bytes` stay `List`:
+they are key material, not data.
 
 ## Where `complex` belongs
 
