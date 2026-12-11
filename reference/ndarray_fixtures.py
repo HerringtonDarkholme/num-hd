@@ -16,6 +16,8 @@ shape and its elements in row-major order.
 import json
 import pathlib
 
+import math
+
 import numpy as np
 
 rng = np.random.default_rng(20261210)
@@ -43,6 +45,11 @@ def start(shape, values=None):
 #   slice axis from to step | flip axis | index axis i | transpose
 #   sum_axis axis | min_axis axis | max_axis axis | mean_axis axis
 #   add_shape shape (adds arange(prod(shape)).reshape(shape) * 100)
+#   where_shape shape: where(a % 3 == 0, a, -arange(shape))
+#   where_cond_shape shape v: where(arange(shape) % 2 == 0, a, v)
+#   fill_where v: a[a % 3 == 0] = v
+#   fill_where_shape shape v: copyto(a, v, where=arange(shape) % 2 == 0)
+#   extract: a[a % 3 == 0] | tile reps | nonzero k: nonzero(a % 3 == 0)[k]
 def apply(a, ops):
     for op in ops:
         kind = op[0]
@@ -67,6 +74,23 @@ def apply(a, ops):
             a = a.mean(axis=op[1])
         elif kind == "add_shape":
             a = a + np.arange(int(np.prod(op[1])), dtype=float).reshape(op[1]) * 100
+        elif kind == "where_shape":
+            a = np.where(a % 3 == 0, a, -np.arange(int(np.prod(op[1])), dtype=float).reshape(op[1]))
+        elif kind == "where_cond_shape":
+            cond = np.arange(int(np.prod(op[1]))).reshape(op[1]) % 2 == 0
+            a = np.where(cond, a, np.float64(op[2]))
+        elif kind == "fill_where":
+            a = a.copy()
+            a[a % 3 == 0] = op[1]
+        elif kind == "fill_where_shape":
+            a = a.copy()
+            np.copyto(a, op[2], where=np.arange(int(np.prod(op[1]))).reshape(op[1]) % 2 == 0)
+        elif kind == "extract":
+            a = a[a % 3 == 0]
+        elif kind == "tile":
+            a = np.tile(a, op[1])
+        elif kind == "nonzero":
+            a = np.nonzero(a % 3 == 0)[op[1]].astype(float)
         else:
             raise ValueError(kind)
     return a
@@ -81,6 +105,30 @@ case("negative step slice", [10], [["flip", 0], ["slice", 0, 1, 9, 3]])
 case("a[::-1, 1::2] on 4x5", [4, 5], [["flip", 0], ["slice", 1, 1, 5, 2]])
 case("index then transpose", [2, 3, 4], [["index", 1, 2], ["transpose"]])
 case("broadcast (3,1) + (4,)", [3, 1], [["add_shape", [4]]])
+case("where, same shape", [3, 4], [["where_shape", [3, 4]]])
+case("where, b broadcasts", [2, 3, 4], [["where_shape", [4]]])
+case("where, a broadcasts", [4], [["where_shape", [3, 4]]])
+case("where on a view", [4, 5], [["transpose"], ["flip", 1], ["where_shape", [5, 1]]])
+case("where, cond broadcasts, scalar b", [3, 4], [["where_cond_shape", [3, 1], -1.5]])
+case("where, all three broadcast", [1, 4], [["where_cond_shape", [3, 1], 7.0]])
+case("where with NaN", [6], [["where_shape", [6]]], [0.0, float("nan"), 3.0, -3.0, float("inf"), -0.0])
+case("fill_where", [3, 4], [["fill_where", -9.0]])
+case("fill_where on a flipped view", [3, 4], [["flip", 0], ["fill_where", 0.5]])
+case("fill_where with NaN", [5], [["fill_where", float("nan")]], [3.0, 1.0, float("nan"), 6.0, -0.0])
+case("fill_where, mask broadcasts", [2, 3, 4], [["fill_where_shape", [3, 1], 100.0]])
+case("extract", [3, 5], [["extract"]])
+case("extract from a view", [4, 6], [["slice", 1, 1, 6, 2], ["transpose"], ["extract"]])
+case("extract nothing", [2, 2], [["extract"]], [1.0, 2.0, 4.0, 5.0])
+case("tile 1-D", [3], [["tile", [4]]])
+case("tile adds axes", [3], [["tile", [2, 3]]])
+case("tile, short reps", [2, 3], [["tile", [2]]])
+case("tile 3-D", [2, 1, 3], [["tile", [2, 3, 1]]])
+case("tile with zero", [2, 3], [["tile", [0, 2]]])
+case("tile a view", [3, 4], [["transpose"], ["tile", [2, 2]]])
+for k in range(3):
+    case(f"nonzero axis {k}", [3, 4, 5], [["nonzero", k]])
+case("nonzero of a view", [4, 5], [["transpose"], ["nonzero", 1]])
+case("nonzero, none", [3], [["nonzero", 0]], [1.0, 2.0, 4.0])
 case("broadcast (2,1,3) + (4,1)", [2, 1, 3], [["add_shape", [4, 1]]])
 case("broadcast () + (2,3)", [], [["add_shape", [2, 3]]])
 case("sum along each axis of 2x3x4", [2, 3, 4], [["sum_axis", 1]])
@@ -113,13 +161,16 @@ for n in [1, 2, 7, 50]:
     cases[-1]["start"] = []
 
 def encode(v):
-    # JSON has no NaN; write it as a string the test maps back.
-    return "nan" if isinstance(v, float) and v != v else v
+    # JSON has no NaN or infinity; write them as strings the test maps back.
+    if isinstance(v, float) and (v != v or v in (math.inf, -math.inf)):
+        return "nan" if v != v else ("inf" if v > 0 else "-inf")
+    return v
 
 for c in cases:
     c["out"] = [encode(v) for v in c["out"]]
     if c["values"] is not None:
         c["values"] = [encode(v) for v in c["values"]]
+    c["ops"] = [[encode(x) for x in op] for op in c["ops"]]
 
 out = pathlib.Path(__file__).resolve().parent.parent / "ndarray" / "tests" / "data" / "numpy.json"
 out.parent.mkdir(parents=True, exist_ok=True)

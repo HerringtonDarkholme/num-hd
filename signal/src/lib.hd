@@ -54,4 +54,4 @@ pub use self.iir.{
 pub use self.lti.{Ba, Section, Sos, Zpk, freqz_grid}
 pub use self.resample.{resample, resample_poly, upfirdn}
 pub use self.spectral.{Detrend, Scaling, detrend, hilbert, periodogram, welch}
-pub use self.window.{Window, get_window}
+pub use self.window.{Window, bartlett, blackman, get_window, hamming, hanning}

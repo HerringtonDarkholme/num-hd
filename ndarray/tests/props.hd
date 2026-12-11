@@ -5,7 +5,7 @@
 # Elements are distinct integers, so a wrong stride or offset changes the
 # result.
 
-use pkg.{Array, arange, broadcast_shape, concatenate, stack}
+use pkg.{Array, arange, broadcast_shape, concatenate, nonzero, stack, where}
 use std.testing.{Choices, it_prop_with}
 
 @derive(Debug)
@@ -403,4 +403,57 @@ it_prop_with("float functions on any view equal the scalar functions and keep th
                 reason="exp(log $x)",
             )
         assert(same((-x).tanh(), -x.tanh()), reason="tanh is odd at $x")
+)
+
+it_prop_with("where, fill_where, extract and nonzero agree with each other and with loops", gen=viewed, cases=300, prop=fn!(
+    input: (List[usize], List[Op], usize),
+):
+    let (start, ops, axis) = input
+    a := apply_chain(&start, &ops)
+    mask := a.map(fn(x: i64) -> bool: x % 3 == 0)
+    other := a.map(fn(x: i64) -> i64: -x - 1)
+    chosen := where(&mask, &a, &other)
+    assert_equal(chosen.shape(), a.shape())
+    m := mask.to_list()
+    xs := a.to_list()
+    ys := chosen.to_list()
+    for i in 0..m.len():
+        assert_equal(ys[i], if m[i]: xs[i] else: -xs[i] - 1)
+    assert(where(&mask, &a, &a) == a)
+    # A 0-d condition broadcasts everywhere.
+    assert(where(&Array::full([], true), &a, &other) == a)
+    let mut filled = a
+    filled.fill_where(&mask, 999999)
+    picked := a.extract(&mask)
+    assert(filled.extract(&mask).to_list() == [for _ in 0..picked.len() => 999999i64])
+    assert(filled == where(&mask, &Array::full([], 999999i64), &a))
+    # nonzero lists exactly the true elements, in row-major order.
+    at := nonzero(&mask)
+    rank := if a.ndim() == 0: 1 else: a.ndim()
+    assert_equal(at.len(), rank)
+    assert_equal(at[0].len(), picked.len())
+    if a.ndim() > 0:
+        got := [for j in 0..picked.len() => a.get(&[for k in 0..rank => at[k][j]])]
+        assert(got == picked.to_list())
+    # The input is untouched.
+    assert(a == apply_chain(&start, &ops))
+)
+
+it_prop_with("tile along one axis equals concatenating copies", gen=viewed, cases=300, prop=fn!(
+    input: (List[usize], List[Op], usize),
+):
+    let (start, ops, axis) = input
+    a := apply_chain(&start, &ops)
+    if a.ndim() == 0:
+        assert(a.tile(&[3]) == Array::vector([for _ in 0..3 => a.to_list()[0]]))
+        return
+    for r in 0..4:
+        let mut reps = [for _ in 0..a.ndim() => 1usize]
+        reps[axis] = r
+        want := if r == 0: a.slice_axis(axis, 0..0) else: concatenate(&[for _ in 0..r => a], axis)
+        assert(a.tile(&reps) == want, reason="reps ${debug(reps)}")
+    # Extra leading reps add axes; missing ones count as 1.
+    assert(a.tile(&[2]).shape().len() == a.ndim())
+    two := a.tile(&[for _ in 0..a.ndim() + 1 => 2usize])
+    assert_equal(two.shape(), [[2usize]..., [for d in a.shape() => d * 2]...])
 )

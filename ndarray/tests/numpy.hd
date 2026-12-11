@@ -2,7 +2,7 @@
 # NumPy outputs that reference/ndarray_fixtures.py wrote to
 # tests/data/numpy.json.
 
-use pkg.{Array, arange, linspace}
+use pkg.{Array, arange, linspace, nonzero, where}
 use std.encoding.json.{Json, parse}
 use std.fs.read_text
 use std.path.Path
@@ -10,7 +10,11 @@ use std.path.Path
 fn number(j: Json) -> f64:
     match j.as_f64():
         .Some(x) => x
-        .None => 0.0 / 0.0 # "nan"
+        .None =>
+            match j.as_text().unwrap():
+                "inf" => 1.0 / 0.0
+                "-inf" => -1.0 / 0.0
+                _ => 0.0 / 0.0 # "nan"
 
 fn numbers(j: Json) -> List[f64]:
     let mut out: List[f64] = []
@@ -43,15 +47,44 @@ fn apply(a: Array[f64], op: Json) -> Array[f64]:
             shape := sizes(op.at(1).unwrap())
             n := Array::full(shape, 0.0).len()
             a + arange::[f64](n).reshape(shape) * 100.0
+        "where_shape" =>
+            shape := sizes(op.at(1).unwrap())
+            n := Array::full(shape, 0.0).len()
+            where(&a.map(thirds), &a, &arange::[f64](n).reshape(shape).map(fn(x: f64) -> f64: -x))
+        "where_cond_shape" =>
+            shape := sizes(op.at(1).unwrap())
+            n := Array::full(shape, 0.0).len()
+            cond := arange::[f64](n).reshape(shape).map(fn(x: f64) -> bool: x % 2.0 == 0.0)
+            where(&cond, &a, &Array::full([], number(op.at(2).unwrap())))
+        "fill_where" =>
+            let mut b = a
+            b.fill_where(&a.map(thirds), number(op.at(1).unwrap()))
+            b
+        "fill_where_shape" =>
+            shape := sizes(op.at(1).unwrap())
+            n := Array::full(shape, 0.0).len()
+            let mut b = a
+            b.fill_where(
+                &arange::[f64](n).reshape(shape).map(fn(x: f64) -> bool: x % 2.0 == 0.0),
+                number(op.at(2).unwrap()),
+            )
+            b
+        "extract" => a.extract(&a.map(thirds))
+        "tile" => a.tile(&sizes(op.at(1).unwrap()))
+        "nonzero" => Array::vector([for i in nonzero(&a.map(thirds))[int(op, 1)] => f64(i)])
         "argmax" => Array::from_list([f64(a.argmax())], [])
         "argmin" => Array::from_list([f64(a.argmin())], [])
         "linspace" => linspace(number(op.at(1).unwrap()), number(op.at(2).unwrap()), int(op, 3))
         _ => panic("unknown op $kind")
 
+# The mask the fixtures use: multiples of 3 (never NaN).
+fn thirds(x: f64) -> bool:
+    x % 3.0 == 0.0
+
 fn same(x: f64, y: f64) -> bool:
     if x != x || y != y:
         return x != x && y != y
-    x == y
+    x.to_bits() == y.to_bits()
 
 it("matches NumPy"):
     text := read_text!(Path("tests/data/numpy.json"))
@@ -89,4 +122,4 @@ it("matches NumPy"):
                 reason="$name: element $j is ${got[j]}, NumPy has ${want[j]}",
             )
         count += 1
-    assert_equal(count, 22)
+    assert_equal(count, 47)

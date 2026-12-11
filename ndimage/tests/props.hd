@@ -6,7 +6,17 @@
 # (the map path instead of the dense table) changes nothing.
 
 use dep.ndarray.{Array}
-use pkg.{Regions, count, generate_binary_structure, label, maximum, mean, minimum, sum}
+use pkg.{
+    Regions,
+    count,
+    find_objects,
+    generate_binary_structure,
+    label,
+    maximum,
+    mean,
+    minimum,
+    sum,
+}
 use std.testing.{Choices, it_prop_with}
 
 fn stream(seed: u64, n: usize) -> List[f64]:
@@ -107,6 +117,33 @@ it_prop_with("label equals a row-major flood fill; full connectivity only merges
             k := usize(c[i])
             assert(owner[k] == 0 || owner[k] == f[i])
             owner[k] = f[i]
+)
+
+it_prop_with("find_objects: each box is the tightest one around its label", gen=masks, cases=300, prop=fn!(
+    input: (List[usize], List[bool], usize),
+):
+    let (dims, mask, _) = input
+    let (labels, n) = label(&Array::from_list(mask, dims))
+    boxes := find_objects(&labels)
+    assert_equal(boxes.len(), n)
+    flat := labels.to_list()
+    for k in 0..n:
+        b := boxes[k].unwrap()
+        l := i32(k + 1)
+        inside := labels.crop(&b)
+        # Cropping keeps every element of the label ...
+        assert_equal(
+            inside.to_list().iter().filter(fn(v: &i32) -> bool: *v == l).count(),
+            flat.iter().filter(fn(v: &i32) -> bool: *v == l).count()
+        )
+        # ... and each face of the box touches it.
+        for d in 0..dims.len():
+            edge_lo := inside.index_axis(d, 0).to_list()
+            edge_hi := inside.index_axis(d, b[d].end - b[d].start - 1).to_list()
+            assert(edge_lo.contains(&l) && edge_hi.contains(&l), reason="label $l, axis $d")
+    # Past the largest label, max_label pads with no boxes.
+    more := find_objects(&labels, max_label=n + 2)
+    assert(more.len() == n + 2 && more[n].is_none() && more[n + 1].is_none())
 )
 
 # Integer values in −20..20 and labels in −2..5 over a random shape.

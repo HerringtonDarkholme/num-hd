@@ -805,9 +805,9 @@ count, sum, mean, minimum, maximum(input: &Array[f64], labels: &Array[i32],
   for bit.
 - **`count`** is not in SciPy. It is the divisor of `mean`, equal to
   `sum_labels(ones_like(input), labels, index)`.
-- **`Regions`, not `Index`.** An imported `Index` resolves to std's
-  `Index` trait without an error
-  ([hd-lang#3046](https://github.com/HerringtonDarkholme/hd-lang/issues/3046)).
+- **`Regions`, not `Index`,** so the type isn't confused with std's
+  `Index` trait. Variants are written `Regions.All` or, where the type is
+  known, `.All`.
 - **Not built:** filters (convolve, correlate, Gaussian, uniform, median,
   rank, Sobel, Laplace), morphology (binary and grey erosion, dilation,
   opening, closing, fill holes, distance transforms), geometric

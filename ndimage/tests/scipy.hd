@@ -4,7 +4,17 @@
 # SciPy's bits (any NaN matches any NaN).
 
 use dep.ndarray.{Array}
-use pkg.{Regions, count, generate_binary_structure, label, maximum, mean, minimum, sum}
+use pkg.{
+    Regions,
+    count,
+    find_objects,
+    generate_binary_structure,
+    label,
+    maximum,
+    mean,
+    minimum,
+    sum,
+}
 use std.encoding.json.{Json, parse}
 use std.fs.{FsRead, read_text}
 use std.path.Path
@@ -65,6 +75,27 @@ it("label numbers components as SciPy does"):
         assert(got.shape() == shape, reason="$name: shape")
         want := [for v in ints(field(&case, "labels")) => i32(v)]
         assert(got.to_list() == want, reason="$name: labels differ")
+
+it("find_objects gives SciPy's boxes"):
+    for case in list(field(&fixtures!(), "objects")):
+        name := field(&case, "name").as_text().unwrap()
+        shape := sizes(field(&case, "shape"))
+        labels := Array::from_list([for v in ints(field(&case, "labels")) => i32(v)], shape)
+        got := find_objects(&labels, max_label=usize(field(&case, "max_label").as_i64().unwrap()))
+        want := list(field(&case, "boxes"))
+        assert(got.len() == want.len(), reason="$name: ${got.len()} boxes, SciPy ${want.len()}")
+        for k in 0..want.len():
+            match got[k]:
+                .None => assert(want[k].is_null(), reason="$name: label ${k + 1} has no box")
+                .Some(b) =>
+                    assert(!want[k].is_null(), reason="$name: label ${k + 1} has a box")
+                    w := list(want[k])
+                    for d in 0..b.len():
+                        edges := sizes(w[d])
+                        assert(
+                            b[d].start == edges[0] && b[d].end == edges[1],
+                            reason="$name: label ${k + 1} axis $d",
+                        )
 
 it("count, sum, mean, minimum and maximum equal SciPy's"):
     for case in list(field(&fixtures!(), "measure")):

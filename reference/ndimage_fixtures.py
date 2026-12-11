@@ -109,6 +109,37 @@ label_case("one pixel", np.ones((1, 1), dtype=bool))
 label_case("one row", rng.random((1, 30)) < 0.5)
 label_case("one column", rng.random((30, 1)) < 0.5, np.ones((3, 3), dtype=bool))
 
+# ---- find_objects ----
+objects_cases = []
+
+
+def objects_case(name, labels, max_label=0):
+    labels = np.asarray(labels, dtype=np.int32)
+    boxes = ndimage.find_objects(labels, max_label=max_label)
+    objects_cases.append({
+        "name": name,
+        "shape": list(labels.shape),
+        "labels": [int(v) for v in labels.ravel()],
+        "max_label": max_label,
+        "boxes": [None if b is None else [[sl.start, sl.stop] for sl in b] for b in boxes],
+    })
+
+
+# The labels of every tenth label case, then hand-made ones with gaps,
+# negative labels, and max_label below and above the largest label.
+for c in labels_cases[::10]:
+    objects_case(f"boxes of {c['name']}", np.asarray(c["labels"]).reshape(c["shape"]))
+gaps = [[0, 2, 2, 0], [-1, 0, 5, 5], [0, 0, 0, 2]]
+objects_case("gaps and a negative label", gaps)
+objects_case("max_label below the largest", gaps, 3)
+objects_case("max_label above the largest", gaps, 7)
+objects_case("no labels", np.zeros((2, 2)))
+# A generator of their own, so the measurement fixtures below keep their
+# draws.
+box_rng = np.random.default_rng(20261212)
+objects_case("3-D random", box_rng.integers(-1, 6, (4, 5, 6)))
+objects_case("1-D random", box_rng.integers(0, 9, 40))
+
 # ---- measurements ----
 measure_cases = []
 
@@ -176,5 +207,5 @@ measure_case("3-D", rng.normal(0, 1, (3, 4, 5)), rng.integers(0, 6, (3, 4, 5)))
 out = pathlib.Path(__file__).resolve().parent.parent / "ndimage" / "tests" / "data" / "scipy.json"
 out.parent.mkdir(parents=True, exist_ok=True)
 out.write_text(json.dumps({"scipy": scipy.__version__, "numpy": np.__version__,
-                           "label": labels_cases, "measure": measure_cases}) + "\n")
-print(f"wrote {len(labels_cases)} label cases and {len(measure_cases)} measurement cases to {out}")
+                           "label": labels_cases, "objects": objects_cases, "measure": measure_cases}) + "\n")
+print(f"wrote {len(labels_cases)} label, {len(objects_cases)} find_objects and {len(measure_cases)} measurement cases to {out}")

@@ -137,6 +137,48 @@ impl[B < BitGenerator] Generator[B]:
             if v <= max:
                 return v
 
+    # ---- many draws at once ----
+    #
+    # NumPy's sized calls (`random(n)`, `uniform(low, high, n)`, ...) draw
+    # one value after another exactly as n scalar calls do, so each of
+    # these equals n calls of its scalar form and NumPy's sized call.
+
+    ## `n` draws of `random()`: NumPy's `random(n)`.
+    pub fn random_n(&mut self, n: usize) -> List[f64]:
+        [for _ in 0..n => self.random()]
+
+    ## `n` draws of `uniform(low, high)`: NumPy's `uniform(low, high, n)`.
+    pub fn uniform_n(&mut self, n: usize, low: f64 = 0.0, high: f64 = 1.0) -> List[f64]:
+        [for _ in 0..n => self.uniform(low, high)]
+
+    ## `n` draws of `integers(low, high, endpoint)`: NumPy's
+    ## `integers(low, high, n, endpoint=endpoint)`.
+    pub fn integers_n(
+        &mut self,
+        n: usize,
+        low: i64,
+        high: i64,
+        endpoint: bool = false,
+    ) -> List[i64]:
+        [for _ in 0..n => self.integers(low, high, endpoint)]
+
+    ## `n` draws of `standard_normal()`: NumPy's `standard_normal(n)`.
+    pub fn standard_normal_n(&mut self, n: usize) -> List[f64]:
+        [for _ in 0..n => self.standard_normal()]
+
+    ## `n` draws of `normal(loc, scale)`: NumPy's `normal(loc, scale, n)`.
+    pub fn normal_n(&mut self, n: usize, loc: f64 = 0.0, scale: f64 = 1.0) -> List[f64]:
+        [for _ in 0..n => self.normal(loc, scale)]
+
+    ## `n` draws of `standard_exponential()`: NumPy's
+    ## `standard_exponential(n)`.
+    pub fn standard_exponential_n(&mut self, n: usize) -> List[f64]:
+        [for _ in 0..n => self.standard_exponential()]
+
+    ## `n` draws of `exponential(scale)`: NumPy's `exponential(scale, n)`.
+    pub fn exponential_n(&mut self, n: usize, scale: f64 = 1.0) -> List[f64]:
+        [for _ in 0..n => self.exponential(scale)]
+
     # ---- normal and exponential, by ziggurat ----
 
     ## The standard normal (`standard_normal()`), by NumPy's 256-strip

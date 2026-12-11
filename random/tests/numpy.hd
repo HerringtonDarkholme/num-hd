@@ -196,6 +196,58 @@ it("every scalar distribution draws NumPy's values"):
             for i in 0..want.len():
                 assert_ulps(draw_float(&mut g, name, &a), want[i], "$what[$i]", scale)
 
+# The draws with an `_n` form, as one call: NumPy's sized call, and
+# exactly the scalar draws one after another.
+fn draw_n(g: &mut Generator[Pcg64], name: string, a: &List[Json], n: usize) -> List[f64]?:
+    match name:
+        "random" => .Some(g.random_n(n))
+        "uniform" => .Some(g.uniform_n(n, low=num(a[0]), high=num(a[1])))
+        "standard_normal" => .Some(g.standard_normal_n(n))
+        "normal" => .Some(g.normal_n(n, loc=num(a[0]), scale=num(a[1])))
+        "standard_exponential" => .Some(g.standard_exponential_n(n))
+        "exponential" => .Some(g.exponential_n(n, scale=num(a[0])))
+        _ => .None
+
+it("the _n draws equal NumPy's sized calls and the scalar draws in a row"):
+    all := fixtures!()
+    seed := seed!()
+    let checked = 0
+    for c in list(field(&all, "dists")):
+        name := field(&c, "name").as_text().unwrap()
+        args := list(field(&c, "args"))
+        n := list(field(&c, "values")).len()
+        let mut g = default_rng(seed)
+        let mut h = default_rng(seed)
+        what := "${name}_n ${debug([for a in args => num(a)])}"
+        if name == "integers":
+            checked += 1
+            got := g.integers_n(
+                n,
+                int(args[0]),
+                int(args[1]),
+                endpoint=args[2].as_i64().unwrap() == 1,
+            )
+            assert(got == ints(field(&c, "values")), reason="$what")
+            assert(
+                got == [for _ in 0..n => draw_int(&mut h, name, &args)],
+                reason="$what differs from the scalar draws",
+            )
+        else:
+            match draw_n(&mut g, name, &args, n):
+                .None => continue
+                .Some(got) =>
+                    checked += 1
+                    a := [for x in args => num(x)]
+                    assert_floats(&got, &floats(field(&c, "values")), what)
+                    for i in 0..n:
+                        assert(
+                            got[i].to_bits() == draw_float(&mut h, name, &a).to_bits(),
+                            reason="$what[$i] differs from the scalar draw",
+                        )
+        # The generator is left where n scalar draws leave it.
+        assert(g.next_u64() == h.next_u64(), reason="$what: stream position")
+    assert(checked >= 12, reason="only $checked cases have an _n form")
+
 it("bytes, multinomial, dirichlet, multivariate normal"):
     all := fixtures!()
     seed := seed!()

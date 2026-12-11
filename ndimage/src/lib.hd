@@ -1,13 +1,14 @@
 ## N-dimensional image processing on `ndarray`. Built so far: labelling
-## connected components (`label`, `generate_binary_structure`) and
-## statistics over the labelled regions (`count`, `sum`, `mean`,
-## `minimum`, `maximum`), with SciPy's numbering and results.
+## connected components (`label`, `generate_binary_structure`), the
+## bounding box of each region (`find_objects`), and statistics over the
+## labelled regions (`count`, `sum`, `mean`, `minimum`, `maximum`), with
+## SciPy's numbering and results.
 ##
 ## Counterpart: `scipy.ndimage`. Not started: filters (convolution,
 ## Gaussian, median, rank, Sobel...), morphology (erosion, dilation,
 ## opening, closing, distance transforms), geometric transforms (shift,
 ## zoom, rotate, affine, map_coordinates), and the other measurements
-## (variance, center of mass, find_objects, histogram...). The plan is in
+## (variance, center of mass, histogram...). The plan is in
 ## docs/DESIGN.md at the repository root. The media libraries'
 ## `imageproc` covers 2-D images with color.
 ##
@@ -28,3 +29,4 @@
 
 pub use self.label.{generate_binary_structure, label}
 pub use self.measure.{Regions, count, maximum, mean, minimum, sum}
+pub use self.objects.{find_objects}

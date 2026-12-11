@@ -4,6 +4,10 @@
 use dep.complex.Complex
 use pkg.{
     Ba,
+    bartlett,
+    blackman,
+    hamming,
+    hanning,
     Band,
     Kind,
     Mode,
@@ -172,6 +176,53 @@ it("windows, symmetric and periodic"):
             1.0e-15,
             "$name $n periodic=$periodic",
         )
+
+# NumPy's legacy windows take cos from the platform's libm, which is not
+# correctly rounded and differs between systems (macOS's and hd's differ by
+# an ulp at 512 of these 9,843 cosine-window points). Where hd's cosines equal NumPy's, the
+# window must be NumPy's bits; elsewhere it may differ by what one ulp of
+# each cosine moves it.
+it("NumPy's legacy windows: NumPy's bits wherever the cosines agree"):
+    let exact = 0
+    let total = 0
+    for c in list(field(&fixtures!(), "numpy_windows")):
+        name := field(&c, "name").as_text().unwrap()
+        m := usize(num(field(&c, "m")))
+        got := match name:
+            "hanning" => hanning(m)
+            "hamming" => hamming(m)
+            "blackman" => blackman(m)
+            _ => bartlett(m)
+        want := vector(field(&c, "w"))
+        cos1 := vector(field(&c, "cos"))
+        cos2 := vector(field(&c, "cos2"))
+        assert(got.len() == want.len(), reason="$name($m): ${got.len()} points")
+        d := f64(m) - 1.0
+        for i in 0..m:
+            total += 1
+            n := 1.0 - f64(m) + 2.0 * f64(i)
+            agree := (
+                name == "bartlett"
+                || m == 1
+                || (
+                    (f64::pi() * n / d).cos() == cos1[i]
+                    && (name != "blackman" || (2.0 * f64::pi() * n / d).cos() == cos2[i])
+                )
+            )
+            if agree:
+                exact += 1
+                assert(
+                    got[i].to_bits() == want[i].to_bits(),
+                    reason="$name($m)[$i] = ${got[i]}, NumPy ${want[i]}",
+                )
+            else:
+                # Coefficients ≤ 0.5 times one ulp of a cosine ≤ 1, plus a
+                # rounding of the sum.
+                assert(
+                    (got[i] - want[i]).abs() <= 1.2e-16,
+                    reason="$name($m)[$i] = ${got[i]}, NumPy ${want[i]}",
+                )
+    assert(exact * 100 >= total * 95, reason="only $exact of $total samples have NumPy's cosines")
 
 it("convolution and correlation in every mode, direct and by FFT"):
     for c in list(field(&fixtures!(), "convolve")):

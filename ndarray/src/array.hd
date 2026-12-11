@@ -514,6 +514,59 @@ impl[T] Array[T]:
             at += i64(i) * self.steps[axis]
         usize(at)
 
+impl[T] Array[T]:
+    ## Sets every element where `mask` is true to `value`: NumPy's
+    ## `a[mask] = value`, or `np.copyto(a, value, where=mask)`, since
+    ## `mask` may broadcast to this array's shape.
+    pub fn fill_where(&mut self, mask: &Array[bool], value: T) -> void:
+        dims := self.shape()
+        require("the mask broadcasts to the array's shape"):
+            broadcast_shape(&mask.shape(), &dims) == dims
+        m := mask.broadcast_to(&dims).to_list()
+        let mut values = self.to_list()
+        for i in 0..m.len():
+            if m[i]:
+                values[i] = value
+        *self = Array::from_list(values, dims)
+
+    ## The box `ranges[k]` along each axis, as a view: NumPy's
+    ## `a[r0, r1, …]` with plain slices, for instance the boxes
+    ## `ndimage.find_objects` returns.
+    pub fn crop(&self, ranges: &List[Range[usize]]) -> Array[T]:
+        require("one range per axis"):
+            ranges.len() == self.ndim()
+        let mut out = *self
+        for k in 0..ranges.len():
+            out = out.slice_axis(k, ranges[k].start..ranges[k].end)
+        out
+
+    ## The elements where `mask` is true, in row-major order, as one
+    ## axis: NumPy's `a[mask]`. The mask has this array's shape.
+    pub fn extract(&self, mask: &Array[bool]) -> Array[T]:
+        require("the mask has the array's shape"):
+            mask.shape() == self.shape()
+        m := mask.to_list()
+        values := self.to_list()
+        Array::vector([for i in 0..m.len() if m[i] => values[i]])
+
+    ## This array repeated `reps[k]` times along each axis: NumPy's
+    ## `np.tile(a, reps)`. A shorter `reps` is padded with leading 1s; a
+    ## longer one gives the array leading axes of length 1 first.
+    pub fn tile(&self, reps: &List[usize]) -> Array[T]:
+        rank := if reps.len() > self.ndim(): reps.len() else: self.ndim()
+        let mut dims = self.shape()
+        while dims.len() < rank:
+            dims.insert(0, 1)
+        let mut r = *reps
+        while r.len() < rank:
+            r.insert(0, 1)
+        source := self.reshape(dims)
+        out_dims := [for k in 0..rank => dims[k] * r[k]]
+        Array::from_fn(
+            out_dims,
+            fn(i: &List[usize]) -> T: source.get(&[for k in 0..rank => i[k] % dims[k]])
+        )
+
 impl[T < Num] Array[T]:
     ## The sum of the elements; 0 when there are none. Pairwise in blocks,
     ## as NumPy sums, so the rounding error grows like log n.

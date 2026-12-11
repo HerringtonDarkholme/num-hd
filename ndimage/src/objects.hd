@@ -1,0 +1,49 @@
+## `find_objects`: the bounding box of each labelled region, as
+## `scipy.ndimage.find_objects` finds it.
+
+use dep.ndarray.{Array}
+use std.ops.{Range}
+
+## The smallest box holding each label 1, 2, …, `max_label`, as one
+## `start..stop` range per axis, or `.None` for a label no element has.
+## `max_label` 0 means the largest label present. Labels below 1 or above
+## `max_label` are ignored. Crop a region with `image.crop(&box)`.
+pub fn find_objects(labels: &Array[i32], max_label: usize = 0) -> List[List[Range[usize]]?]:
+    dims := labels.shape()
+    rank := dims.len()
+    values := labels.to_list()
+    let top = max_label
+    if top == 0:
+        for v in values:
+            if v > 0 && usize(v) > top:
+                top = usize(v)
+    let mut lo: List[List[usize]?] = [for _ in 0..top => .None]
+    let mut hi: List[List[usize]] = [for _ in 0..top => [for _ in 0..rank => 0usize]]
+    let mut at = [for _ in 0..rank => 0usize]
+    for i in 0..values.len():
+        v := values[i]
+        if v > 0 && usize(v) <= top:
+            k := usize(v) - 1
+            match lo[k]:
+                .None =>
+                    lo[k] = .Some(at)
+                    hi[k] = at
+                .Some(first) =>
+                    let mut least = first
+                    for d in 0..rank:
+                        if at[d] < least[d]:
+                            least[d] = at[d]
+                        if at[d] > hi[k][d]:
+                            hi[k][d] = at[d]
+                    lo[k] = .Some(least)
+        # Advance the row-major index.
+        let d = rank
+        while d > 0:
+            d -= 1
+            at[d] += 1
+            if at[d] < dims[d]:
+                break
+            at[d] = 0
+    [for k in 0..top => match lo[k]:
+        .Some(least) => .Some([for d in 0..rank => least[d]..hi[k][d] + 1])
+        .None => .None]

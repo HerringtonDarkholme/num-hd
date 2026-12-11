@@ -50,6 +50,19 @@ for name, spec, param in WINDOWS:
             data["windows"].append({"name": name, "param": param, "n": n, "periodic": periodic,
                                     "w": v(sg.get_window(spec, n, fftbins=periodic))})
 
+# NumPy's legacy windows, which use their own arithmetic, not SciPy's.
+data["numpy_windows"] = []
+for name in ["hanning", "hamming", "blackman", "bartlett"]:
+    for m in list(range(0, 70)) + [100, 127, 128, 255, 256]:
+        # The cosines NumPy took from the platform's libm, whose last bit
+        # varies by system: the test needs NumPy's bits only where hd's
+        # cos gives the same cosines.
+        n = np.arange(1 - m, m, 2.0) if m > 1 else np.zeros(0)
+        d = max(m - 1, 1)
+        data["numpy_windows"].append({"name": name, "m": m, "w": v(getattr(np, name)(m)),
+                                      "cos": [] if name == "bartlett" else v(np.cos(np.pi * n / d)),
+                                      "cos2": v(np.cos(2.0 * np.pi * n / d)) if name == "blackman" else []})
+
 data["convolve"] = []
 for na, nb in ((5, 3), (3, 5), (1, 4), (60, 200), (200, 60)):
     a, b = rng.standard_normal(na), rng.standard_normal(nb)
