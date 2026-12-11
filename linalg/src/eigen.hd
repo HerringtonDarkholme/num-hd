@@ -5,7 +5,7 @@
 ## symmetric case, `balanc`/`orthes`/`hqr` for the general one.
 
 use dep.complex.{Complex, Real}
-use dep.ndarray.{Array}
+use dep.ndarray.{Array, ArrayLike}
 use pkg.matrix.{LinalgError, epsilon, square}
 use pkg.qr.hypot
 
@@ -19,7 +19,8 @@ pub struct Eigh[T < Real]:
 
 ## The eigen-decomposition of a symmetric matrix (NumPy's `eigh`). Reads
 ## the lower triangle only.
-pub fn eigh[T < Real](a: &Array[T]) -> Result[Eigh[T], LinalgError]:
+pub fn eigh[T < Real, A < ArrayLike[T]](a: &A) -> Result[Eigh[T], LinalgError]:
+    a := &a.to_array()
     n := square(a)
     if n == 0:
         return .Ok(
@@ -53,13 +54,15 @@ pub fn eigh[T < Real](a: &Array[T]) -> Result[Eigh[T], LinalgError]:
 
 ## The eigenvalues of a symmetric matrix, ascending (NumPy's
 ## `eigvalsh`).
-pub fn eigvalsh[T < Real](a: &Array[T]) -> Result[Array[T], LinalgError]:
+pub fn eigvalsh[T < Real, A < ArrayLike[T]](a: &A) -> Result[Array[T], LinalgError]:
+    a := &a.to_array()
     .Ok(eigh(a)?.values)
 
 ## The eigenvalues of a general real square matrix (NumPy's `eigvals`).
 ## Complex ones come in conjugate pairs, positive imaginary part first.
 ## The order is the algorithm's, as NumPy's is: sort to compare.
-pub fn eigvals[T < Real](a: &Array[T]) -> Result[Array[Complex[T]], LinalgError]:
+pub fn eigvals[T < Real, A < ArrayLike[T]](a: &A) -> Result[Array[Complex[T]], LinalgError]:
+    a := &a.to_array()
     n := square(a)
     let mut h = a.to_list()
     balance(n, &mut h)

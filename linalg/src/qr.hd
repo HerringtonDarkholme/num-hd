@@ -1,7 +1,7 @@
 ## QR by Householder reflections, and least squares.
 
 use dep.complex.Real
-use dep.ndarray.{Array}
+use dep.ndarray.{Array, ArrayLike}
 use pkg.matrix.{columns_of, from_columns, shape2, square}
 
 ## `A = Q·R` in NumPy's reduced form: for `A` m × n with k = min(m, n),
@@ -13,7 +13,8 @@ pub struct Qr[T < Real]:
 
 ## The QR factorization. The reflections follow LAPACK's `geqrf`, so the
 ## signs of `R`'s diagonal match NumPy's and SciPy's.
-pub fn qr[T < Real](a: &Array[T]) -> Qr[T]:
+pub fn qr[T < Real, A < ArrayLike[T]](a: &A) -> Qr[T]:
+    a := &a.to_array()
     let (m, n) = shape2(a)
     k := if m < n: m else: n
     let mut w = a.to_list()
@@ -70,7 +71,13 @@ pub fn qr[T < Real](a: &Array[T]) -> Qr[T]:
 ## Reads only the triangle used. A zero on the diagonal gives ±∞ or NaN,
 ## as SciPy's `solve_triangular` raises on: check `T` first when that
 ## matters.
-pub fn solve_triangular[T < Real](t: &Array[T], b: &Array[T], lower: bool) -> Array[T]:
+pub fn solve_triangular[T < Real, Tri < ArrayLike[T], B < ArrayLike[T]](
+    t: &Tri,
+    b: &B,
+    lower: bool,
+) -> Array[T]:
+    t := &t.to_array()
+    b := &b.to_array()
     n := square(t)
     data := t.to_list()
     columns := [for c in columns_of(b, n) => triangular_list(&data, n, c, lower)]

@@ -2,7 +2,7 @@
 ## pseudo-inverse, rank, the 2-norm and condition number.
 
 use dep.complex.Real
-use dep.ndarray.{Array}
+use dep.ndarray.{Array, ArrayLike}
 use std.contract.require
 use pkg.matrix.{LinalgError, epsilon, shape2, transpose_list}
 
@@ -22,7 +22,8 @@ pub struct Svd[T < Real]:
 ## columns until all are orthogonal. Slower than LAPACK's
 ## bidiagonalization for large matrices, and accurate to high relative
 ## precision even for the small singular values.
-pub fn svd[T < Real](a: &Array[T]) -> Result[Svd[T], LinalgError]:
+pub fn svd[T < Real, A < ArrayLike[T]](a: &A) -> Result[Svd[T], LinalgError]:
+    a := &a.to_array()
     let (m, n) = shape2(a)
     k := if m < n: m else: n
     d := svd_list(m, n, &a.to_list())?
@@ -124,7 +125,8 @@ fn svd_list[T < Real](m: usize, n: usize, a: &List[T]) -> Result[SvdList[T], Lin
 
 ## The singular values alone, descending (NumPy's `svd(compute_uv=False)`
 ## and `svdvals`).
-pub fn svdvals[T < Real](a: &Array[T]) -> Result[Array[T], LinalgError]:
+pub fn svdvals[T < Real, A < ArrayLike[T]](a: &A) -> Result[Array[T], LinalgError]:
+    a := &a.to_array()
     let (m, n) = shape2(a)
     .Ok(Array::vector(svd_list(m, n, &a.to_list())?.s))
 
@@ -138,7 +140,8 @@ pub fn default_tolerance[T < Real](rows: usize, cols: usize, s: &List[T]) -> T:
 
 ## The number of singular values above `default_tolerance` (NumPy's
 ## `matrix_rank`).
-pub fn matrix_rank[T < Real](a: &Array[T]) -> Result[usize, LinalgError]:
+pub fn matrix_rank[T < Real, A < ArrayLike[T]](a: &A) -> Result[usize, LinalgError]:
+    a := &a.to_array()
     let (m, n) = shape2(a)
     s := svd_list(m, n, &a.to_list())?.s
     tol := default_tolerance(m, n, &s)
@@ -152,7 +155,8 @@ pub fn matrix_rank[T < Real](a: &Array[T]) -> Result[usize, LinalgError]:
 ## below `default_tolerance` treated as zero: NumPy's `pinv(a, rtol=None)`.
 ## NumPy's bare default cuts at 1e-15·σ_max instead, which is below f32's
 ## ε; the two differ only for singular values between the cutoffs.
-pub fn pinv[T < Real](a: &Array[T]) -> Result[Array[T], LinalgError]:
+pub fn pinv[T < Real, A < ArrayLike[T]](a: &A) -> Result[Array[T], LinalgError]:
+    a := &a.to_array()
     let (m, n) = shape2(a)
     d := svd_list(m, n, &a.to_list())?
     k := d.s.len()
@@ -182,7 +186,12 @@ pub struct Lstsq[T < Real]:
 
 ## The least-squares solution through the SVD, as NumPy's `lstsq` (LAPACK
 ## `gelsd`) with its default cutoff, for `b` of one axis.
-pub fn lstsq[T < Real](a: &Array[T], b: &Array[T]) -> Result[Lstsq[T], LinalgError]:
+pub fn lstsq[T < Real, A < ArrayLike[T], B < ArrayLike[T]](
+    a: &A,
+    b: &B,
+) -> Result[Lstsq[T], LinalgError]:
+    a := &a.to_array()
+    b := &b.to_array()
     let (m, n) = shape2(a)
     require("b has one axis, with one entry per row of A"):
         b.ndim() == 1 && b.len() == m

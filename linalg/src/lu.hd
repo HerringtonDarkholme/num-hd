@@ -2,7 +2,7 @@
 ## determinant, inverse.
 
 use dep.complex.Real
-use dep.ndarray.{Array, eye, zeros}
+use dep.ndarray.{Array, ArrayLike, eye, zeros}
 use pkg.matrix.{LinalgError, columns_of, from_columns, square}
 
 ## `P·A = L·U`: L unit lower triangular, U upper triangular, P a row
@@ -70,7 +70,8 @@ impl[T < Real] Lu[T]:
 
     ## `x` with `A·x = b`, for `b` of one axis (a vector) or two (one
     ## system per column); `x` has `b`'s shape.
-    pub fn solve(&self, b: &Array[T]) -> Result[Array[T], LinalgError]:
+    pub fn solve[B < ArrayLike[T]](&self, b: &B) -> Result[Array[T], LinalgError]:
+        b := &b.to_array()
         let mut out: List[List[T]] = []
         for column in columns_of(b, self.n):
             out.push(self.solve_list(&column)?)
@@ -97,7 +98,8 @@ impl[T < Real] Lu[T]:
 
 ## The LU factorization of a square matrix, with partial pivoting. A zero
 ## pivot doesn't stop it: `is_singular()` reports it, as LAPACK does.
-pub fn lu[T < Real](a: &Array[T]) -> Lu[T]:
+pub fn lu[T < Real, A < ArrayLike[T]](a: &A) -> Lu[T]:
+    a := &a.to_array()
     n := square(a)
     let mut m = a.to_list()
     let mut order = [for i in 0..n => i]
@@ -134,24 +136,33 @@ pub fn lu[T < Real](a: &Array[T]) -> Lu[T]:
 
 ## `x` with `A·x = b`, for square `A` and `b` of one axis or two
 ## (NumPy's `solve`).
-pub fn solve[T < Real](a: &Array[T], b: &Array[T]) -> Result[Array[T], LinalgError]:
+pub fn solve[T < Real, A < ArrayLike[T], B < ArrayLike[T]](
+    a: &A,
+    b: &B,
+) -> Result[Array[T], LinalgError]:
+    a := &a.to_array()
+    b := &b.to_array()
     lu(a).solve(b)
 
 ## The determinant of a square matrix.
-pub fn det[T < Real](a: &Array[T]) -> T:
+pub fn det[T < Real, A < ArrayLike[T]](a: &A) -> T:
+    a := &a.to_array()
     lu(a).det()
 
 ## The sign and log-magnitude of the determinant; see `Lu::slogdet`.
-pub fn slogdet[T < Real](a: &Array[T]) -> (T, T):
+pub fn slogdet[T < Real, A < ArrayLike[T]](a: &A) -> (T, T):
+    a := &a.to_array()
     lu(a).slogdet()
 
 ## The inverse of a square matrix.
-pub fn inv[T < Real](a: &Array[T]) -> Result[Array[T], LinalgError]:
+pub fn inv[T < Real, A < ArrayLike[T]](a: &A) -> Result[Array[T], LinalgError]:
+    a := &a.to_array()
     lu(a).solve(&eye(square(a)))
 
 ## The lower-triangular `L` with `A = L·Lᵀ`, for symmetric positive
 ## definite `A`. Reads the lower triangle only, as LAPACK's `potrf`.
-pub fn cholesky[T < Real](a: &Array[T]) -> Result[Array[T], LinalgError]:
+pub fn cholesky[T < Real, A < ArrayLike[T]](a: &A) -> Result[Array[T], LinalgError]:
+    a := &a.to_array()
     n := square(a)
     src := a.to_list()
     let mut l = [for _ in 0..n * n => T::zero()]

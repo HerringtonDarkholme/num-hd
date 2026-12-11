@@ -39,3 +39,11 @@ it_prop_with("logsumexp is at least the largest value and at most ln n above it"
     assert(got >= top, reason="$got below the largest value $top")
     assert(got <= top + f64(xs.len()).ln() + 1.0e-12, reason="$got more than ln n above $top")
 )
+
+it("logsumexp takes a list or a number as it takes an Array"):
+    xs := [1.0, 2.0, -0.5]
+    assert_equal(logsumexp(&xs), logsumexp(&Array::vector(xs)))
+    assert_equal(logsumexp(&[1.0, 2.0]), logsumexp(&Array::vector([1.0, 2.0])))
+    # A number is one element: ln e^x = x.
+    assert_equal(logsumexp(&3.0), 3.0)
+    assert_equal(logsumexp_axis(&xs, 0).to_list(), [logsumexp(&xs)])

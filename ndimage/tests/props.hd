@@ -328,3 +328,16 @@ it_prop_with("a 2-D index gives a result of its shape, element by element", gen=
                 one := Array::scalar(gf[k].get(&[i, j]))
                 assert(same(&one, &af[k].reshape([])), reason="measurement $k at ($i, $j)")
 )
+
+it("the image is array-like: a list measures as its Array"):
+    values := [1.0, 9.0, 3.0, 9.0, 5.0]
+    a := Array::vector(values)
+    let (lbl, n) = label(&[true, false, true, true, false])
+    assert(n == 2)
+    assert(lbl.to_list() == label(&Array::vector([true, false, true, true, false]))._0.to_list())
+    let index: Regions = .Labels(Array::vector([1, 2]))
+    assert(count(&values, &lbl, &index).to_list() == count(&a, &lbl, &index).to_list())
+    assert(sum(&values, &lbl, &index).to_list() == sum(&a, &lbl, &index).to_list())
+    assert(mean(&values, &lbl, &index).to_list() == mean(&a, &lbl, &index).to_list())
+    assert(minimum(&values, &lbl, &index).to_list() == minimum(&a, &lbl, &index).to_list())
+    assert(maximum(&values, &lbl, &index).to_list() == maximum(&a, &lbl, &index).to_list())

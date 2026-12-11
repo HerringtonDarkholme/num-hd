@@ -43,6 +43,8 @@
 ## t := Array::from_list([1.0, 2.0, 3.0, 4.0, 5.0, 9.0], [2, 3])
 ## assert_equal(median(&t), 3.5)
 ## assert_equal(mean_axis(&t, 1).to_list(), [2.0, 6.0])
+## # Inputs are array-like: a list literal works where an Array does.
+## assert_equal(median(&[3.0, 1.0, 2.0]), 2.0)
 ## # A distribution's cdf, element by element.
 ## assert_equal(x.map(fn(v: f64) -> f64: Normal::standard().cdf(v - 5.4))[5], 0.5)
 ## ```

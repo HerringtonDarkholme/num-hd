@@ -9,15 +9,16 @@
 ## use pkg.{interp}
 ## use dep.ndarray.{Array, IntoArray}
 ##
+## # Inputs are array-like: an Array, a list or a number.
 ## let xp: Array[f64] = [0.0, 1.0, 2.0].into()
 ## let fp: Array[f64] = [10.0, 20.0, 0.0].into()
-## assert(interp(&[-1.0, 0.5, 1.5, 3.0].into(), &xp, &fp).to_list() == [10.0, 15.0, 10.0, 0.0])
-## assert(interp(&[3.0].into(), &xp, &fp, right=.Some(-1.0)).to_list() == [-1.0])
+## assert(interp(&[-1.0, 0.5, 1.5, 3.0], &xp, &fp).to_list() == [10.0, 15.0, 10.0, 0.0])
+## assert(interp(&3.0, &xp, &fp, right=.Some(-1.0)).to_list() == [-1.0])
 ## # x keeps its shape: an image of positions gives an image of values.
 ## grid := Array::from_list([0.0, 0.5, 1.0, 1.5], [2, 2])
 ## assert(interp(&grid, &xp, &fp).shape() == [2, 2])
 ## # Angles: 350° and 10° are 20° apart across the wrap.
-## assert(interp(&[0.0].into(), &[350.0, 10.0].into(), &[1.0, 3.0].into(), period=.Some(360.0)).to_list() == [2.0])
+## assert(interp(&0.0, &[350.0, 10.0], &[1.0, 3.0], period=.Some(360.0)).to_list() == [2.0])
 ## ```
 
 pub use self.interp.{interp, remainder}

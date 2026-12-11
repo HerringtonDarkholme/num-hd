@@ -8,9 +8,10 @@
 ##
 ## ```hd
 ## use pkg.{Basis, Series}
-## use dep.ndarray.{Array, IntoArray}
+## use dep.ndarray.{Array}
 ##
-## p := Series::new(Basis.Power, [-2.0, 0.0, 1.0].into())
+## # Coefficients, low degree first: x² − 2. A list or an Array.
+## p := Series::new(Basis.Power, [-2.0, 0.0, 1.0])
 ## roots := p.roots().unwrap()
 ## assert((roots[1].re - 2.0.sqrt()).abs() < 1.0e-15)
 ## c := p.convert(Basis.Chebyshev)

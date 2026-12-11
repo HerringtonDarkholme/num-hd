@@ -7,7 +7,7 @@
 ## states, and a requested method is binding. The result says which
 ## method ran. NaN in the data propagates.
 
-use dep.ndarray.{Array}
+use dep.ndarray.{Array, ArrayLike}
 use dep.special.{betainc, ndtr}
 use pkg.continuous.{ChiSquared, FisherF, StudentT}
 use pkg.describe.{
@@ -109,11 +109,12 @@ fn sample_list(x: &Array[f64]) -> List[f64]:
 
 ## One-sample t test: is the mean of `x` `popmean`? SciPy's
 ## `ttest_1samp`.
-pub fn ttest_1samp(
-    x: &Array[f64],
+pub fn ttest_1samp[X < ArrayLike[f64]](
+    x: &X,
     popmean: f64,
     alternative: Alternative = Alternative.TwoSided,
 ) -> TtestResult:
+    x := &x.to_array()
     ttest_1samp_list(&sample_list(x), popmean, alternative)
 
 fn ttest_1samp_list(x: &List[f64], popmean: f64, alternative: Alternative) -> TtestResult:
@@ -123,13 +124,13 @@ fn ttest_1samp_list(x: &List[f64], popmean: f64, alternative: Alternative) -> Tt
     t_finish(estimate - popmean, se, n - 1.0, estimate, alternative)
 
 ## Paired t test on `a[i] − b[i]`: SciPy's `ttest_rel`.
-pub fn ttest_rel(
-    a: &Array[f64],
-    b: &Array[f64],
+pub fn ttest_rel[A < ArrayLike[f64], B < ArrayLike[f64]](
+    a: &A,
+    b: &B,
     alternative: Alternative = Alternative.TwoSided,
 ) -> TtestResult:
-    a := sample_list(a)
-    b := sample_list(b)
+    a := sample_list(&a.to_array())
+    b := sample_list(&b.to_array())
     require("paired samples have the same length"):
         a.len() == b.len()
     d := [for i in 0..a.len() => a[i] - b[i]]
@@ -137,14 +138,14 @@ pub fn ttest_rel(
 
 ## Two-sample t test of mean(a) − mean(b): pooled variance, or Welch's
 ## test when `equal_var` is false. SciPy's `ttest_ind`.
-pub fn ttest_ind(
-    a: &Array[f64],
-    b: &Array[f64],
+pub fn ttest_ind[A < ArrayLike[f64], B < ArrayLike[f64]](
+    a: &A,
+    b: &B,
     equal_var: bool = true,
     alternative: Alternative = Alternative.TwoSided,
 ) -> TtestResult:
-    a := sample_list(a)
-    b := sample_list(b)
+    a := sample_list(&a.to_array())
+    b := sample_list(&b.to_array())
     n1 := f64(a.len())
     n2 := f64(b.len())
     v1 := var_list(&a, 1)
@@ -172,13 +173,13 @@ fn t_finish(diff: f64, se: f64, df: f64, estimate: f64, alternative: Alternative
 
 ## Pearson's r, with the exact p-value for normal data (r's null
 ## distribution is a beta on [−1, 1]). SciPy's `pearsonr`.
-pub fn pearsonr(
-    x: &Array[f64],
-    y: &Array[f64],
+pub fn pearsonr[X < ArrayLike[f64], Y < ArrayLike[f64]](
+    x: &X,
+    y: &Y,
     alternative: Alternative = Alternative.TwoSided,
 ) -> TestResult:
-    x := sample_list(x)
-    y := sample_list(y)
+    x := sample_list(&x.to_array())
+    y := sample_list(&y.to_array())
     require("x and y have the same length, at least 2"):
         x.len() == y.len() && x.len() >= 2
     n := x.len()
@@ -216,13 +217,13 @@ fn r_pvalue(r: f64, n: f64, alternative: Alternative) -> f64:
 
 ## Spearman's rank correlation, with SciPy's t approximation for the
 ## p-value (n − 2 degrees of freedom). SciPy's `spearmanr`.
-pub fn spearmanr(
-    x: &Array[f64],
-    y: &Array[f64],
+pub fn spearmanr[X < ArrayLike[f64], Y < ArrayLike[f64]](
+    x: &X,
+    y: &Y,
     alternative: Alternative = Alternative.TwoSided,
 ) -> TestResult:
-    x := sample_list(x)
-    y := sample_list(y)
+    x := sample_list(&x.to_array())
+    y := sample_list(&y.to_array())
     require("x and y have the same length, at least 2"):
         x.len() == y.len() && x.len() >= 2
     let (rx, _) = rank_with_ties(&x)
@@ -252,14 +253,14 @@ fn corrcoef(x: &List[f64], y: &List[f64]) -> f64:
 ## Kendall's τ-b, which corrects for ties. `Auto` is exact when there
 ## are no ties and n ≤ 33 (or nearly every pair agrees), else asymptotic
 ## with the tie-corrected variance. SciPy's `kendalltau`.
-pub fn kendalltau(
-    x: &Array[f64],
-    y: &Array[f64],
+pub fn kendalltau[X < ArrayLike[f64], Y < ArrayLike[f64]](
+    x: &X,
+    y: &Y,
     method: Method = Method.Auto,
     alternative: Alternative = Alternative.TwoSided,
 ) -> RankTestResult:
-    x := sample_list(x)
-    y := sample_list(y)
+    x := sample_list(&x.to_array())
+    y := sample_list(&y.to_array())
     require("x and y have the same length"):
         x.len() == y.len()
     require("kendalltau has no permutation method"):
@@ -478,13 +479,13 @@ pub struct Regression:
     pub stderr: f64
     pub intercept_stderr: f64
 
-pub fn linregress(
-    x: &Array[f64],
-    y: &Array[f64],
+pub fn linregress[X < ArrayLike[f64], Y < ArrayLike[f64]](
+    x: &X,
+    y: &Y,
     alternative: Alternative = Alternative.TwoSided,
 ) -> Regression:
-    x := sample_list(x)
-    y := sample_list(y)
+    x := sample_list(&x.to_array())
+    y := sample_list(&y.to_array())
     require("x and y have the same length, at least 2"):
         x.len() == y.len() && x.len() >= 2
     n := f64(x.len())
@@ -549,19 +550,21 @@ fn dot(a: &List[f64], b: &List[f64]) -> f64:
 
 ## Pearson's χ² goodness of fit against equal expected counts, with
 ## k − 1 − ddof degrees of freedom. SciPy's `chisquare`.
-pub fn chisquare(observed: &Array[f64], ddof: usize = 0) -> TestResult:
-    observed := sample_list(observed)
+pub fn chisquare[Observed < ArrayLike[f64]](observed: &Observed, ddof: usize = 0) -> TestResult:
+    observed := sample_list(&observed.to_array())
     m := mean_list(&observed)
     expected := [for _ in observed => m]
     chisquare_list(&observed, &expected, ddof)
 
 ## Pearson's χ² against `expected` counts, which must have the same total
 ## (to a relative 1.5e-8, as SciPy checks).
-pub fn chisquare_expected(
-    observed: &Array[f64],
-    expected: &Array[f64],
+pub fn chisquare_expected[Observed < ArrayLike[f64], Expected < ArrayLike[f64]](
+    observed: &Observed,
+    expected: &Expected,
     ddof: usize = 0,
 ) -> TestResult:
+    observed := &observed.to_array()
+    expected := &expected.to_array()
     chisquare_list(&sample_list(observed), &sample_list(expected), ddof)
 
 fn chisquare_list(observed: &List[f64], expected: &List[f64], ddof: usize) -> TestResult:
@@ -593,7 +596,11 @@ pub struct Contingency:
 ## χ² test of independence of a table's rows and columns, with Yates'
 ## correction when there is one degree of freedom and `correction` is
 ## set. SciPy's `chi2_contingency` of a table with two axes.
-pub fn chi2_contingency(table: &Array[f64], correction: bool = true) -> Contingency:
+pub fn chi2_contingency[Table < ArrayLike[f64]](
+    table: &Table,
+    correction: bool = true,
+) -> Contingency:
+    table := &table.to_array()
     require("the table has two axes"):
         table.ndim() == 2
     shape := table.shape()
@@ -745,15 +752,15 @@ fn binom_two_sided(b: &Binomial, k: i64, n: i64, p: f64) -> f64:
 ## sample has at most 8 values and there are no ties, else asymptotic
 ## with the tie correction and, when `use_continuity`, a ½ continuity
 ## correction. SciPy's `mannwhitneyu`.
-pub fn mannwhitneyu(
-    x: &Array[f64],
-    y: &Array[f64],
+pub fn mannwhitneyu[X < ArrayLike[f64], Y < ArrayLike[f64]](
+    x: &X,
+    y: &Y,
     use_continuity: bool = true,
     alternative: Alternative = Alternative.TwoSided,
     method: Method = Method.Auto,
 ) -> RankTestResult:
-    x := sample_list(x)
-    y := sample_list(y)
+    x := sample_list(&x.to_array())
+    y := sample_list(&y.to_array())
     require("mannwhitneyu has no permutation method"):
         !is_permutation(method)
     n1 := x.len()
@@ -840,14 +847,14 @@ pub enum ZeroMethod:
 ## or zeros it enumerates all 2ⁿ sign flips when n ≤ 13 (`Permutation`)
 ## and is asymptotic above. SciPy's `wilcoxon`, whose default has no
 ## continuity correction.
-pub fn wilcoxon(
-    d: &Array[f64],
+pub fn wilcoxon[D < ArrayLike[f64]](
+    d: &D,
     zero_method: ZeroMethod = ZeroMethod.Wilcox,
     correction: bool = false,
     alternative: Alternative = Alternative.TwoSided,
     method: Method = Method.Auto,
 ) -> RankTestResult:
-    d := sample_list(d)
+    d := sample_list(&d.to_array())
     st := signed_rank(&d, zero_method)
     n_zero := count_zeros(&d)
     let chosen = method
@@ -1133,7 +1140,11 @@ pub fn bartlett(groups: &List[Array[f64]]) -> TestResult:
 
 ## D'Agostino's test that the skewness is that of a normal sample
 ## (n ≥ 8). SciPy's `skewtest`.
-pub fn skewtest(x: &Array[f64], alternative: Alternative = Alternative.TwoSided) -> TestResult:
+pub fn skewtest[X < ArrayLike[f64]](
+    x: &X,
+    alternative: Alternative = Alternative.TwoSided,
+) -> TestResult:
+    x := &x.to_array()
     skewtest_list(&sample_list(x), alternative)
 
 fn skewtest_list(x: &List[f64], alternative: Alternative) -> TestResult:
@@ -1160,7 +1171,11 @@ fn skewtest_list(x: &List[f64], alternative: Alternative) -> TestResult:
 
 ## Anscombe and Glynn's test that the kurtosis is that of a normal
 ## sample (n ≥ 5). SciPy's `kurtosistest`.
-pub fn kurtosistest(x: &Array[f64], alternative: Alternative = Alternative.TwoSided) -> TestResult:
+pub fn kurtosistest[X < ArrayLike[f64]](
+    x: &X,
+    alternative: Alternative = Alternative.TwoSided,
+) -> TestResult:
+    x := &x.to_array()
     kurtosistest_list(&sample_list(x), alternative)
 
 fn kurtosistest_list(x: &List[f64], alternative: Alternative) -> TestResult:
@@ -1189,8 +1204,8 @@ fn kurtosistest_list(x: &List[f64], alternative: Alternative) -> TestResult:
 ## D'Agostino and Pearson's omnibus test of normality: the sum of the
 ## squared skewness and kurtosis z-scores, χ² with 2 degrees of freedom.
 ## SciPy's `normaltest`.
-pub fn normaltest(x: &Array[f64]) -> TestResult:
-    x := sample_list(x)
+pub fn normaltest[X < ArrayLike[f64]](x: &X) -> TestResult:
+    x := sample_list(&x.to_array())
     s := skewtest_list(&x, Alternative.TwoSided).statistic
     k := kurtosistest_list(&x, Alternative.TwoSided).statistic
     stat := s * s + k * k

@@ -56,13 +56,14 @@ pub use self.helpers.{fftfreq, fftshift, ifftshift, next_fast_len, rfftfreq}
 pub use self.norm.{Norm, norm_scale, normalize, normalize_real}
 pub use self.oneshot.{fft, ifft, irfft, rfft}
 pub use self.plan.{Direction, Fft, Planner, RealFft, zeros}
-use dep.ndarray.{Array}
+use dep.ndarray.{Array, ArrayLike}
 use self.lanes.{resolve_axis}
 
 ## The discrete Fourier transform by its definition, in O(n²), of each
 ## lane along `axis` (the last by default): `X[k] = Σ x[j]·e^(−2πi·jk/n)`,
 ## unscaled.
-pub fn dft[T < Real](x: &Array[Complex[T]], axis: usize? = .None) -> Array[Complex[T]]:
+pub fn dft[T < Real, X < ArrayLike[Complex[T]]](x: &X, axis: usize? = .None) -> Array[Complex[T]]:
+    x := &x.to_array()
     x.map_lanes(resolve_axis(x, axis), dft_list::[T])
 
 fn dft_list[T < Real](x: &List[Complex[T]]) -> List[Complex[T]]:

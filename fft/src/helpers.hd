@@ -1,7 +1,7 @@
 ## Lengths and frequency axes.
 
 use dep.complex.Real
-use dep.ndarray.{Array}
+use dep.ndarray.{Array, ArrayLike}
 use std.contract.require
 use pkg.algo.smooth_at_least
 
@@ -33,18 +33,20 @@ pub fn rfftfreq[T < Real](n: usize, d: T) -> Array[T]:
 ## Moves the zero-frequency bin to the middle of each axis in `axes`
 ## (every axis by default, as NumPy's `fftshift`): each lane of length
 ## `n` rotated right by `n/2`.
-pub fn fftshift[X](x: &Array[X], axes: List[usize]? = .None) -> Array[X]:
+pub fn fftshift[E, X < ArrayLike[E]](x: &X, axes: List[usize]? = .None) -> Array[E]:
+    x := &x.to_array()
     let mut out = x.to_standard()
     for axis in chosen_axes(x, axes):
-        out = out.map_lanes(axis, shifted_right::[X])
+        out = out.map_lanes(axis, shifted_right::[E])
     out
 
 ## Undoes `fftshift` over the same `axes` (every axis by default): each
 ## lane of length `n` rotated left by `n/2`.
-pub fn ifftshift[X](x: &Array[X], axes: List[usize]? = .None) -> Array[X]:
+pub fn ifftshift[E, X < ArrayLike[E]](x: &X, axes: List[usize]? = .None) -> Array[E]:
+    x := &x.to_array()
     let mut out = x.to_standard()
     for axis in chosen_axes(x, axes):
-        out = out.map_lanes(axis, shifted_left::[X])
+        out = out.map_lanes(axis, shifted_left::[E])
     out
 
 fn chosen_axes[X](x: &Array[X], axes: List[usize]?) -> List[usize]:

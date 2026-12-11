@@ -1,7 +1,7 @@
 ## `label`: connected components of an n-D boolean array, numbered as
 ## `scipy.ndimage.label` numbers them.
 
-use dep.ndarray.{Array}
+use dep.ndarray.{Array, ArrayLike}
 use std.contract.require
 
 ## The 3×3×… neighbourhood SciPy's `generate_binary_structure` makes: an
@@ -35,7 +35,11 @@ fn power_of_three(n: usize) -> usize:
 ##
 ## Components are numbered 1, 2, … in the order their first element comes
 ## in row-major order, as SciPy numbers them; false elements are 0.
-pub fn label(input: &Array[bool], structure: Array[bool]? = .None) -> (Array[i32], usize):
+pub fn label[Input < ArrayLike[bool]](
+    input: &Input,
+    structure: Array[bool]? = .None,
+) -> (Array[i32], usize):
+    input := &input.to_array()
     dims := input.shape()
     rank := dims.len()
     s := structure.unwrap_or(generate_binary_structure(rank, 1))

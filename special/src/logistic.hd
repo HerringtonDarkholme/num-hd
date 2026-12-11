@@ -1,6 +1,6 @@
 ## The logistic function and its inverse, and log-sum-exp.
 
-use dep.ndarray.{Array}
+use dep.ndarray.{Array, ArrayLike}
 
 NAN := 0.0 / 0.0
 INF := 1.0 / 0.0
@@ -25,12 +25,14 @@ pub fn logit(p: f64) -> f64:
 ## ln Σ e^xᵢ over every element, shifted by the largest xᵢ so nothing
 ## overflows: SciPy's `logsumexp`. −∞ for an empty array; NaN if any
 ## element is NaN.
-pub fn logsumexp(x: &Array[f64]) -> f64:
+pub fn logsumexp[X < ArrayLike[f64]](x: &X) -> f64:
+    x := &x.to_array()
     lse(&x.to_list())
 
 ## `logsumexp` along one axis, which is removed from the shape (SciPy's
 ## `logsumexp(x, axis=k)`); the counterpart of ndarray's `sum_axis`.
-pub fn logsumexp_axis(x: &Array[f64], axis: usize) -> Array[f64]:
+pub fn logsumexp_axis[X < ArrayLike[f64]](x: &X, axis: usize) -> Array[f64]:
+    x := &x.to_array()
     x.map_lanes(axis, fn(lane: &List[f64]) -> List[f64]: [lse(lane)]).index_axis(axis, 0)
 
 fn lse(xs: &List[f64]) -> f64:

@@ -145,3 +145,15 @@ it_prop_with("interp keeps x's shape and works element by element on any view", 
     assert_equal(got.shape(), [10, 6])
     assert(got.to_list() == at(&grid.to_list(), &xp, &fp))
 )
+
+it("interp takes lists and numbers as it takes arrays"):
+    let xp: Array[f64] = [0.0, 1.0, 2.0].into()
+    let fp: Array[f64] = [0.0, 10.0, 0.0].into()
+    let x: Array[f64] = [0.5, 1.5].into()
+    want := interp(&x, &xp, &fp).to_list()
+    assert(interp(&[0.5, 1.5], &[0.0, 1.0, 2.0], &[0.0, 10.0, 0.0]).to_list() == want)
+    assert(interp(&[0.5, 1.5], &xp, &[0.0, 10.0, 0.0]).to_list() == want)
+    # A number gives a 0-d array.
+    one := interp(&0.5, &xp, &fp)
+    assert_equal(one.ndim(), 0)
+    assert(one.to_list() == [5.0])

@@ -8,6 +8,23 @@
 use dep.ndarray.{Array}
 use dep.random.default_rng
 use pkg.{
+    chi2_contingency,
+    chisquare,
+    chisquare_expected,
+    cov,
+    hmean,
+    kurtosistest,
+    linregress,
+    normaltest,
+    pearsonr,
+    quantiles,
+    skewtest,
+    spearmanr,
+    ttest_1samp,
+    ttest_rel,
+    variation,
+}
+use pkg.{
     Alternative,
     Beta,
     Binomial,
@@ -516,3 +533,70 @@ it_prop_with("axis reductions equal the reduction of each lane", gen=cube, cases
             same(medians[(i, j)], median(&lane), "median ($i, $j)")
             same(q3[(i, j)], quantile(&lane, 0.75, QuantileMethod.Weibull), "quantile ($i, $j)")
 )
+
+it("inputs are array-like: a list gives what its Array gives"):
+    xs := [5.1, 4.9, 5.6, 5.8, 6.0, 5.4, 5.2, 4.7, 5.0, 6.3]
+    ys := [1.0, 2.5, 2.0, 3.5, 4.0, 3.0, 2.2, 1.1, 1.9, 4.4]
+    x := Array::vector(xs)
+    y := Array::vector(ys)
+    assert_equal(sum(&xs), sum(&x))
+    assert_equal(mean(&xs), mean(&x))
+    assert_equal(gmean(&xs), gmean(&x))
+    assert_equal(hmean(&xs), hmean(&x))
+    assert_equal(median(&xs), median(&x))
+    assert_equal(skew(&xs), skew(&x))
+    assert_equal(kurtosis(&xs), kurtosis(&x))
+    assert_equal(var(&xs), var(&x))
+    assert_equal(std(&xs, ddof=1), std(&x, ddof=1))
+    assert_equal(sem(&xs), sem(&x))
+    assert_equal(moment(&xs, 3), moment(&x, 3))
+    assert_equal(variation(&xs), variation(&x))
+    assert_equal(trim_mean(&xs, 0.1), trim_mean(&x, 0.1))
+    assert_equal(mode(&xs), mode(&x))
+    assert_equal(iqr(&xs), iqr(&x))
+    assert_equal(quantile(&xs, 0.3), quantile(&x, 0.3))
+    assert_equal(
+        quantiles(&xs, &[0.25, 0.75]).to_list(),
+        quantiles(&x, &Array::vector([0.25, 0.75])).to_list(),
+    )
+    assert_equal(quantile_sorted(&sorted(&xs), 0.3), quantile(&x, 0.3))
+    assert_equal(zscore(&xs).to_list(), zscore(&x).to_list())
+    assert_equal(rankdata(&xs).to_list(), rankdata(&x).to_list())
+    assert_equal(std_axis(&xs, 0).to_list(), std_axis(&x, 0).to_list())
+    assert_equal(var_axis(&xs, 0).to_list(), var_axis(&x, 0).to_list())
+    assert_equal(quantile_axis(&xs, 0.5, 0).to_list(), quantile_axis(&x, 0.5, 0).to_list())
+    assert_equal(describe(&xs).variance, describe(&x).variance)
+    assert_equal(cov(&xs, &ys), cov(&x, &y))
+    assert_equal(ttest_1samp(&xs, 5.0).pvalue, ttest_1samp(&x, 5.0).pvalue)
+    assert_equal(ttest_rel(&xs, &ys).pvalue, ttest_rel(&x, &y).pvalue)
+    # Mixed: a list for one sample, an Array for the other.
+    assert_equal(ttest_ind(&xs, &y).pvalue, ttest_ind(&x, &y).pvalue)
+    assert_equal(pearsonr(&xs, &ys).pvalue, pearsonr(&x, &y).pvalue)
+    assert_equal(spearmanr(&xs, &ys).pvalue, spearmanr(&x, &y).pvalue)
+    assert_equal(kendalltau(&xs, &ys).pvalue, kendalltau(&x, &y).pvalue)
+    assert_equal(linregress(&xs, &ys).slope, linregress(&x, &y).slope)
+    assert_equal(mannwhitneyu(&xs, &ys).pvalue, mannwhitneyu(&x, &y).pvalue)
+    assert_equal(
+        wilcoxon(&[1.5, -0.5, 2.0, 3.0, -1.0, 2.5]).pvalue,
+        wilcoxon(&Array::vector([1.5, -0.5, 2.0, 3.0, -1.0, 2.5])).pvalue,
+    )
+    assert_equal(skewtest(&xs).pvalue, skewtest(&x).pvalue)
+    assert_equal(kurtosistest(&xs).pvalue, kurtosistest(&x).pvalue)
+    big := [for k in 0..30 => f64((k * 7) % 11)]
+    assert_equal(normaltest(&big).pvalue, normaltest(&Array::vector(big)).pvalue)
+    assert_equal(
+        chisquare(&[16.0, 18.0, 16.0, 14.0]).pvalue,
+        chisquare(&Array::vector([16.0, 18.0, 16.0, 14.0])).pvalue,
+    )
+    assert_equal(
+        chisquare_expected(&[16.0, 18.0, 16.0, 14.0], &[16.0, 16.0, 16.0, 16.0]).pvalue,
+        chisquare(&[16.0, 18.0, 16.0, 14.0]).pvalue,
+    )
+    table := Array::from_list([10.0, 20.0, 30.0, 25.0], [2, 2])
+    assert_equal(
+        chi2_contingency(&table).pvalue,
+        chi2_contingency(&table.transpose().transpose()).pvalue,
+    )
+    # A number is a sample of one.
+    assert_equal(mean(&2.5), 2.5)
+    assert_equal(median(&2.5), 2.5)

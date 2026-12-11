@@ -3,7 +3,7 @@
 ## `compiled_base.c`) so the results are its bits: those of NumPy's arm64
 ## builds, which fuse the final multiply-add.
 
-use dep.ndarray.{Array}
+use dep.ndarray.{Array, ArrayLike}
 use std.contract.require
 
 # How many points either side of the last answer the search tries before
@@ -24,14 +24,17 @@ LIKELY_IN_CACHE := 8usize
 ## With `period`, `x` and `xp` are taken modulo `|period|` (NumPy's
 ## floor modulo), `xp` is sorted, and one point is added at each end so
 ## the function wraps around; `left` and `right` are then ignored.
-pub fn interp(
-    x: &Array[f64],
-    xp: &Array[f64],
-    fp: &Array[f64],
+pub fn interp[X < ArrayLike[f64], Xp < ArrayLike[f64], Fp < ArrayLike[f64]](
+    x: &X,
+    xp: &Xp,
+    fp: &Fp,
     left: f64? = .None,
     right: f64? = .None,
     period: f64? = .None,
 ) -> Array[f64]:
+    x := &x.to_array()
+    xp := &xp.to_array()
+    fp := &fp.to_array()
     require("xp and fp have one axis"):
         xp.ndim() == 1 && fp.ndim() == 1
     out := interp_list(&x.to_list(), &xp.to_list(), &fp.to_list(), left, right, period)

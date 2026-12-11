@@ -4,7 +4,7 @@
 ## index for `.Labels`, as SciPy's are, and one element for `.All` and
 ## `.Label`, where SciPy returns a scalar.
 
-use dep.ndarray.{Array}
+use dep.ndarray.{Array, ArrayLike}
 use std.contract.require
 
 ## Which regions a measurement covers, SciPy's `index` argument.
@@ -21,7 +21,12 @@ pub enum Regions:
 ## How many elements each region has: the divisor of `mean`. SciPy has no
 ## `count`; this is `sum_labels(ones_like(input), labels, index)`, counted
 ## in `usize` as SciPy's `bincount` counts in `intp`.
-pub fn count(input: &Array[f64], labels: &Array[i32], index: &Regions = &.All) -> Array[usize]:
+pub fn count[Input < ArrayLike[f64]](
+    input: &Input,
+    labels: &Array[i32],
+    index: &Regions = &.All,
+) -> Array[usize]:
+    input := &input.to_array()
     match index:
         .Labels(wanted) =>
             Array::from_list(
@@ -35,7 +40,12 @@ pub fn count(input: &Array[f64], labels: &Array[i32], index: &Regions = &.All) -
 ## `.Labels` sums each region one element at a time in row-major order
 ## from +0, as SciPy's `bincount` does, so the two can differ in the last
 ## bits.
-pub fn sum(input: &Array[f64], labels: &Array[i32], index: &Regions = &.All) -> Array[f64]:
+pub fn sum[Input < ArrayLike[f64]](
+    input: &Input,
+    labels: &Array[i32],
+    index: &Regions = &.All,
+) -> Array[f64]:
+    input := &input.to_array()
     match index:
         .Labels(wanted) =>
             Array::from_list(
@@ -45,7 +55,12 @@ pub fn sum(input: &Array[f64], labels: &Array[i32], index: &Regions = &.All) -> 
         _ => Array::vector([Array::vector(region(input, labels, index)).sum()])
 
 ## The mean of each region: `sum / count`, so NaN for an empty region.
-pub fn mean(input: &Array[f64], labels: &Array[i32], index: &Regions = &.All) -> Array[f64]:
+pub fn mean[Input < ArrayLike[f64]](
+    input: &Input,
+    labels: &Array[i32],
+    index: &Regions = &.All,
+) -> Array[f64]:
+    input := &input.to_array()
     match index:
         .Labels(wanted) =>
             Array::from_list(
@@ -60,7 +75,12 @@ pub fn mean(input: &Array[f64], labels: &Array[i32], index: &Regions = &.All) ->
 ## value (SciPy sorts), so a region is NaN only when all of it is, and an
 ## empty region gives 0. For one label or `.All`, any NaN gives NaN and
 ## the region must not be empty.
-pub fn minimum(input: &Array[f64], labels: &Array[i32], index: &Regions = &.All) -> Array[f64]:
+pub fn minimum[Input < ArrayLike[f64]](
+    input: &Input,
+    labels: &Array[i32],
+    index: &Regions = &.All,
+) -> Array[f64]:
+    input := &input.to_array()
     match index:
         .Labels(wanted) =>
             Array::from_list(
@@ -72,7 +92,12 @@ pub fn minimum(input: &Array[f64], labels: &Array[i32], index: &Regions = &.All)
 ## The largest value of each region. Any NaN in a region gives NaN. For
 ## `.Labels` an empty region gives 0; for one label or `.All` the region
 ## must not be empty.
-pub fn maximum(input: &Array[f64], labels: &Array[i32], index: &Regions = &.All) -> Array[f64]:
+pub fn maximum[Input < ArrayLike[f64]](
+    input: &Input,
+    labels: &Array[i32],
+    index: &Regions = &.All,
+) -> Array[f64]:
+    input := &input.to_array()
     match index:
         .Labels(wanted) =>
             Array::from_list(

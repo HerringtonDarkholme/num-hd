@@ -14,7 +14,7 @@
 ## use pkg.{solve}
 ##
 ## a := Array::from_list([2.0, 1.0, 1.0, 3.0], [2, 2])
-## x := solve(&a, &Array::vector([3.0, 5.0])).unwrap().to_list()
+## x := solve(&a, &[3.0, 5.0]).unwrap().to_list()
 ## assert((x[0] - 0.8).abs() < 1.0e-15 && (x[1] - 1.4).abs() < 1.0e-15)
 ## ```
 

@@ -2,7 +2,7 @@
 
 use dep.complex.{Complex, Real}
 use dep.linalg.{LinalgError, eigvals, lstsq}
-use dep.ndarray.{Array}
+use dep.ndarray.{Array, ArrayLike}
 use std.contract.require
 use std.ops.{Add, Mul, Neg, Sub}
 use pkg.basis.Basis
@@ -27,12 +27,19 @@ impl[T < Real] Series[T]:
     ## The series with the basis's default domain and window. `coef` has
     ## one axis (a scalar is one coefficient), low degree first; no
     ## coefficients means the zero polynomial.
-    pub fn new(basis: Basis, coef: Array[T]) -> Series[T]:
+    pub fn new[Coef < ArrayLike[T]](basis: Basis, coef: Coef) -> Series[T]:
+        coef := coef.to_array()
         w := default_window::[T](basis)
         Series { basis, coef: coefficients(&coef), domain: w, window: w }
 
     ## The series with its own domain and window.
-    pub fn with_domain(basis: Basis, coef: Array[T], domain: (T, T), window: (T, T)) -> Series[T]:
+    pub fn with_domain[Coef < ArrayLike[T]](
+        basis: Basis,
+        coef: Coef,
+        domain: (T, T),
+        window: (T, T),
+    ) -> Series[T]:
+        coef := coef.to_array()
         require("the domain and window have nonzero length"):
             domain._0 != domain._1 && window._0 != window._1
         Series { basis, coef: coefficients(&coef), domain, window }
@@ -40,7 +47,8 @@ impl[T < Real] Series[T]:
     ## The monic series with these real roots, `Π (x − rᵢ)`, in `basis`
     ## (NumPy's `fromroots` with the default domain). `roots` has one
     ## axis.
-    pub fn from_roots(basis: Basis, roots: &Array[T]) -> Series[T]:
+    pub fn from_roots[Roots < ArrayLike[T]](basis: Basis, roots: &Roots) -> Series[T]:
+        roots := &roots.to_array()
         require("the roots have one axis"):
             roots.ndim() <= 1
         let mut acc: List[T] = [T::one()]
@@ -55,25 +63,30 @@ impl[T < Real] Series[T]:
     ## domain [min x, max x] mapped to the default window: NumPy's
     ## `fit`. `x` and `y` have one axis and one length. Rank-deficient
     ## fits get the least-norm coefficients.
-    pub fn fit(
+    pub fn fit[X < ArrayLike[T], Y < ArrayLike[T]](
         basis: Basis,
-        x: &Array[T],
-        y: &Array[T],
+        x: &X,
+        y: &Y,
         deg: usize,
     ) -> Result[Series[T], LinalgError]:
+        x := &x.to_array()
+        y := &y.to_array()
         require("x and y have one axis"):
             x.ndim() == 1 && y.ndim() == 1
         weights := [for _ in 0..x.len() => T::one()]
         fit_list(basis, &x.to_list(), &y.to_list(), deg, &weights)
 
     ## `fit`, minimizing `Σ (wᵢ·(p(xᵢ) − yᵢ))²`.
-    pub fn fit_weighted(
+    pub fn fit_weighted[X < ArrayLike[T], Y < ArrayLike[T], W < ArrayLike[T]](
         basis: Basis,
-        x: &Array[T],
-        y: &Array[T],
+        x: &X,
+        y: &Y,
         deg: usize,
-        w: &Array[T],
+        w: &W,
     ) -> Result[Series[T], LinalgError]:
+        x := &x.to_array()
+        y := &y.to_array()
+        w := &w.to_array()
         require("x, y and w have one axis"):
             x.ndim() == 1 && y.ndim() == 1 && w.ndim() == 1
         fit_list(basis, &x.to_list(), &y.to_list(), deg, &w.to_list())
@@ -109,7 +122,8 @@ impl[T < Real] Series[T]:
     ## The value at each element of `x`, in an array of `x`'s shape:
     ## NumPy's `p(x)`. Any shape and layout; each element is `eval` of
     ## the matching element of `x`.
-    pub fn eval_array(&self, x: &Array[T]) -> Array[T]:
+    pub fn eval_array[X < ArrayLike[T]](&self, x: &X) -> Array[T]:
+        x := &x.to_array()
         let (off, scl) = self.mapparms()
         out := [for v in x.to_list() => clenshaw(self.basis, &self.coef, off + scl * v)]
         Array::from_list(out, x.shape())
@@ -153,7 +167,8 @@ impl[T < Real] Series[T]:
     ## The `m`-th integral, with constant `k[i]` for the i-th integration
     ## (0 past the end of `k`) fixed so the integral is that constant at
     ## `lbnd` (NumPy's `integ`).
-    pub fn integ(&self, m: usize, k: &Array[T], lbnd: T) -> Series[T]:
+    pub fn integ[K < ArrayLike[T]](&self, m: usize, k: &K, lbnd: T) -> Series[T]:
+        k := &k.to_array()
         require("the constants have one axis"):
             k.ndim() <= 1
         constants := k.to_list()
@@ -252,7 +267,10 @@ impl[T < Real] Neg for Series[T]:
 ## The coefficients, low degree first, of the monic `Π (x − rᵢ)` in the
 ## power basis, for complex roots (NumPy's `poly` reversed). Conjugate
 ## pairs give real coefficients up to rounding. `roots` has one axis.
-pub fn from_complex_roots[T < Real](roots: &Array[Complex[T]]) -> Array[Complex[T]]:
+pub fn from_complex_roots[T < Real, Roots < ArrayLike[Complex[T]]](
+    roots: &Roots,
+) -> Array[Complex[T]]:
+    roots := &roots.to_array()
     require("the roots have one axis"):
         roots.ndim() <= 1
     let mut acc: List[Complex[T]] = [Complex::one()]
@@ -268,7 +286,8 @@ pub fn from_complex_roots[T < Real](roots: &Array[Complex[T]]) -> Array[Complex[
 ## last axis holds `P₀(x), …, P_deg(x)` for each element of `x` (NumPy's
 ## `polyvander`, `chebvander`, …). A one-axis `x` gives the
 ## `len(x) × (deg + 1)` matrix.
-pub fn vander[T < Real](basis: Basis, x: &Array[T], deg: usize) -> Array[T]:
+pub fn vander[T < Real, X < ArrayLike[T]](basis: Basis, x: &X, deg: usize) -> Array[T]:
+    x := &x.to_array()
     let mut shape = x.shape()
     shape.push(deg + 1)
     Array::from_list(vander_list(basis, &x.to_list(), deg), shape)
@@ -299,7 +318,8 @@ pub fn mapparms[T < Real](old: (T, T), new: (T, T)) -> (T, T):
 
 ## `x·Σ cₖPₖ` in the same basis: `x·Pₖ = (P₍ₖ₊₁₎ − βₖPₖ + γₖPₖ₋₁)/αₖ`
 ## (NumPy's `polymulx`, `chebmulx`, …). `c` has one axis.
-pub fn mulx[T < Real](basis: Basis, c: &Array[T]) -> Array[T]:
+pub fn mulx[T < Real, C < ArrayLike[T]](basis: Basis, c: &C) -> Array[T]:
+    c := &c.to_array()
     require("the coefficients have one axis"):
         c.ndim() <= 1
     Array::vector(mulx_list(basis, &c.to_list()))

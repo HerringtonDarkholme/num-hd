@@ -11,7 +11,7 @@
 ## default (`Norm.Backward`) `ifft` and `irfft` divide by `n`.
 
 use dep.complex.{Complex, Real}
-use dep.ndarray.{Array}
+use dep.ndarray.{Array, ArrayLike}
 use std.contract.require
 use pkg.lanes.{lanes, resolve_axis, restore}
 use pkg.norm.{Norm, normalize, normalize_real}
@@ -19,29 +19,32 @@ use pkg.plan.{Direction, Planner, zeros}
 
 ## The forward transform of each lane of `x` along `axis` (the last by
 ## default), each at least one element long.
-pub fn fft[T < Real](
-    x: &Array[Complex[T]],
+pub fn fft[T < Real, X < ArrayLike[Complex[T]]](
+    x: &X,
     axis: usize? = .None,
     norm: Norm = .Backward,
 ) -> Array[Complex[T]]:
+    x := &x.to_array()
     transform(x, .Forward, axis, norm)
 
 ## The inverse transform of each lane of `x` along `axis` (the last by
 ## default); `ifft(fft(x)) = x`.
-pub fn ifft[T < Real](
-    x: &Array[Complex[T]],
+pub fn ifft[T < Real, X < ArrayLike[Complex[T]]](
+    x: &X,
     axis: usize? = .None,
     norm: Norm = .Backward,
 ) -> Array[Complex[T]]:
+    x := &x.to_array()
     transform(x, .Inverse, axis, norm)
 
 ## The `n/2 + 1` bins of each lane of `n` real samples (at least one)
 ## along `axis`, the last by default. That axis becomes `n/2 + 1` long.
-pub fn rfft[T < Real](
-    x: &Array[T],
+pub fn rfft[T < Real, X < ArrayLike[T]](
+    x: &X,
     axis: usize? = .None,
     norm: Norm = .Backward,
 ) -> Array[Complex[T]]:
+    x := &x.to_array()
     along := resolve_axis(x, axis)
     shape := x.shape()
     n := shape[along]
@@ -58,12 +61,13 @@ pub fn rfft[T < Real](
 ## `n` real samples back from each lane of `n/2 + 1` bins along `axis`,
 ## the last by default. That axis becomes `n` long. `n` is required: an
 ## odd and an even length give the same number of bins.
-pub fn irfft[T < Real](
-    x: &Array[Complex[T]],
+pub fn irfft[T < Real, X < ArrayLike[Complex[T]]](
+    x: &X,
     n: usize,
     axis: usize? = .None,
     norm: Norm = .Backward,
 ) -> Array[T]:
+    x := &x.to_array()
     along := resolve_axis(x, axis)
     shape := x.shape()
     bins := shape[along]
