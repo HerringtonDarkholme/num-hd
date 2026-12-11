@@ -109,3 +109,18 @@ ms,r=best(lambda: g.standard_gamma(2.5, n)); print(f"rng gamma(2.5) 1M    {ms:8.
 ms,r=best(lambda: g.integers(0, 1000, n)); print(f"rng integers 1M      {ms:8.3f} ms")
 ms,r=best(lambda: g.poisson(30.0, n)); print(f"rng poisson(30) 1M   {ms:8.3f} ms")
 ms,r=best(lambda: g.binomial(1000, 0.4, n)); print(f"rng binomial 1M      {ms:8.3f} ms")
+# stats: the same calls as main.hd's stats_bench (SciPy vectorizes the
+# elementwise ones).
+from scipy import stats as st
+g=np.random.default_rng(7)
+x=g.standard_normal(n); y=g.standard_normal(n)+0.01; ps=g.random(n)
+ms,r=best(lambda: st.norm.cdf(x)); print(f"stats norm cdf 1M    {ms:8.3f} ms")
+ms,r=best(lambda: st.norm.ppf(ps)); print(f"stats norm ppf 1M    {ms:8.3f} ms")
+ms,r=best(lambda: st.t(7.5).cdf(x)); print(f"stats t cdf 1M       {ms:8.3f} ms")
+ms,r=best(lambda: st.gamma(2.5).ppf(ps[:100_000])); print(f"stats gamma ppf 100k {ms:8.3f} ms")
+ms,r=best(lambda: np.var(x, ddof=1)); print(f"stats var 1M         {ms:8.3f} ms")
+ms,r=best(lambda: np.median(x)); print(f"stats median 1M      {ms:8.3f} ms")
+ms,r=best(lambda: st.rankdata(x)); print(f"stats rankdata 1M    {ms:8.3f} ms")
+ms,r=best(lambda: st.ttest_ind(x,y).pvalue); print(f"stats ttest_ind 1M   {ms:8.3f} ms")
+ms,r=best(lambda: st.mannwhitneyu(x,y).pvalue); print(f"stats mannwhitney 1M {ms:8.3f} ms")
+ms,r=best(lambda: st.kendalltau(x,y,method='asymptotic').statistic); print(f"stats kendalltau 1M  {ms:8.3f} ms")

@@ -13,3 +13,4 @@ linalg = { path = "../linalg", version = "0.0.1" }
 ndarray = { path = "../ndarray", version = "0.0.1" }
 random = { path = "../random", version = "0.0.1" }
 signal = { path = "../signal", version = "0.0.1" }
+stats = { path = "../stats", version = "0.0.1" }

@@ -1,0 +1,379 @@
+## Discrete distributions on the integers, in natural parameters (NumPy's
+## `Generator` ones). Each type's comment gives the SciPy spelling.
+
+use dep.random.{BitGenerator, Generator}
+use dep.special.{betainc, betaincc, gammainc, gammaincc, ln_binom_raw, ln_pois_raw}
+use pkg.dist.{Discrete}
+use std.contract.require
+
+NEG_INF := -1.0 / 0.0
+I64_MAX := i64(9223372036854775807)
+
+# ---- Bernoulli, binomial ----
+
+## One trial with success probability `p`: 1 or 0. SciPy: `bernoulli(p)`.
+pub struct Bernoulli:
+    p: f64
+
+impl Bernoulli:
+    pub fn new(p: f64) -> Bernoulli:
+        require("0 ≤ p ≤ 1"):
+            p >= 0.0 && p <= 1.0
+        Bernoulli { p }
+
+impl Discrete for Bernoulli:
+    fn pmf(&self, k: i64) -> f64:
+        if k == 0:
+            return 1.0 - self.p
+        if k == 1: self.p else: 0.0
+
+    fn logpmf(&self, k: i64) -> f64:
+        if k == 0:
+            return (-self.p).ln_1p()
+        if k == 1: self.p.ln() else: NEG_INF
+
+    fn cdf(&self, k: i64) -> f64:
+        if k < 0:
+            return 0.0
+        if k == 0: 1.0 - self.p else: 1.0
+
+    fn sf(&self, k: i64) -> f64:
+        if k < 0:
+            return 1.0
+        if k == 0: self.p else: 0.0
+
+    fn support(&self) -> (i64, i64):
+        (0, 1)
+
+    fn mean(&self) -> f64:
+        self.p
+
+    fn var(&self) -> f64:
+        self.p * (1.0 - self.p)
+
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> i64:
+        rng.binomial(1, self.p)
+
+## The number of successes in `n` trials of probability `p`. SciPy:
+## `binom(n, p)`.
+pub struct Binomial:
+    n: i64
+    p: f64
+
+impl Binomial:
+    pub fn new(n: i64, p: f64) -> Binomial:
+        require("n ≥ 0 and 0 ≤ p ≤ 1"):
+            n >= 0 && p >= 0.0 && p <= 1.0
+        Binomial { n, p }
+
+impl Discrete for Binomial:
+    fn pmf(&self, k: i64) -> f64:
+        self.logpmf(k).exp()
+
+    # Loader's saddle point: full relative accuracy for any n.
+    fn logpmf(&self, k: i64) -> f64:
+        if k < 0 || k > self.n:
+            return NEG_INF
+        ln_binom_raw(f64(k), f64(self.n), self.p, 1.0 - self.p)
+
+    # Pr(X ≤ k) = I_{1−p}(n − k, k + 1), written without forming 1 − p.
+    fn cdf(&self, k: i64) -> f64:
+        if k < 0:
+            return 0.0
+        if k >= self.n:
+            return 1.0
+        if self.p == 0.0:
+            return 1.0
+        betaincc(f64(k + 1), f64(self.n - k), self.p)
+
+    fn sf(&self, k: i64) -> f64:
+        if k < 0:
+            return 1.0
+        if k >= self.n:
+            return 0.0
+        if self.p == 0.0:
+            return 0.0
+        betainc(f64(k + 1), f64(self.n - k), self.p)
+
+    fn support(&self) -> (i64, i64):
+        if self.p == 0.0:
+            return (0, 0)
+        if self.p == 1.0: (self.n, self.n) else: (0, self.n)
+
+    fn mean(&self) -> f64:
+        f64(self.n) * self.p
+
+    fn var(&self) -> f64:
+        f64(self.n) * self.p * (1.0 - self.p)
+
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> i64:
+        rng.binomial(self.n, self.p)
+
+# ---- Poisson ----
+
+## The Poisson distribution with mean `mu`. SciPy: `poisson(mu)`.
+pub struct Poisson:
+    mu: f64
+
+impl Poisson:
+    pub fn new(mu: f64) -> Poisson:
+        require("mu ≥ 0 and finite"):
+            mu >= 0.0 && mu.is_finite()
+        Poisson { mu }
+
+impl Discrete for Poisson:
+    fn pmf(&self, k: i64) -> f64:
+        self.logpmf(k).exp()
+
+    fn logpmf(&self, k: i64) -> f64:
+        if k < 0: NEG_INF else: ln_pois_raw(f64(k), self.mu)
+
+    # Pr(X ≤ k) = Q(k + 1, μ).
+    fn cdf(&self, k: i64) -> f64:
+        if k < 0:
+            return 0.0
+        if self.mu == 0.0: 1.0 else: gammaincc(f64(k + 1), self.mu)
+
+    fn sf(&self, k: i64) -> f64:
+        if k < 0:
+            return 1.0
+        if self.mu == 0.0: 0.0 else: gammainc(f64(k + 1), self.mu)
+
+    fn support(&self) -> (i64, i64):
+        if self.mu == 0.0: (0, 0) else: (0, I64_MAX)
+
+    fn mean(&self) -> f64:
+        self.mu
+
+    fn var(&self) -> f64:
+        self.mu
+
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> i64:
+        rng.poisson(self.mu)
+
+# ---- geometric, negative binomial ----
+
+## The number of trials up to and including the first success, so the
+## support starts at 1. SciPy: `geom(p)`.
+pub struct Geometric:
+    p: f64
+
+impl Geometric:
+    pub fn new(p: f64) -> Geometric:
+        require("0 < p ≤ 1"):
+            p > 0.0 && p <= 1.0
+        Geometric { p }
+
+impl Discrete for Geometric:
+    fn pmf(&self, k: i64) -> f64:
+        self.logpmf(k).exp()
+
+    fn logpmf(&self, k: i64) -> f64:
+        if k < 1:
+            return NEG_INF
+        if k == 1:
+            return self.p.ln()
+        f64(k - 1) * (-self.p).ln_1p() + self.p.ln()
+
+    fn cdf(&self, k: i64) -> f64:
+        if k < 1: 0.0 else: -(f64(k) * (-self.p).ln_1p()).exp_m1()
+
+    fn sf(&self, k: i64) -> f64:
+        if k < 1: 1.0 else: (f64(k) * (-self.p).ln_1p()).exp()
+
+    fn logsf(&self, k: i64) -> f64:
+        if k < 1: 0.0 else: f64(k) * (-self.p).ln_1p()
+
+    fn support(&self) -> (i64, i64):
+        if self.p == 1.0: (1, 1) else: (1, I64_MAX)
+
+    fn mean(&self) -> f64:
+        1.0 / self.p
+
+    fn var(&self) -> f64:
+        (1.0 - self.p) / (self.p * self.p)
+
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> i64:
+        rng.geometric(self.p)
+
+## The number of failures before the `n`-th success, trials of
+## probability `p`; `n` need not be an integer. SciPy: `nbinom(n, p)`.
+pub struct NegativeBinomial:
+    n: f64
+    p: f64
+
+impl NegativeBinomial:
+    pub fn new(n: f64, p: f64) -> NegativeBinomial:
+        require("n > 0 and 0 < p ≤ 1"):
+            n > 0.0 && n.is_finite() && p > 0.0 && p <= 1.0
+        NegativeBinomial { n, p }
+
+impl Discrete for NegativeBinomial:
+    fn pmf(&self, k: i64) -> f64:
+        self.logpmf(k).exp()
+
+    # R's dnbinom: n/(n + k) times a binomial term.
+    fn logpmf(&self, k: i64) -> f64:
+        if k < 0:
+            return NEG_INF
+        x := f64(k)
+        if k == 0:
+            return self.n * self.p.ln()
+        (self.n / (self.n + x)).ln() + ln_binom_raw(self.n, self.n + x, self.p, 1.0 - self.p)
+
+    fn cdf(&self, k: i64) -> f64:
+        if k < 0: 0.0 else: betainc(self.n, f64(k + 1), self.p)
+
+    fn sf(&self, k: i64) -> f64:
+        if k < 0: 1.0 else: betaincc(self.n, f64(k + 1), self.p)
+
+    fn support(&self) -> (i64, i64):
+        if self.p == 1.0: (0, 0) else: (0, I64_MAX)
+
+    fn mean(&self) -> f64:
+        self.n * (1.0 - self.p) / self.p
+
+    fn var(&self) -> f64:
+        self.n * (1.0 - self.p) / (self.p * self.p)
+
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> i64:
+        rng.negative_binomial(self.n, self.p)
+
+# ---- hypergeometric ----
+
+## The number of good items among `draws` taken without replacement from
+## `good` good and `bad` bad ones. SciPy: `hypergeom(M=good + bad,
+## n=good, N=draws)`.
+pub struct Hypergeometric:
+    good: i64
+    bad: i64
+    draws: i64
+
+impl Hypergeometric:
+    pub fn new(good: i64, bad: i64, draws: i64) -> Hypergeometric:
+        require("good, bad ≥ 0 and 0 ≤ draws ≤ good + bad"):
+            good >= 0 && bad >= 0 && draws >= 0 && draws <= good + bad
+        Hypergeometric { good, bad, draws }
+
+    # R's phyper: the pmf at k times 1 + Σ of the ratio terms below k,
+    # from the side of the mean that keeps the sum short and accurate.
+    fn tail(&self, k: i64, lower: bool) -> f64:
+        let r = f64(self.good)
+        let b = f64(self.bad)
+        n := f64(self.draws)
+        let x = f64(k)
+        let low = lower
+        if x * (r + b) > n * r:
+            let t = b
+            b = r
+            r = t
+            x = n - x - 1.0
+            low = !low
+        if x < 0.0 || x < n - b:
+            return if low: 0.0 else: 1.0
+        if x >= r || x >= n:
+            return if low: 1.0 else: 0.0
+        d := hyper_pmf(x, r, b, n)
+        let sum = 0.0
+        let term = 1.0
+        let j = x
+        while j > 0.0 && term >= 2.220446049250313e-16 * sum:
+            term = term * j * (b - n + j) / (n + 1.0 - j) / (r + 1.0 - j)
+            sum += term
+            j -= 1.0
+        pd := d * (1.0 + sum)
+        if low: pd else: 0.5 - pd + 0.5
+
+impl Discrete for Hypergeometric:
+    fn pmf(&self, k: i64) -> f64:
+        hyper_pmf(f64(k), f64(self.good), f64(self.bad), f64(self.draws))
+
+    fn logpmf(&self, k: i64) -> f64:
+        hyper_ln_pmf(f64(k), f64(self.good), f64(self.bad), f64(self.draws))
+
+    fn cdf(&self, k: i64) -> f64:
+        self.tail(k, true)
+
+    fn sf(&self, k: i64) -> f64:
+        self.tail(k, false)
+
+    fn support(&self) -> (i64, i64):
+        lo := if self.draws > self.bad: self.draws - self.bad else: 0
+        hi := if self.draws < self.good: self.draws else: self.good
+        (lo, hi)
+
+    fn mean(&self) -> f64:
+        f64(self.draws) * f64(self.good) / f64(self.good + self.bad)
+
+    fn var(&self) -> f64:
+        t := f64(self.good + self.bad)
+        if t <= 1.0:
+            return 0.0
+        n := f64(self.draws)
+        n * f64(self.good) * f64(self.bad) * (t - n) / (t * t * (t - 1.0))
+
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> i64:
+        rng.hypergeometric(self.good, self.bad, self.draws)
+
+# R's dhyper: three binomial terms with p = n/(r + b).
+fn hyper_ln_pmf(x: f64, r: f64, b: f64, n: f64) -> f64:
+    if x < 0.0 || x > r || n - x > b || x > n:
+        return NEG_INF
+    if n == 0.0:
+        return if x == 0.0: 0.0 else: NEG_INF
+    p := n / (r + b)
+    q := (r + b - n) / (r + b)
+    p1 := ln_binom_raw(x, r, p, q)
+    p2 := ln_binom_raw(n - x, b, p, q)
+    p3 := ln_binom_raw(n, r + b, p, q)
+    p1 + p2 - p3
+
+fn hyper_pmf(x: f64, r: f64, b: f64, n: f64) -> f64:
+    hyper_ln_pmf(x, r, b, n).exp()
+
+# ---- discrete uniform ----
+
+## Each integer of [low, high] equally likely; `high` is included. SciPy:
+## `randint(low, high + 1)`.
+pub struct DiscreteUniform:
+    low: i64
+    high: i64
+
+impl DiscreteUniform:
+    pub fn new(low: i64, high: i64) -> DiscreteUniform:
+        require("low ≤ high"):
+            low <= high
+        DiscreteUniform { low, high }
+
+    fn count(&self) -> f64:
+        f64(self.high - self.low) + 1.0
+
+impl Discrete for DiscreteUniform:
+    fn pmf(&self, k: i64) -> f64:
+        if k < self.low || k > self.high: 0.0 else: 1.0 / self.count()
+
+    fn logpmf(&self, k: i64) -> f64:
+        self.pmf(k).ln()
+
+    fn cdf(&self, k: i64) -> f64:
+        if k < self.low:
+            return 0.0
+        if k >= self.high: 1.0 else: (f64(k - self.low) + 1.0) / self.count()
+
+    fn sf(&self, k: i64) -> f64:
+        if k < self.low:
+            return 1.0
+        if k >= self.high: 0.0 else: f64(self.high - k) / self.count()
+
+    fn support(&self) -> (i64, i64):
+        (self.low, self.high)
+
+    fn mean(&self) -> f64:
+        0.5 * (f64(self.low) + f64(self.high))
+
+    fn var(&self) -> f64:
+        c := self.count()
+        (c * c - 1.0) / 12.0
+
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> i64:
+        rng.integers(self.low, self.high, true)

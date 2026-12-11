@@ -1,0 +1,1143 @@
+## Hypothesis tests, SciPy's statistics and p-values.
+##
+## Each test takes 1-d samples and returns a result value. `alternative`
+## picks the tail. For the rank tests, `method` picks the null
+## distribution; `Auto` follows SciPy's rules, which each test's comment
+## states, and a requested method is binding. The result says which
+## method ran. NaN in the data propagates.
+
+use dep.special.{betainc, ndtr}
+use pkg.continuous.{ChiSquared, FisherF, StudentT}
+use pkg.describe.{
+    compare,
+    kurtosis,
+    mean,
+    median,
+    rank_with_ties,
+    rankdata,
+    skew,
+    sum,
+    trim_mean,
+    var,
+}
+use pkg.discrete.{Binomial, Hypergeometric}
+use pkg.dist.{Continuous, Discrete}
+use std.cmp.{Ordering, max, min}
+use std.contract.require
+
+NAN := 0.0 / 0.0
+INF := 1.0 / 0.0
+
+## Which tail the alternative hypothesis is in.
+pub enum Alternative:
+    ## The statistic differs from the null either way.
+    TwoSided
+    ## The statistic is below the null.
+    Less
+    ## The statistic is above the null.
+    Greater
+
+## The null distribution a rank test uses.
+pub enum Method:
+    ## SciPy's choice, stated in each test's comment.
+    Auto
+    ## The exact distribution without ties.
+    Exact
+    ## The normal approximation, with SciPy's tie correction.
+    Asymptotic
+    ## All 2ⁿ sign assignments (`wilcoxon` only): exact with ties too.
+    Permutation
+
+## A statistic and its p-value.
+pub struct TestResult:
+    pub statistic: f64
+    pub pvalue: f64
+
+## A rank test's result, with the method that actually ran.
+pub struct RankTestResult:
+    pub statistic: f64
+    pub pvalue: f64
+    pub method: Method
+
+## A t test's result: the statistic, p-value and degrees of freedom, and
+## the estimate (a mean or a difference of means) with its standard
+## error, for `confidence_interval`.
+pub struct TtestResult:
+    pub statistic: f64
+    pub pvalue: f64
+    pub df: f64
+    pub estimate: f64
+    pub standard_error: f64
+    alternative: Alternative
+
+impl TtestResult:
+    ## The interval for the estimate at `level`, one-sided when the test
+    ## is: SciPy's `confidence_interval`.
+    pub fn confidence_interval(&self, level: f64 = 0.95) -> (f64, f64):
+        require("0 < level < 1"):
+            level > 0.0 && level < 1.0
+        t := StudentT::new(self.df)
+        match self.alternative:
+            .TwoSided =>
+                h := t.ppf(0.5 + 0.5 * level) * self.standard_error
+                (self.estimate - h, self.estimate + h)
+            .Less => (-INF, self.estimate + t.ppf(level) * self.standard_error)
+            .Greater => (self.estimate - t.ppf(level) * self.standard_error, INF)
+
+# SciPy's `_get_pvalue` for a distribution symmetric about 0.
+fn symmetric_p[D < Continuous](d: &D, statistic: f64, alternative: Alternative) -> f64:
+    match alternative:
+        .Less => d.cdf(statistic)
+        .Greater => d.sf(statistic)
+        .TwoSided => 2.0 * d.sf(statistic.abs())
+
+fn normal_p(z: f64, alternative: Alternative) -> f64:
+    match alternative:
+        .Less => ndtr(z)
+        .Greater => ndtr(-z)
+        .TwoSided => 2.0 * ndtr(-z.abs())
+
+# ---- t tests ----
+
+## One-sample t test: is the mean of `x` `popmean`? SciPy's
+## `ttest_1samp`.
+pub fn ttest_1samp(
+    x: &List[f64],
+    popmean: f64,
+    alternative: Alternative = Alternative.TwoSided,
+) -> TtestResult:
+    n := f64(x.len())
+    se := (var(x, 1) / n).sqrt()
+    estimate := mean(x)
+    t_finish(estimate - popmean, se, n - 1.0, estimate, alternative)
+
+## Paired t test on `a[i] − b[i]`: SciPy's `ttest_rel`.
+pub fn ttest_rel(
+    a: &List[f64],
+    b: &List[f64],
+    alternative: Alternative = Alternative.TwoSided,
+) -> TtestResult:
+    require("paired samples have the same length"):
+        a.len() == b.len()
+    d := [for i in 0..a.len() => a[i] - b[i]]
+    ttest_1samp(&d, 0.0, alternative)
+
+## Two-sample t test of mean(a) − mean(b): pooled variance, or Welch's
+## test when `equal_var` is false. SciPy's `ttest_ind`.
+pub fn ttest_ind(
+    a: &List[f64],
+    b: &List[f64],
+    equal_var: bool = true,
+    alternative: Alternative = Alternative.TwoSided,
+) -> TtestResult:
+    n1 := f64(a.len())
+    n2 := f64(b.len())
+    v1 := var(a, 1)
+    v2 := var(b, 1)
+    let df = 0.0
+    let se = 0.0
+    if equal_var:
+        df = n1 + n2 - 2.0
+        pooled := ((n1 - 1.0) * v1 + (n2 - 1.0) * v2) / df
+        se = (pooled * (1.0 / n1 + 1.0 / n2)).sqrt()
+    else:
+        vn1 := v1 / n1
+        vn2 := v2 / n2
+        df = (vn1 + vn2) * (vn1 + vn2) / (vn1 * vn1 / (n1 - 1.0) + vn2 * vn2 / (n2 - 1.0))
+        se = (vn1 + vn2).sqrt()
+    d := mean(a) - mean(b)
+    t_finish(d, se, df, d, alternative)
+
+fn t_finish(diff: f64, se: f64, df: f64, estimate: f64, alternative: Alternative) -> TtestResult:
+    t := diff / se
+    p := if df > 0.0 && !t.is_nan(): symmetric_p(&StudentT::new(df), t, alternative) else: NAN
+    TtestResult { statistic: t, pvalue: p, df, estimate, standard_error: se, alternative }
+
+# ---- correlation and regression ----
+
+## Pearson's r, with the exact p-value for normal data (r's null
+## distribution is a beta on [−1, 1]). SciPy's `pearsonr`.
+pub fn pearsonr(
+    x: &List[f64],
+    y: &List[f64],
+    alternative: Alternative = Alternative.TwoSided,
+) -> TestResult:
+    require("x and y have the same length, at least 2"):
+        x.len() == y.len() && x.len() >= 2
+    n := x.len()
+    mx := mean(x)
+    my := mean(y)
+    let xm = [for v in x => v - mx]
+    let ym = [for v in y => v - my]
+    # Scale by the largest deviation first, as SciPy, so the norms
+    # cannot overflow.
+    sx := max_abs(&xm)
+    sy := max_abs(&ym)
+    xm = [for v in xm => v / sx]
+    ym = [for v in ym => v / sy]
+    nx := dot(&xm, &xm).sqrt()
+    ny := dot(&ym, &ym).sqrt()
+    if nx == 0.0 || ny == 0.0:
+        return TestResult { statistic: NAN, pvalue: NAN }
+    let r = 0.0
+    for i in 0..n:
+        r += (xm[i] / nx) * (ym[i] / ny)
+    r = r.max(-1.0).min(1.0)
+    if n == 2:
+        return TestResult { statistic: r.round(), pvalue: 1.0 }
+    TestResult { statistic: r, pvalue: r_pvalue(r, f64(n), alternative) }
+
+# r ~ Beta(n/2 − 1, n/2 − 1) on [−1, 1] under the null; each tail from
+# the side that keeps its argument accurate.
+fn r_pvalue(r: f64, n: f64, alternative: Alternative) -> f64:
+    ab := n / 2.0 - 1.0
+    upper := fn(t: f64) -> f64: betainc(ab, ab, 0.5 * (1.0 - t))
+    match alternative:
+        .Greater => upper(r)
+        .Less => upper(-r)
+        .TwoSided => (2.0 * upper(r.abs())).min(1.0)
+
+## Spearman's rank correlation, with SciPy's t approximation for the
+## p-value (n − 2 degrees of freedom). SciPy's `spearmanr`.
+pub fn spearmanr(
+    x: &List[f64],
+    y: &List[f64],
+    alternative: Alternative = Alternative.TwoSided,
+) -> TestResult:
+    require("x and y have the same length, at least 2"):
+        x.len() == y.len() && x.len() >= 2
+    rx := rankdata(x)
+    ry := rankdata(y)
+    rs := corrcoef(&rx, &ry)
+    dof := f64(x.len()) - 2.0
+    t := rs * (dof / ((rs + 1.0) * (1.0 - rs))).max(0.0).sqrt()
+    if dof <= 0.0:
+        return TestResult { statistic: rs, pvalue: NAN }
+    TestResult { statistic: rs, pvalue: symmetric_p(&StudentT::new(dof), t, alternative) }
+
+# NumPy's corrcoef of two vectors: cov/√(var·var), clipped.
+fn corrcoef(x: &List[f64], y: &List[f64]) -> f64:
+    mx := mean(x)
+    my := mean(y)
+    let sxy = 0.0
+    let sxx = 0.0
+    let syy = 0.0
+    for i in 0..x.len():
+        dx := x[i] - mx
+        dy := y[i] - my
+        sxy += dx * dy
+        sxx += dx * dx
+        syy += dy * dy
+    (sxy / (sxx.sqrt() * syy.sqrt())).max(-1.0).min(1.0)
+
+## Kendall's τ-b, which corrects for ties. `Auto` is exact when there
+## are no ties and n ≤ 33 (or nearly every pair agrees), else asymptotic
+## with the tie-corrected variance. SciPy's `kendalltau`.
+pub fn kendalltau(
+    x: &List[f64],
+    y: &List[f64],
+    method: Method = Method.Auto,
+    alternative: Alternative = Alternative.TwoSided,
+) -> RankTestResult:
+    require("x and y have the same length"):
+        x.len() == y.len()
+    require("kendalltau has no permutation method"):
+        !is_permutation(method)
+    n := x.len()
+    # Dense ranks of y; sort by (x, y) and dense-rank x.
+    let mut by_y = [for i in 0..n => i]
+    by_y.sort_by(fn(a: &usize, b: &usize) -> Ordering: compare(y[*a], y[*b]))
+    let mut ry = [for _ in 0..n => i64(0)]
+    let level = i64(0)
+    for k in 0..n:
+        if k == 0 || y[by_y[k]] != y[by_y[k - 1]]:
+            level += 1
+        ry[by_y[k]] = level
+    let mut order = [for i in 0..n => i]
+    order.sort_by(fn(a: &usize, b: &usize) -> Ordering:
+        match compare(x[*a], x[*b]):
+            .Equal => ry[*a].cmp(&ry[*b])
+            other => other
+    )
+    let mut xs = [for _ in 0..n => i64(0)]
+    let mut ys = [for k in 0..n => ry[order[k]]]
+    let lx = i64(0)
+    for k in 0..n:
+        if k == 0 || x[order[k]] != x[order[k - 1]]:
+            lx += 1
+        xs[k] = lx
+    # Discordant pairs: inversions of y within the x order (ties in x are
+    # sorted by y, so they add none).
+    let mut scratch = [for _ in 0..n => i64(0)]
+    dis := inversions(&mut ys, &mut scratch, 0, n)
+    # Joint ties, and ties in x and in y.
+    let ntie = i64(0)
+    let k: usize = 0
+    while k < n:
+        let j = k + 1
+        while j < n && xs[j] == xs[k] && ry[order[j]] == ry[order[k]]:
+            j += 1
+        c := i64(j - k)
+        ntie += c * (c - 1) / 2
+        k = j
+    let (xtie, x0, x1) = tie_counts(&xs)
+    ry_sorted := sorted_ints(&ry)
+    let (ytie, y0, y1) = tie_counts(&ry_sorted)
+    tot := i64(n) * (i64(n) - 1) / 2
+    if xtie == tot || ytie == tot:
+        return RankTestResult { statistic: NAN, pvalue: NAN, method: Method.Asymptotic }
+    con_minus_dis := tot - xtie - ytie + ntie - 2 * dis
+    tau := (f64(con_minus_dis) / f64(tot - xtie).sqrt() / f64(tot - ytie).sqrt()).max(-1.0).min(1.0)
+    let chosen = method
+    if is_auto(method):
+        chosen = if xtie == 0 && ytie == 0 && (n <= 33 || min(dis, tot - dis) <= 1):
+            Method.Exact
+        else:
+            Method.Asymptotic
+    match chosen:
+        .Exact =>
+            require("the exact Kendall test needs data without ties"):
+                xtie == 0 && ytie == 0
+            p := kendall_p_exact(n, tot - dis, alternative)
+            RankTestResult { statistic: tau, pvalue: p, method: Method.Exact }
+        _ =>
+            nf := f64(n)
+            m := nf * (nf - 1.0)
+            v := (
+                (m * (2.0 * nf + 5.0) - x1 - y1) / 18.0
+                + (2.0 * f64(xtie) * f64(ytie)) / m
+                + x0 * y0 / (9.0 * m * (nf - 2.0))
+            )
+            z := f64(con_minus_dis) / v.sqrt()
+            RankTestResult {
+                statistic: tau,
+                pvalue: normal_p(z, alternative),
+                method: Method.Asymptotic,
+            }
+
+# Pairs tied, and SciPy's two tie sums Σc(c−1)(c−2), Σc(c−1)(2c+5),
+# over runs of equal values in sorted `v`.
+fn tie_counts(v: &List[i64]) -> (i64, f64, f64):
+    let pairs = i64(0)
+    let a = 0.0
+    let b = 0.0
+    let k: usize = 0
+    while k < v.len():
+        let j = k + 1
+        while j < v.len() && v[j] == v[k]:
+            j += 1
+        c := f64(j - k)
+        if j - k > 1:
+            pairs += i64(j - k) * i64(j - k - 1) / 2
+            a += c * (c - 1.0) * (c - 2.0)
+            b += c * (c - 1.0) * (2.0 * c + 5.0)
+        k = j
+    (pairs, a, b)
+
+fn sorted_ints(v: &List[i64]) -> List[i64]:
+    let mut s = *v
+    s.sort()
+    s
+
+# Strict inversions of v[lo..hi] by merge sort, sorting it.
+fn inversions(v: &mut List[i64], scratch: &mut List[i64], lo: usize, hi: usize) -> i64:
+    if hi - lo < 2:
+        return 0
+    mid := lo + (hi - lo) / 2
+    let count = inversions(v, scratch, lo, mid) + inversions(v, scratch, mid, hi)
+    let i = lo
+    let j = mid
+    let k = lo
+    while i < mid && j < hi:
+        if v[j] < v[i]:
+            scratch[k] = v[j]
+            count += i64(mid - i)
+            j += 1
+        else:
+            scratch[k] = v[i]
+            i += 1
+        k += 1
+    while i < mid:
+        scratch[k] = v[i]
+        i += 1
+        k += 1
+    while j < hi:
+        scratch[k] = v[j]
+        j += 1
+        k += 1
+    for t in lo..hi:
+        v[t] = scratch[t]
+    count
+
+# SciPy's `_kendall_p_exact` (Kendall 1970): the left-tail sum of the
+# number of permutations with c concordant pairs.
+fn kendall_p_exact(n: usize, c_in: i64, alternative: Alternative) -> f64:
+    pairs := i64(n) * (i64(n) - 1) / 2
+    in_right_tail := c_in >= pairs - c_in
+    c := min(c_in, pairs - c_in)
+    let prob = 0.0
+    let mass = 0.0
+    let generic = false
+    if n == 1:
+        prob = 1.0
+        mass = 1.0
+    else if n == 2:
+        prob = 1.0
+        mass = 0.5
+    else if c == 0:
+        prob = if n < 171: 2.0 / factorial(n) else: 0.0
+        mass = prob / 2.0
+    else if c == 1:
+        prob = if n < 172: 2.0 / factorial(n - 1) else: 0.0
+        mass = f64(n - 1) / factorial(n)
+    else if 4 * c == i64(n) * (i64(n) - 1) && is_two_sided(alternative):
+        prob = 1.0
+    else:
+        generic = true
+    if generic:
+        cu := usize(c)
+        let mut counts = [for k in 0..cu + 1 => if k < 2: 1.0 else: 0.0]
+        for j in 3..n + 1:
+            # Cumulative sum, divided by j when n! would overflow.
+            let run = 0.0
+            for k in 0..cu + 1:
+                run += counts[k]
+                counts[k] = if n < 171: run else: run / f64(j)
+            if j <= cu:
+                let k = cu
+                while k >= j:
+                    counts[k] -= counts[k - j]
+                    k -= 1
+        let total = 0.0
+        for v in counts:
+            total += v
+        if n < 171:
+            prob = 2.0 * total / factorial(n)
+            mass = counts[cu] / factorial(n)
+        else:
+            prob = total
+            mass = counts[cu] / 2.0
+    match alternative:
+        .TwoSided => ()
+        .Greater =>
+            prob = if in_right_tail: prob / 2.0 else: 1.0 - prob / 2.0 + mass
+        .Less =>
+            prob = if !in_right_tail: prob / 2.0 else: 1.0 - prob / 2.0 + mass
+    prob.max(0.0).min(1.0)
+
+fn is_permutation(m: Method) -> bool:
+    match m:
+        .Permutation => true
+        _ => false
+
+fn is_auto(m: Method) -> bool:
+    match m:
+        .Auto => true
+        _ => false
+
+fn is_two_sided(a: Alternative) -> bool:
+    match a:
+        .TwoSided => true
+        _ => false
+
+fn factorial(n: usize) -> f64:
+    let f = 1.0
+    for k in 2..n + 1:
+        f = f * f64(k)
+    f
+
+## The least-squares line through (x, y), with r, the p-value of the
+## slope (t test, n − 2 df) and the standard errors. SciPy's
+## `linregress`.
+pub struct Regression:
+    pub slope: f64
+    pub intercept: f64
+    pub rvalue: f64
+    pub pvalue: f64
+    pub stderr: f64
+    pub intercept_stderr: f64
+
+pub fn linregress(
+    x: &List[f64],
+    y: &List[f64],
+    alternative: Alternative = Alternative.TwoSided,
+) -> Regression:
+    require("x and y have the same length, at least 2"):
+        x.len() == y.len() && x.len() >= 2
+    n := f64(x.len())
+    xmean := mean(x)
+    ymean := mean(y)
+    let ssxm = 0.0
+    let ssym = 0.0
+    let ssxym = 0.0
+    for i in 0..x.len():
+        dx := x[i] - xmean
+        dy := y[i] - ymean
+        ssxm += dx * dx
+        ssym += dy * dy
+        ssxym += dx * dy
+    ssxm = ssxm / n
+    ssym = ssym / n
+    ssxym = ssxym / n
+    let r = 0.0
+    if ssxm == 0.0 || ssym == 0.0:
+        r = if ssxym == 0.0: NAN else: 0.0
+    else:
+        r = (ssxym / (ssxm * ssym).sqrt()).max(-1.0).min(1.0)
+    slope := ssxym / ssxm
+    intercept := ymean - slope * xmean
+    if x.len() == 2:
+        # A line through two points: SciPy 1.18 reports no p-value or errors.
+        return Regression {
+            slope,
+            intercept,
+            rvalue: r,
+            pvalue: NAN,
+            stderr: NAN,
+            intercept_stderr: NAN,
+        }
+    df := n - 2.0
+    tiny := 1.0e-20
+    t := r * (df / ((1.0 - r + tiny) * (1.0 + r + tiny))).sqrt()
+    p := symmetric_p(&StudentT::new(df), t, alternative)
+    stderr := ((1.0 - r * r) * ssym / ssxm / df).sqrt()
+    Regression {
+        slope,
+        intercept,
+        rvalue: r,
+        pvalue: p,
+        stderr,
+        intercept_stderr: stderr * (ssxm + xmean * xmean).sqrt(),
+    }
+
+fn max_abs(v: &List[f64]) -> f64:
+    let m = 0.0
+    for a in v:
+        m = m.max(a.abs())
+    m
+
+fn dot(a: &List[f64], b: &List[f64]) -> f64:
+    let s = 0.0
+    for i in 0..a.len():
+        s += a[i] * b[i]
+    s
+
+# ---- counts ----
+
+## Pearson's χ² goodness of fit against equal expected counts, with
+## k − 1 − ddof degrees of freedom. SciPy's `chisquare`.
+pub fn chisquare(observed: &List[f64], ddof: usize = 0) -> TestResult:
+    m := mean(observed)
+    expected := [for _ in observed => m]
+    chisquare_expected(observed, &expected, ddof)
+
+## Pearson's χ² against `expected` counts, which must have the same total
+## (to a relative 1.5e-8, as SciPy checks).
+pub fn chisquare_expected(
+    observed: &List[f64],
+    expected: &List[f64],
+    ddof: usize = 0,
+) -> TestResult:
+    require("observed and expected have the same length"):
+        observed.len() == expected.len()
+    so := sum(observed)
+    se := sum(expected)
+    require("observed and expected have the same total"):
+        (so - se).abs() <= 1.4901161193847656e-8 * so.abs().max(se.abs())
+    terms := [for i in 0..observed.len() => (observed[i] - expected[i]) * (
+        observed[i]
+        - expected[i]
+    ) / expected[i]]
+    stat := sum(&terms)
+    k := observed.len()
+    require("k − 1 − ddof ≥ 1"):
+        k > 1 + ddof
+    TestResult { statistic: stat, pvalue: ChiSquared::new(f64(k - 1 - ddof)).sf(stat) }
+
+## A contingency table's χ² test of independence: the statistic, its
+## p-value, the degrees of freedom and the expected counts.
+pub struct Contingency:
+    pub statistic: f64
+    pub pvalue: f64
+    pub dof: usize
+    pub expected: List[List[f64]]
+
+## χ² test of independence of a table's rows and columns, with Yates'
+## correction when there is one degree of freedom and `correction` is
+## set. SciPy's `chi2_contingency`.
+pub fn chi2_contingency(table: &List[List[f64]], correction: bool = true) -> Contingency:
+    rows := table.len()
+    require("the table has rows"):
+        rows > 0
+    cols := table[0].len()
+    let mut row_sums = [for _ in 0..rows => 0.0]
+    let mut col_sums = [for _ in 0..cols => 0.0]
+    let total = 0.0
+    for i in 0..rows:
+        require("every row has the same length"):
+            table[i].len() == cols
+        for j in 0..cols:
+            v := table[i][j]
+            require("counts are non-negative"):
+                v >= 0.0
+            row_sums[i] += v
+            col_sums[j] += v
+            total += v
+    expected := [for i in 0..rows => [for j in 0..cols => row_sums[i] * col_sums[j] / total]]
+    dof := (rows - 1) * (cols - 1)
+    if dof == 0:
+        return Contingency { statistic: 0.0, pvalue: 1.0, dof, expected }
+    let stat = 0.0
+    for i in 0..rows:
+        for j in 0..cols:
+            let o = table[i][j]
+            e := expected[i][j]
+            if dof == 1 && correction:
+                # Yates: move each count half a unit toward its expectation,
+                # never past it.
+                diff := e - o
+                o = o + diff.abs().min(0.5) * diff.signum()
+            stat += (o - e) * (o - e) / e
+    Contingency { statistic: stat, pvalue: ChiSquared::new(f64(dof)).sf(stat), dof, expected }
+
+## Fisher's exact test of the 2 × 2 table [[a, b], [c, d]]. The statistic
+## is the sample odds ratio ad/(bc). Two-sided, the p-value sums the
+## tables no more likely than this one (relative tolerance 1e-14), as
+## SciPy's `fisher_exact`.
+pub fn fisher_exact(
+    a: i64,
+    b: i64,
+    c: i64,
+    d: i64,
+    alternative: Alternative = Alternative.TwoSided,
+) -> TestResult:
+    require("counts are non-negative"):
+        a >= 0 && b >= 0 && c >= 0 && d >= 0
+    if a + b == 0 || c + d == 0 || a + c == 0 || b + d == 0:
+        return TestResult { statistic: NAN, pvalue: 1.0 }
+    odds := if c > 0 && b > 0: f64(a) * f64(d) / (f64(c) * f64(b)) else: INF
+    n1 := a + b
+    n2 := c + d
+    n := a + c
+    h := Hypergeometric::new(n1, n2, n)
+    p := match alternative:
+        .Less => h.cdf(a)
+        .Greater => Hypergeometric::new(n1, n2, b + d).cdf(b)
+        .TwoSided => fisher_two_sided(&h, a, n1, n2, n)
+    TestResult { statistic: odds, pvalue: p.min(1.0) }
+
+fn fisher_two_sided(h: &Hypergeometric, a: i64, n1: i64, n2: i64, n: i64) -> f64:
+    mode := i64(f64(n + 1) * f64(n1 + 1) / f64(n1 + n2 + 2))
+    pexact := h.pmf(a)
+    pmode := h.pmf(mode)
+    eps := 1.0e-14
+    gamma := 1.0 + eps
+    if (pexact - pmode).abs() / pexact.max(pmode) <= eps:
+        return 1.0
+    if a < mode:
+        plower := h.cdf(a)
+        if h.pmf(n) > pexact * gamma:
+            return plower
+        guess := last_at_most(h, -pexact * gamma, mode, n, true)
+        return plower + h.sf(guess)
+    pupper := h.sf(a - 1)
+    if h.pmf(0) > pexact * gamma:
+        return pupper
+    guess := last_at_most(h, pexact * gamma, 0, mode, false)
+    pupper + h.cdf(guess)
+
+# SciPy's `_binary_search_for_binom_tst` over f(x) = ±pmf(x), monotone
+# increasing on [lo, hi]: the last x with f(x) ≤ target.
+fn last_at_most[D < Discrete](dist: &D, target: f64, lo_in: i64, hi_in: i64, negate: bool) -> i64:
+    let lo = lo_in
+    let hi = hi_in
+    while lo < hi:
+        mid := lo + (hi - lo) / 2
+        v := signed_pmf(dist, mid, negate)
+        if v < target:
+            lo = mid + 1
+        else if v > target:
+            hi = mid - 1
+        else:
+            lo = mid
+            hi = mid
+    if signed_pmf(dist, lo, negate) <= target: lo else: lo - 1
+
+fn signed_pmf[D < Discrete](dist: &D, x: i64, negate: bool) -> f64:
+    v := dist.pmf(x)
+    if negate: -v else: v
+
+## The exact binomial test of k successes in n trials against
+## probability p. Two-sided, it sums the outcomes no more likely than k
+## (relative tolerance 1e-7), as R and SciPy's `binomtest`. The
+## statistic is k/n.
+pub fn binomtest(
+    k: i64,
+    n: i64,
+    p: f64 = 0.5,
+    alternative: Alternative = Alternative.TwoSided,
+) -> TestResult:
+    require("0 ≤ k ≤ n, n ≥ 1, 0 ≤ p ≤ 1"):
+        k >= 0 && k <= n && n >= 1 && p >= 0.0 && p <= 1.0
+    b := Binomial::new(n, p)
+    pv := match alternative:
+        .Less => b.cdf(k)
+        .Greater => b.sf(k - 1)
+        .TwoSided => binom_two_sided(&b, k, n, p)
+    TestResult { statistic: f64(k) / f64(n), pvalue: pv.min(1.0) }
+
+fn binom_two_sided(b: &Binomial, k: i64, n: i64, p: f64) -> f64:
+    d := b.pmf(k)
+    rerr := 1.0 + 1.0e-7
+    pn := p * f64(n)
+    if f64(k) < pn:
+        ix := last_at_most(b, -d * rerr, i64(pn.ceil()), n, true)
+        y := n - ix + (if d * rerr == b.pmf(ix): 1 else: 0)
+        return b.cdf(k) + b.sf(n - y)
+    ix := last_at_most(b, d * rerr, 0, i64(pn.floor()), false)
+    y := ix + 1
+    b.cdf(y - 1) + b.sf(k - 1)
+
+# ---- rank tests ----
+
+## The Mann–Whitney U test of x against y. The statistic is U₁, the
+## number of pairs with x above y (ties count ½). `Auto` is exact when a
+## sample has at most 8 values and there are no ties, else asymptotic
+## with the tie correction and, when `use_continuity`, a ½ continuity
+## correction. SciPy's `mannwhitneyu`.
+pub fn mannwhitneyu(
+    x: &List[f64],
+    y: &List[f64],
+    use_continuity: bool = true,
+    alternative: Alternative = Alternative.TwoSided,
+    method: Method = Method.Auto,
+) -> RankTestResult:
+    require("mannwhitneyu has no permutation method"):
+        !is_permutation(method)
+    n1 := x.len()
+    n2 := y.len()
+    all := [for i in 0..n1 + n2 => if i < n1: x[i] else: y[i - n1]]
+    let (ranks, ties) = rank_with_ties(&all)
+    let r1 = 0.0
+    for i in 0..n1:
+        r1 += ranks[i]
+    u1 := r1 - f64(n1) * f64(n1 + 1) / 2.0
+    u2 := f64(n1) * f64(n2) - u1
+    let (u, factor) = match alternative:
+        .Greater => (u1, 1.0)
+        .Less => (u2, 1.0)
+        .TwoSided => (u1.max(u2), 2.0)
+    let chosen = method
+    if is_auto(method):
+        chosen = if (n1 > 8 && n2 > 8) || ties.len() > 0: Method.Asymptotic else: Method.Exact
+    let p = 0.0
+    match chosen:
+        .Exact => p = mwu_sf(min(n1, n2), max(n1, n2), i64(u))
+        _ =>
+            nf := f64(n1 + n2)
+            let tie_term = 0.0
+            for t in ties:
+                tie_term += t * t * t - t
+            s := (f64(n1) * f64(n2) / 12.0 * ((nf + 1.0) - tie_term / (nf * (nf - 1.0)))).sqrt()
+            let num = u - f64(n1) * f64(n2) / 2.0
+            if use_continuity:
+                num -= 0.5
+            p = ndtr(-(num / s))
+    RankTestResult { statistic: u1, pvalue: (p * factor).max(0.0).min(1.0), method: chosen }
+
+# Pr(U ≥ k) for sample sizes m ≤ n under the null, from the pmf below
+# min(k, mn − k): the Gaussian binomial [m + n, m]_q, built as
+# ∏ (1 − q^(n+i))/(1 − q^i), each stage rescaled to a pmf.
+fn mwu_sf(m: usize, n: usize, k: i64) -> f64:
+    mn := i64(m) * i64(n)
+    if k <= 0:
+        return 1.0
+    if k > mn:
+        return 0.0
+    # The left-tail sum below `top`, by symmetry.
+    upper := k > mn - k
+    top := if upper: mn - k else: k - 1
+    pmf := mwu_pmf(m, n, usize(top))
+    let left = 0.0
+    for v in pmf:
+        left += v
+    if upper: left else: 1.0 - left
+
+# The pmf of U at 0..=top for sample sizes m, n.
+fn mwu_pmf(m: usize, n: usize, top: usize) -> List[f64]:
+    let mut c = [for u in 0..top + 1 => if u == 0: 1.0 else: 0.0]
+    for i in 1..m + 1:
+        # × (1 − q^(n+i)): from the top down, so each term reads the old one.
+        shift := n + i
+        if shift <= top:
+            let u = top
+            while u >= shift:
+                c[u] -= c[u - shift]
+                u -= 1
+        # ÷ (1 − q^i): running sums with stride i.
+        for u in i..top + 1:
+            c[u] += c[u - i]
+        # Now the counts of [n + i, i]_q; divide by C(n + i, i)/C(n + i − 1, i − 1).
+        scale := f64(i) / f64(n + i)
+        for u in 0..top + 1:
+            c[u] = c[u] * scale
+    c
+
+## How `wilcoxon` treats zero differences.
+pub enum ZeroMethod:
+    ## Drop them (the default).
+    Wilcox
+    ## Rank them, then leave them out of both sums.
+    Pratt
+    ## Rank them and split their ranks between the sums.
+    Zsplit
+
+## The Wilcoxon signed-rank test that the differences `d` are symmetric
+## about 0. Two-sided, the statistic is min(R⁺, R⁻); one-sided, R⁺.
+## `Auto` is exact when n ≤ 50 and there are no ties or zeros; with ties
+## or zeros it enumerates all 2ⁿ sign flips when n ≤ 13 (`Permutation`)
+## and is asymptotic above. SciPy's `wilcoxon`, whose default has no
+## continuity correction.
+pub fn wilcoxon(
+    d: &List[f64],
+    zero_method: ZeroMethod = ZeroMethod.Wilcox,
+    correction: bool = false,
+    alternative: Alternative = Alternative.TwoSided,
+    method: Method = Method.Auto,
+) -> RankTestResult:
+    st := signed_rank(d, zero_method)
+    n_zero := count_zeros(d)
+    let chosen = method
+    if is_auto(method):
+        if !st.has_ties && n_zero == 0:
+            chosen = if st.count > 50.0: Method.Asymptotic else: Method.Exact
+        else:
+            chosen = if d.len() <= 13: Method.Permutation else: Method.Asymptotic
+    let p = 0.0
+    match chosen:
+        .Asymptotic =>
+            let z = (st.r_plus - st.mean) / st.se
+            if correction:
+                sign := match alternative:
+                    .Greater => 1.0
+                    .Less => -1.0
+                    .TwoSided => z.signum()
+                z = z - sign * 0.5 / st.se
+            p = normal_p(z, alternative)
+        .Exact =>
+            dist := signed_rank_pmf(usize(st.count))
+            lo := signed_rank_cdf(&dist, i64(st.r_plus.ceil()))
+            hi := signed_rank_sf(&dist, i64(st.r_plus.floor()))
+            p = match alternative:
+                .Less => lo
+                .Greater => hi
+                .TwoSided => (2.0 * lo.min(hi)).min(1.0)
+        _ => p = sign_flip_p(d, zero_method, st.r_plus, alternative)
+    statistic := if is_two_sided(alternative): st.r_plus.min(st.r_minus) else: st.r_plus
+    RankTestResult { statistic, pvalue: p.max(0.0).min(1.0), method: chosen }
+
+fn is_zsplit(z: ZeroMethod) -> bool:
+    match z:
+        .Zsplit => true
+        _ => false
+
+fn is_pratt(z: ZeroMethod) -> bool:
+    match z:
+        .Pratt => true
+        _ => false
+
+struct SignedRank:
+    r_plus: f64
+    r_minus: f64
+    count: f64
+    mean: f64
+    se: f64
+    has_ties: bool
+
+fn count_zeros(d: &List[f64]) -> usize:
+    let z: usize = 0
+    for v in d:
+        if v == 0.0:
+            z += 1
+    z
+
+# SciPy's `_wilcoxon_statistic`.
+fn signed_rank(d: &List[f64], zero_method: ZeroMethod) -> SignedRank:
+    drop_zeros := match zero_method:
+        .Wilcox => true
+        _ => false
+    kept := [for v in d if !(drop_zeros && v == 0.0) => v]
+    abs_kept := [for v in kept => v.abs()]
+    let (ranks, ties) = rank_with_ties(&abs_kept)
+    let r_plus = 0.0
+    let r_minus = 0.0
+    let r_zero = 0.0
+    for i in 0..kept.len():
+        if kept[i] > 0.0:
+            r_plus += ranks[i]
+        else if kept[i] < 0.0:
+            r_minus += ranks[i]
+        else:
+            r_zero += ranks[i]
+    if is_zsplit(zero_method):
+        r_plus += r_zero / 2.0
+        r_minus += r_zero / 2.0
+    count := f64(kept.len())
+    let mn = count * (count + 1.0) * 0.25
+    let se = count * (count + 1.0) * (2.0 * count + 1.0)
+    let tie_correct = 0.0
+    for t in ties:
+        tie_correct += t * t * t - t
+    if is_pratt(zero_method):
+        nz := f64(count_zeros(&kept))
+        mn = mn - nz * (nz + 1.0) * 0.25
+        se = se - nz * (nz + 1.0) * (2.0 * nz + 1.0)
+        # The zeros' own tie group is left out of the correction.
+        if nz > 1.0:
+            tie_correct -= nz * nz * nz - nz
+    SignedRank {
+        r_plus,
+        r_minus,
+        count,
+        mean: mn,
+        se: ((se - tie_correct / 2.0) / 24.0).sqrt(),
+        has_ties: ties.len() > 0,
+    }
+
+# The pmf of R⁺ over 0..=n(n+1)/2 with no ties: ∏(1 + z^k)/2.
+fn signed_rank_pmf(n: usize) -> List[f64]:
+    top := n * (n + 1) / 2
+    let mut c = [for s in 0..top + 1 => if s == 0: 1.0 else: 0.0]
+    for k in 1..n + 1:
+        let s = k * (k + 1) / 2
+        while s >= k:
+            c[s] = 0.5 * (c[s] + c[s - k])
+            s -= 1
+        for t in 0..k:
+            c[t] = 0.5 * c[t]
+    c
+
+fn signed_rank_cdf(pmf: &List[f64], k: i64) -> f64:
+    if k < 0:
+        return 0.0
+    let s = 0.0
+    for i in 0..min(usize(k) + 1, pmf.len()):
+        s += pmf[i]
+    s.min(1.0)
+
+fn signed_rank_sf(pmf: &List[f64], k: i64) -> f64:
+    let s = 0.0
+    let i = usize(max(k, 0))
+    while i < pmf.len():
+        s += pmf[i]
+        i += 1
+    s.min(1.0)
+
+# SciPy's exhaustive permutation test: R⁺ over all 2ⁿ sign flips of d,
+# compared with the observed one at a relative tolerance of 100 ε.
+fn sign_flip_p(
+    d: &List[f64],
+    zero_method: ZeroMethod,
+    observed: f64,
+    alternative: Alternative,
+) -> f64:
+    n := d.len()
+    require("a sign-flip test enumerates 2ⁿ cases; n ≤ 24"):
+        n <= 24
+    total := 1 << u32(n)
+    gamma := (100.0 * 2.220446049250313e-16 * observed).abs()
+    let below: u64 = 0
+    let above: u64 = 0
+    for mask in 0..total:
+        flipped := [for i in 0..n => if (mask >> u32(i)) & 1 == 1: -d[i] else: d[i]]
+        r := signed_rank(&flipped, zero_method).r_plus
+        if r <= observed + gamma:
+            below += 1
+        if r >= observed - gamma:
+            above += 1
+    pl := f64(below) / f64(total)
+    pg := f64(above) / f64(total)
+    match alternative:
+        .Less => pl
+        .Greater => pg
+        .TwoSided => 2.0 * pl.min(pg)
+
+## The Kruskal–Wallis H test that the groups come from one distribution,
+## with the tie correction; χ² with k − 1 degrees of freedom. SciPy's
+## `kruskal`.
+pub fn kruskal(groups: &List[List[f64]]) -> TestResult:
+    require("at least two groups"):
+        groups.len() >= 2
+    let mut all: List[f64] = []
+    for g in groups:
+        for v in g:
+            all.push(v)
+    let (ranks, ties) = rank_with_ties(&all)
+    total := f64(all.len())
+    let correction = 1.0
+    if total >= 2.0:
+        let t = 0.0
+        for c in ties:
+            t += c * c * c - c
+        correction = 1.0 - t / (total * total * total - total)
+    require("not every value is equal"):
+        correction != 0.0
+    let start: usize = 0
+    let ssbn = 0.0
+    for g in groups:
+        let s = 0.0
+        for i in start..start + g.len():
+            s += ranks[i]
+        ssbn += s * s / f64(g.len())
+        start += g.len()
+    h := (12.0 / (total * (total + 1.0)) * ssbn - 3.0 * (total + 1.0)) / correction
+    TestResult { statistic: h, pvalue: ChiSquared::new(f64(groups.len() - 1)).sf(h) }
+
+## One-way ANOVA: the F test that the groups have one mean. SciPy's
+## `f_oneway`.
+pub fn f_oneway(groups: &List[List[f64]]) -> TestResult:
+    require("at least two groups"):
+        groups.len() >= 2
+    let mut all: List[f64] = []
+    for g in groups:
+        for v in g:
+            all.push(v)
+    bign := f64(all.len())
+    offset := mean(&all)
+    shifted := [for v in all => v - offset]
+    total := sum(&shifted)
+    normalized := total * total / bign
+    squares := [for v in shifted => v * v]
+    sstot := sum(&squares) - normalized
+    let ssbn = 0.0
+    for g in groups:
+        sg := [for v in g => v - offset]
+        s := sum(&sg)
+        ssbn += s * s / f64(g.len())
+    ssbn = ssbn - normalized
+    sswn := sstot - ssbn
+    dfbn := f64(groups.len() - 1)
+    dfwn := bign - f64(groups.len())
+    f := (ssbn / dfbn) / (sswn / dfwn)
+    TestResult { statistic: f, pvalue: FisherF::new(dfbn, dfwn).sf(f) }
+
+## Where `levene` centres each group.
+pub enum Center:
+    ## The median (Brown–Forsythe; SciPy's default).
+    Median
+    Mean
+    ## The 10% trimmed mean (5% from each end).
+    Trimmed
+
+## Levene's test that the groups have equal variances. SciPy's `levene`.
+pub fn levene(groups: &List[List[f64]], center: Center = Center.Median) -> TestResult:
+    k := groups.len()
+    require("at least two groups"):
+        k >= 2
+    let ntot = 0.0
+    let zbar = 0.0
+    let mut deviations: List[List[f64]] = []
+    let mut zbars: List[f64] = []
+    for g in groups:
+        c := match center:
+            .Median => median(&g)
+            .Mean => mean(&g)
+            .Trimmed => trim_mean(&g, 0.05)
+        z := [for v in g => (v - c).abs()]
+        zm := mean(&z)
+        zbars.push(zm)
+        zbar += zm * f64(g.len())
+        ntot += f64(g.len())
+        deviations.push(z)
+    zbar = zbar / ntot
+    let numer = 0.0
+    let dvar = 0.0
+    for i in 0..k:
+        numer += f64(groups[i].len()) * (zbars[i] - zbar) * (zbars[i] - zbar)
+        sq := [for v in deviations[i] => (v - zbars[i]) * (v - zbars[i])]
+        dvar += sum(&sq)
+    w := (ntot - f64(k)) * numer / ((f64(k) - 1.0) * dvar)
+    TestResult { statistic: w, pvalue: FisherF::new(f64(k) - 1.0, ntot - f64(k)).sf(w) }
+
+## Bartlett's test that normal groups have equal variances. SciPy's
+## `bartlett`.
+pub fn bartlett(groups: &List[List[f64]]) -> TestResult:
+    k := f64(groups.len())
+    require("at least two groups"):
+        groups.len() >= 2
+    let ntot = 0.0
+    let pooled = 0.0
+    let log_sum = 0.0
+    let inv_sum = 0.0
+    for g in groups:
+        ni := f64(g.len())
+        v := var(&g, 1)
+        ntot += ni
+        pooled += (ni - 1.0) * v
+        log_sum += (ni - 1.0) * v.ln()
+        inv_sum += 1.0 / (ni - 1.0)
+    pooled = pooled / (ntot - k)
+    numer := (ntot - k) * pooled.ln() - log_sum
+    denom := 1.0 + 1.0 / (3.0 * (k - 1.0)) * (inv_sum - 1.0 / (ntot - k))
+    t := numer / denom
+    TestResult { statistic: t, pvalue: ChiSquared::new(k - 1.0).sf(t) }
+
+# ---- normality ----
+
+## D'Agostino's test that the skewness is that of a normal sample
+## (n ≥ 8). SciPy's `skewtest`.
+pub fn skewtest(x: &List[f64], alternative: Alternative = Alternative.TwoSided) -> TestResult:
+    n := f64(x.len())
+    if n < 8.0:
+        return TestResult { statistic: NAN, pvalue: NAN }
+    b2 := skew(x)
+    let y = b2 * ((n + 1.0) * (n + 3.0) / (6.0 * (n - 2.0))).sqrt()
+    beta2 := (
+        3.0
+        * (n * n + 27.0 * n - 70.0)
+        * (n + 1.0)
+        * (n + 3.0)
+        / ((n - 2.0) * (n + 5.0) * (n + 7.0) * (n + 9.0))
+    )
+    w2 := -1.0 + (2.0 * (beta2 - 1.0)).sqrt()
+    delta := 1.0 / (0.5 * w2.ln()).sqrt()
+    alpha := (2.0 / (w2 - 1.0)).sqrt()
+    if y == 0.0:
+        y = 1.0
+    ya := y / alpha
+    z := delta * (ya + (ya * ya + 1.0).sqrt()).ln()
+    TestResult { statistic: z, pvalue: normal_p(z, alternative) }
+
+## Anscombe and Glynn's test that the kurtosis is that of a normal
+## sample (n ≥ 5). SciPy's `kurtosistest`.
+pub fn kurtosistest(x: &List[f64], alternative: Alternative = Alternative.TwoSided) -> TestResult:
+    n := f64(x.len())
+    if n < 5.0:
+        return TestResult { statistic: NAN, pvalue: NAN }
+    b2 := kurtosis(x, false)
+    e := 3.0 * (n - 1.0) / (n + 1.0)
+    varb2 := 24.0 * n * (n - 2.0) * (n - 3.0) / ((n + 1.0) * (n + 1.0) * (n + 3.0) * (n + 5.0))
+    xs := (b2 - e) / varb2.sqrt()
+    sqrtbeta1 := (
+        6.0
+        * (n * n - 5.0 * n + 2.0)
+        / ((n + 7.0) * (n + 9.0))
+        * (6.0 * (n + 3.0) * (n + 5.0) / (n * (n - 2.0) * (n - 3.0))).sqrt()
+    )
+    a := 6.0 + 8.0 / sqrtbeta1 * (2.0 / sqrtbeta1 + (1.0 + 4.0 / (sqrtbeta1 * sqrtbeta1)).sqrt())
+    term1 := 1.0 - 2.0 / (9.0 * a)
+    denom := 1.0 + xs * (2.0 / (a - 4.0)).sqrt()
+    if denom == 0.0:
+        return TestResult { statistic: NAN, pvalue: NAN }
+    term2 := denom.signum() * ((1.0 - 2.0 / a) / denom.abs()).powf(1.0 / 3.0)
+    z := (term1 - term2) / (2.0 / (9.0 * a)).sqrt()
+    TestResult { statistic: z, pvalue: normal_p(z, alternative) }
+
+## D'Agostino and Pearson's omnibus test of normality: the sum of the
+## squared skewness and kurtosis z-scores, χ² with 2 degrees of freedom.
+## SciPy's `normaltest`.
+pub fn normaltest(x: &List[f64]) -> TestResult:
+    s := skewtest(x).statistic
+    k := kurtosistest(x).statistic
+    stat := s * s + k * k
+    TestResult { statistic: stat, pvalue: ChiSquared::new(2.0).sf(stat) }

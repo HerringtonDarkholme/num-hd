@@ -1,5 +1,124 @@
-## Descriptive statistics, probability distributions (pdf, cdf, quantile, sampling, fitting) and common tests.
+## Statistics: descriptive statistics, probability distributions and
+## hypothesis tests.
 ##
-## Counterpart: `scipy.stats`.
+## Counterpart: `scipy.stats`. Values follow SciPy's definitions, checked
+## against SciPy and, for the distributions, against exact values.
 ##
-## Not started. The plan is in docs/DESIGN.md at the repository root.
+## - **Distributions** take their natural parameters (no `loc`/`scale`
+##   on everything): `Normal::new(mu, sigma)`, `Gamma::new(shape,
+##   scale)`. Each has `pdf`, `logpdf`, `cdf`, `sf`, `logcdf`, `logsf`,
+##   `ppf`, `isf`, moments and `sample`, which draws through `random`.
+##   Upper tails are computed as upper tails, never as `1 - cdf`.
+## - **Descriptive statistics** take a 1-d sample: `mean` and `var` are
+##   NumPy's pairwise sums, bit for bit; `quantile` has NumPy's nine
+##   methods.
+## - **Tests** return the statistic and p-value. `Alternative` picks the
+##   tail; for rank tests, `Method` picks exact or asymptotic, with
+##   SciPy's `auto` rules.
+##
+## ```hd
+## use pkg.{Alternative, Continuous, Normal, StudentT, mean, ttest_1samp}
+##
+## # The 97.5% point of the standard normal, and a tail far out.
+## z := Normal::standard().ppf(0.975)
+## assert((z - 1.959963984540054).abs() < 1.0e-15)
+## assert(Normal::standard().sf(37.0) > 5.0e-300)
+## # Past where the tail underflows, its log stays finite.
+## assert((Normal::standard().logsf(100.0) + 5005.524208).abs() < 1.0e-6)
+##
+## x := [5.1, 4.9, 5.6, 5.8, 6.0, 5.4, 5.2]
+## r := ttest_1samp(&x, 5.0, Alternative.Greater)
+## assert(r.pvalue < 0.05)
+## let (lo, hi) = r.confidence_interval(0.95)
+## assert(lo < mean(&x) && hi > 1.0e300)
+## assert_equal(StudentT::new(6.0).sf(r.statistic), r.pvalue)
+## ```
+
+pub use self.continuous.{
+    Beta,
+    Cauchy,
+    ChiSquared,
+    Exponential,
+    FisherF,
+    Gamma,
+    Gumbel,
+    Laplace,
+    LogNormal,
+    Logistic,
+    Normal,
+    Pareto,
+    Rayleigh,
+    StudentT,
+    Uniform,
+    Weibull,
+}
+pub use self.describe.{
+    Description,
+    QuantileMethod,
+    RankMethod,
+    cov,
+    describe,
+    gmean,
+    hmean,
+    iqr,
+    kurtosis,
+    mean,
+    median,
+    mode,
+    moment,
+    quantile,
+    quantile_sorted,
+    quantiles,
+    rankdata,
+    sem,
+    skew,
+    sorted,
+    std,
+    sum,
+    trim_mean,
+    var,
+    variation,
+    zscore,
+}
+pub use self.discrete.{
+    Bernoulli,
+    Binomial,
+    DiscreteUniform,
+    Geometric,
+    Hypergeometric,
+    NegativeBinomial,
+    Poisson,
+}
+pub use self.dist.{Continuous, Discrete}
+pub use self.hypothesis.{
+    Alternative,
+    Center,
+    Contingency,
+    Method,
+    RankTestResult,
+    Regression,
+    TestResult,
+    TtestResult,
+    ZeroMethod,
+    bartlett,
+    binomtest,
+    chi2_contingency,
+    chisquare,
+    chisquare_expected,
+    f_oneway,
+    fisher_exact,
+    kendalltau,
+    kruskal,
+    kurtosistest,
+    levene,
+    linregress,
+    mannwhitneyu,
+    normaltest,
+    pearsonr,
+    skewtest,
+    spearmanr,
+    ttest_1samp,
+    ttest_ind,
+    ttest_rel,
+    wilcoxon,
+}

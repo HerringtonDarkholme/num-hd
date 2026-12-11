@@ -1,0 +1,610 @@
+# Distributions against exact values (mpmath), descriptive statistics and
+# tests against NumPy and SciPy: tests/data/scipy.json, written by
+# reference/stats_fixtures.py. A value passes when
+# |got − want| ≤ rtol·|want| + atol; non-finite values must match
+# exactly.
+
+use pkg.{
+    Alternative,
+    Bernoulli,
+    Beta,
+    Binomial,
+    Cauchy,
+    Center,
+    ChiSquared,
+    Continuous,
+    Discrete,
+    DiscreteUniform,
+    Exponential,
+    FisherF,
+    Gamma,
+    Geometric,
+    Gumbel,
+    Hypergeometric,
+    Laplace,
+    LogNormal,
+    Logistic,
+    Method,
+    NegativeBinomial,
+    Normal,
+    Pareto,
+    Poisson,
+    QuantileMethod,
+    RankMethod,
+    Rayleigh,
+    StudentT,
+    Uniform,
+    Weibull,
+    ZeroMethod,
+    bartlett,
+    binomtest,
+    chi2_contingency,
+    chisquare,
+    chisquare_expected,
+    describe,
+    f_oneway,
+    fisher_exact,
+    gmean,
+    hmean,
+    iqr,
+    kendalltau,
+    kruskal,
+    kurtosis,
+    kurtosistest,
+    levene,
+    linregress,
+    mannwhitneyu,
+    mean,
+    median,
+    mode,
+    moment,
+    normaltest,
+    pearsonr,
+    quantiles,
+    rankdata,
+    sem,
+    skew,
+    skewtest,
+    spearmanr,
+    sum,
+    trim_mean,
+    ttest_1samp,
+    ttest_ind,
+    ttest_rel,
+    var,
+    variation,
+    wilcoxon,
+    zscore,
+}
+use std.encoding.json.{Json, parse}
+use std.fs.{FsRead, read_text}
+use std.path.Path
+
+fn fixtures!() -> Json $ FsRead:
+    text := read_text!(Path("tests/data/scipy.json"))
+        .expect("reference/stats_fixtures.py writes tests/data/scipy.json")
+    parse(text).expect("the fixture file parses")
+
+fn number(j: Json) -> f64:
+    match j.as_f64():
+        .Some(x) => x
+        .None =>
+            match j.as_text().unwrap():
+                "inf" => 1.0 / 0.0
+                "-inf" => -1.0 / 0.0
+                _ => 0.0 / 0.0
+
+fn list(j: Json) -> List[Json]:
+    let mut out: List[Json] = []
+    let i = 0
+    while true:
+        match j.at(i):
+            .Some(v) => out.push(v)
+            .None => break
+        i += 1
+    out
+
+fn floats(j: Json) -> List[f64]:
+    [for v in list(j) => number(v)]
+
+fn field(j: &Json, name: string) -> Json:
+    j.get(name).expect("fixture field $name")
+
+fn text(j: Json) -> string:
+    j.as_text().unwrap()
+
+fn close(got: f64, want: f64, rtol: f64, atol: f64, what: string) -> void:
+    if want.is_nan() || want.is_infinite():
+        assert(
+            got.is_nan() == want.is_nan() && (want.is_nan() || got == want),
+            reason="$what = $got, want $want",
+        )
+        return
+    assert(
+        (got - want).abs() <= rtol * want.abs() + atol,
+        reason="$what = $got, want $want (${(got - want).abs() / want.abs()} relative)",
+    )
+
+fn alternative(s: string) -> Alternative:
+    match s:
+        "less" => Alternative.Less
+        "greater" => Alternative.Greater
+        _ => Alternative.TwoSided
+
+fn method(s: string) -> Method:
+    match s:
+        "exact" => Method.Exact
+        "asymptotic" => Method.Asymptotic
+        _ => Method.Auto
+
+# ---- distributions ----
+
+# Tolerances for a case: the functions themselves, and the quantiles.
+struct Tol:
+    value: f64
+    quantile: f64
+
+fn check_continuous[D < Continuous](d: &D, case: &Json, what: string, tol: Tol) -> void:
+    xs := floats(field(case, "x"))
+    pdf := floats(field(case, "pdf"))
+    logpdf := floats(field(case, "logpdf"))
+    cdf := floats(field(case, "cdf"))
+    sf := floats(field(case, "sf"))
+    logcdf := floats(field(case, "logcdf"))
+    logsf := floats(field(case, "logsf"))
+    for i in 0..xs.len():
+        x := xs[i]
+        close(d.pdf(x), pdf[i], tol.value, 1.0e-300, "$what.pdf($x)")
+        # A log near 0 is a difference of terms near 1: 5e-15 absolute.
+        close(d.logpdf(x), logpdf[i], tol.value, 5.0e-15, "$what.logpdf($x)")
+        close(d.cdf(x), cdf[i], tol.value, 1.0e-300, "$what.cdf($x)")
+        close(d.sf(x), sf[i], tol.value, 1.0e-300, "$what.sf($x)")
+        close(d.logcdf(x), logcdf[i], tol.value, 5.0e-15, "$what.logcdf($x)")
+        close(d.logsf(x), logsf[i], tol.value, 5.0e-15, "$what.logsf($x)")
+    ps := floats(field(case, "p"))
+    ppf := floats(field(case, "ppf"))
+    isf := floats(field(case, "isf"))
+    for i in 0..ps.len():
+        # The absolute term covers quantiles that are exactly 0, which
+        # the fixture's bisection leaves at about 1e-46.
+        close(d.ppf(ps[i]), ppf[i], tol.quantile, 1.0e-40, "$what.ppf(${ps[i]})")
+        close(d.isf(ps[i]), isf[i], tol.quantile, 1.0e-40, "$what.isf(${ps[i]})")
+    close(d.mean(), number(field(case, "mean")), 1.0e-14, 1.0e-300, "$what.mean")
+    close(d.var(), number(field(case, "var")), 1.0e-13, 1.0e-300, "$what.var")
+    close(d.median(), number(field(case, "median")), tol.quantile, 1.0e-40, "$what.median")
+    close(d.entropy(), number(field(case, "entropy")), 1.0e-13, 1.0e-14, "$what.entropy")
+
+# The exact quantile, or one below it where the fixture marks a tie
+# finer than a double.
+fn quantile_ok(got: i64, want: i64, tie: bool, what: string) -> void:
+    assert(got == want || (tie && got == want - 1), reason="$what = $got, want $want")
+
+fn check_discrete[D < Discrete](d: &D, case: &Json, what: string, tol: f64) -> void:
+    ks := floats(field(case, "k"))
+    pmf := floats(field(case, "pmf"))
+    logpmf := floats(field(case, "logpmf"))
+    cdf := floats(field(case, "cdf"))
+    sf := floats(field(case, "sf"))
+    for i in 0..ks.len():
+        k := i64(ks[i])
+        close(d.pmf(k), pmf[i], tol, 1.0e-300, "$what.pmf($k)")
+        close(d.logpmf(k), logpmf[i], tol, 5.0e-15, "$what.logpmf($k)")
+        close(d.cdf(k), cdf[i], tol, 1.0e-300, "$what.cdf($k)")
+        close(d.sf(k), sf[i], tol, 1.0e-300, "$what.sf($k)")
+    ps := floats(field(case, "p"))
+    ppf := floats(field(case, "ppf"))
+    isf := floats(field(case, "isf"))
+    ppf_tie := list(field(case, "ppf_tie"))
+    isf_tie := list(field(case, "isf_tie"))
+    for i in 0..ps.len():
+        quantile_ok(d.ppf(ps[i]), i64(ppf[i]), ppf_tie[i].as_bool().unwrap(), "$what.ppf(${ps[i]})")
+        quantile_ok(d.isf(ps[i]), i64(isf[i]), isf_tie[i].as_bool().unwrap(), "$what.isf(${ps[i]})")
+    close(d.mean(), number(field(case, "mean")), 1.0e-14, 0.0, "$what.mean")
+    close(d.var(), number(field(case, "var")), 1.0e-13, 0.0, "$what.var")
+
+it("continuous distributions against exact values"):
+    for case in list(field(&fixtures!(), "continuous")):
+        name := text(field(&case, "name"))
+        p := floats(field(&case, "params"))
+        what := "$name${debug(p)}"
+        # t(1e4) goes through betaincc(½, 5000, x), a continued fraction
+        # near the edge of where it converges: 1.3e-13, where SciPy's
+        # tail is 2.7e-14.
+        big_t := name == "t" && p[0] >= 1000.0
+        tol := Tol { value: if big_t: 2.0e-13 else: 1.0e-13, quantile: 1.0e-12 }
+        match name:
+            "normal" => check_continuous(&Normal::new(p[0], p[1]), &case, what, tol)
+            "uniform" => check_continuous(&Uniform::new(p[0], p[1]), &case, what, tol)
+            "exponential" => check_continuous(&Exponential::new(p[0]), &case, what, tol)
+            "gamma" => check_continuous(&Gamma::new(p[0], p[1]), &case, what, tol)
+            "chi2" => check_continuous(&ChiSquared::new(p[0]), &case, what, tol)
+            "beta" => check_continuous(&Beta::new(p[0], p[1]), &case, what, tol)
+            "t" => check_continuous(&StudentT::new(p[0]), &case, what, tol)
+            "f" => check_continuous(&FisherF::new(p[0], p[1]), &case, what, tol)
+            "lognormal" => check_continuous(&LogNormal::new(p[0], p[1]), &case, what, tol)
+            "cauchy" => check_continuous(&Cauchy::new(p[0], p[1]), &case, what, tol)
+            "laplace" => check_continuous(&Laplace::new(p[0], p[1]), &case, what, tol)
+            "logistic" => check_continuous(&Logistic::new(p[0], p[1]), &case, what, tol)
+            "gumbel" => check_continuous(&Gumbel::new(p[0], p[1]), &case, what, tol)
+            "weibull" => check_continuous(&Weibull::new(p[0], p[1]), &case, what, tol)
+            "pareto" => check_continuous(&Pareto::new(p[0], p[1]), &case, what, tol)
+            "rayleigh" => check_continuous(&Rayleigh::new(p[0]), &case, what, tol)
+            _ => assert(false, reason="unknown distribution $name")
+
+it("discrete distributions against exact values"):
+    for case in list(field(&fixtures!(), "discrete")):
+        name := text(field(&case, "name"))
+        p := floats(field(&case, "params"))
+        what := "$name${debug(p)}"
+        # At n = 1e5 Loader's pmf is off by 1.04e-13, where SciPy (Boost)
+        # is off by 1.06e-12.
+        tol := if p[0] >= 100000.0: 2.0e-13 else: 1.0e-13
+        match name:
+            "bernoulli" => check_discrete(&Bernoulli::new(p[0]), &case, what, tol)
+            "binomial" => check_discrete(&Binomial::new(i64(p[0]), p[1]), &case, what, tol)
+            "poisson" => check_discrete(&Poisson::new(p[0]), &case, what, tol)
+            "geometric" => check_discrete(&Geometric::new(p[0]), &case, what, tol)
+            "negative_binomial" =>
+                check_discrete(&NegativeBinomial::new(p[0], p[1]), &case, what, tol)
+            "hypergeometric" =>
+                check_discrete(
+                    &Hypergeometric::new(i64(p[0]), i64(p[1]), i64(p[2])),
+                    &case,
+                    what,
+                    tol,
+                )
+            "discrete_uniform" =>
+                check_discrete(&DiscreteUniform::new(i64(p[0]), i64(p[1])), &case, what, tol)
+            _ => assert(false, reason="unknown distribution $name")
+
+# ---- descriptive statistics ----
+
+fn quantile_method(s: string) -> QuantileMethod:
+    match s:
+        "inverted_cdf" => QuantileMethod.InvertedCdf
+        "averaged_inverted_cdf" => QuantileMethod.AveragedInvertedCdf
+        "closest_observation" => QuantileMethod.ClosestObservation
+        "interpolated_inverted_cdf" => QuantileMethod.InterpolatedInvertedCdf
+        "hazen" => QuantileMethod.Hazen
+        "weibull" => QuantileMethod.Weibull
+        "median_unbiased" => QuantileMethod.MedianUnbiased
+        "normal_unbiased" => QuantileMethod.NormalUnbiased
+        _ => QuantileMethod.Linear
+
+fn rank_method(s: string) -> RankMethod:
+    match s:
+        "min" => RankMethod.Min
+        "max" => RankMethod.Max
+        "dense" => RankMethod.Dense
+        "ordinal" => RankMethod.Ordinal
+        _ => RankMethod.Average
+
+it("sums, means and variances equal NumPy's bit for bit"):
+    for case in list(field(&fixtures!(), "describe")):
+        name := text(field(&case, "name"))
+        x := floats(field(&case, "x"))
+        assert_equal(sum(&x), number(field(&case, "sum")), reason="$name sum")
+        assert_equal(mean(&x), number(field(&case, "mean")), reason="$name mean")
+        assert_equal(var(&x), number(field(&case, "var0")), reason="$name var")
+        if x.len() > 1:
+            assert_equal(var(&x, 1), number(field(&case, "var1")), reason="$name var ddof=1")
+
+it("quantiles, ranks, modes and moments match NumPy and SciPy"):
+    all := fixtures!()
+    qs := floats(field(&all, "quantile_qs"))
+    for case in list(field(&all, "describe")):
+        name := text(field(&case, "name"))
+        x := floats(field(&case, "x"))
+        close(median(&x), number(field(&case, "median")), 0.0, 0.0, "$name median")
+        qcase := field(&case, "quantiles")
+        for m in [
+            "inverted_cdf",
+            "averaged_inverted_cdf",
+            "closest_observation",
+            "interpolated_inverted_cdf",
+            "hazen",
+            "weibull",
+            "linear",
+            "median_unbiased",
+            "normal_unbiased",
+        ]:
+            want := floats(field(&qcase, m))
+            got := quantiles(&x, &qs, quantile_method(m))
+            for i in 0..qs.len():
+                close(got[i], want[i], 4.0e-16, 1.0e-300, "$name $m q=${qs[i]}")
+        rcase := field(&case, "ranks")
+        for m in ["average", "min", "max", "dense", "ordinal"]:
+            assert_equal(
+                rankdata(&x, rank_method(m)),
+                floats(field(&rcase, m)),
+                reason="$name ranks $m",
+            )
+        md := list(field(&case, "mode"))
+        let (value, count) = mode(&x)
+        assert_equal(value, number(md[0]), reason="$name mode")
+        assert_equal(count, usize(number(md[1])), reason="$name mode count")
+        if x.len() >= 3:
+            close(sem(&x), number(field(&case, "sem")), 1.0e-14, 0.0, "$name sem")
+            close(skew(&x), number(field(&case, "skew")), 1.0e-13, 0.0, "$name skew")
+            close(
+                skew(&x, false),
+                number(field(&case, "skew_unbiased")),
+                1.0e-13,
+                0.0,
+                "$name skew unbiased",
+            )
+            # The excess kurtosis is m₄/m₂² − 3, so near 0 one ulp of the
+            # ratio is all the relative error: an absolute tolerance.
+            close(
+                kurtosis(&x),
+                number(field(&case, "kurtosis")),
+                1.0e-13,
+                2.0e-15,
+                "$name kurtosis",
+            )
+            close(
+                kurtosis(&x, false),
+                number(field(&case, "kurtosis_pearson")),
+                1.0e-13,
+                0.0,
+                "$name kurtosis pearson",
+            )
+            close(
+                kurtosis(&x, true, false),
+                number(field(&case, "kurtosis_unbiased")),
+                1.0e-13,
+                2.0e-15,
+                "$name kurtosis unbiased",
+            )
+            ms := floats(field(&case, "moments"))
+            let orders: List[u32] = [2, 3, 4, 5, 7]
+            for i in 0..orders.len():
+                close(moment(&x, orders[i]), ms[i], 1.0e-13, 0.0, "$name moment ${orders[i]}")
+            zs := floats(field(&case, "zscore"))
+            z := zscore(&x)
+            for i in 0..x.len():
+                close(z[i], zs[i], 1.0e-13, 1.0e-15, "$name zscore[$i]")
+            close(
+                trim_mean(&x, 0.1),
+                number(field(&case, "trim_mean")),
+                1.0e-15,
+                0.0,
+                "$name trim_mean",
+            )
+            # Ours is NumPy's q₇₅ − q₂₅ exactly; SciPy 1.18's `iqr` has its
+            # own percentile code, an ulp of the data away.
+            close(iqr(&x), number(field(&case, "iqr")), 1.0e-15, 1.0e-12, "$name iqr")
+            close(variation(&x), number(field(&case, "variation")), 1.0e-14, 0.0, "$name variation")
+            dd := floats(field(&case, "describe"))
+            d := describe(&x)
+            assert_equal(d.n, usize(dd[0]))
+            close(d.min, dd[1], 0.0, 0.0, "$name describe min")
+            close(d.max, dd[2], 0.0, 0.0, "$name describe max")
+            close(d.mean, dd[3], 1.0e-15, 0.0, "$name describe mean")
+            close(d.variance, dd[4], 1.0e-15, 0.0, "$name describe variance")
+            close(d.skewness, dd[5], 1.0e-13, 0.0, "$name describe skewness")
+            close(d.kurtosis, dd[6], 1.0e-13, 2.0e-15, "$name describe kurtosis")
+        match case.get("gmean"):
+            .Some(g) =>
+                close(gmean(&x), number(g), 1.0e-14, 0.0, "$name gmean")
+                close(hmean(&x), number(field(&case, "hmean")), 1.0e-14, 0.0, "$name hmean")
+            .None => ()
+
+# ---- tests ----
+
+fn sample(all: &Json, name: string) -> List[f64]:
+    floats(field(&field(all, "samples"), name))
+
+it("t tests, correlations and regression match SciPy"):
+    all := fixtures!()
+    cases := field(&all, "tests")
+    a := sample(&all, "a")
+    b := sample(&all, "b")
+    paired := sample(&all, "paired")
+    tx := sample(&all, "tied_x")
+    ty := sample(&all, "tied_y")
+    sx := sample(&all, "small_x")
+    sy := sample(&all, "small_y")
+    for row in list(field(&cases, "ttest_1samp")):
+        r := list(row)
+        alt := text(r[0])
+        t := ttest_1samp(&a, 0.1, alternative(alt))
+        close(t.statistic, number(r[1]), 1.0e-13, 0.0, "ttest_1samp $alt statistic")
+        close(t.pvalue, number(r[2]), 1.0e-12, 0.0, "ttest_1samp $alt pvalue")
+        assert_equal(t.df, number(r[3]))
+        let (lo, hi) = t.confidence_interval(0.9)
+        # A bound near 0 is a difference of two values near 0.2: an
+        # absolute tolerance.
+        close(lo, number(r[4]), 1.0e-13, 1.0e-15, "ttest_1samp $alt ci low")
+        close(hi, number(r[5]), 1.0e-13, 1.0e-15, "ttest_1samp $alt ci high")
+    for row in list(field(&cases, "ttest_ind")):
+        r := list(row)
+        alt := text(r[0])
+        ev := r[1].as_bool().unwrap()
+        t := ttest_ind(&a, &b, ev, alternative(alt))
+        close(t.statistic, number(r[2]), 1.0e-13, 0.0, "ttest_ind $alt $ev statistic")
+        close(t.pvalue, number(r[3]), 1.0e-12, 0.0, "ttest_ind $alt $ev pvalue")
+        close(t.df, number(r[4]), 1.0e-14, 0.0, "ttest_ind $alt $ev df")
+        let (lo, hi) = t.confidence_interval()
+        close(lo, number(r[5]), 1.0e-13, 1.0e-15, "ttest_ind $alt $ev ci low")
+        close(hi, number(r[6]), 1.0e-13, 1.0e-15, "ttest_ind $alt $ev ci high")
+    for row in list(field(&cases, "ttest_rel")):
+        r := list(row)
+        alt := text(r[0])
+        t := ttest_rel(&paired, &a, alternative(alt))
+        close(t.statistic, number(r[1]), 1.0e-13, 0.0, "ttest_rel $alt statistic")
+        close(t.pvalue, number(r[2]), 1.0e-12, 0.0, "ttest_rel $alt pvalue")
+    rows := list(field(&cases, "pearsonr"))
+    for i in 0..rows.len():
+        r := list(rows[i])
+        alt := text(r[0])
+        t := if i < 3: pearsonr(&tx, &ty, alternative(alt)) else: pearsonr(&a, &paired)
+        close(t.statistic, number(r[1]), 1.0e-14, 0.0, "pearsonr $i statistic")
+        close(t.pvalue, number(r[2]), 1.0e-12, 0.0, "pearsonr $i pvalue")
+    srows := list(field(&cases, "spearmanr"))
+    for i in 0..srows.len():
+        r := list(srows[i])
+        alt := text(r[0])
+        t := if i < 3: spearmanr(&tx, &ty, alternative(alt)) else: spearmanr(&sx, &sy)
+        close(t.statistic, number(r[1]), 1.0e-14, 0.0, "spearmanr $i statistic")
+        close(t.pvalue, number(r[2]), 1.0e-12, 0.0, "spearmanr $i pvalue")
+    for row in list(field(&cases, "kendalltau")):
+        r := list(row)
+        data := text(r[0])
+        alt := text(r[1])
+        m := text(r[2])
+        t := match data:
+            "ties" => kendalltau(&tx, &ty, method(m), alternative(alt))
+            "small" => kendalltau(&sx, &sy, method(m), alternative(alt))
+            _ => kendalltau(&a, &paired, method(m), alternative(alt))
+        close(t.statistic, number(r[3]), 1.0e-14, 0.0, "kendalltau $data $alt $m statistic")
+        close(t.pvalue, number(r[4]), 1.0e-12, 0.0, "kendalltau $data $alt $m pvalue")
+    lr := floats(field(&cases, "linregress"))
+    reg := linregress(&a, &paired)
+    close(reg.slope, lr[0], 1.0e-13, 0.0, "linregress slope")
+    close(reg.intercept, lr[1], 1.0e-13, 0.0, "linregress intercept")
+    close(reg.rvalue, lr[2], 1.0e-14, 0.0, "linregress r")
+    close(reg.pvalue, lr[3], 1.0e-12, 0.0, "linregress p")
+    close(reg.stderr, lr[4], 1.0e-13, 0.0, "linregress stderr")
+    close(reg.intercept_stderr, lr[5], 1.0e-13, 0.0, "linregress intercept stderr")
+
+it("count tests match SciPy"):
+    cases := field(&fixtures!(), "tests")
+    obs := [16.0, 18.0, 16.0, 14.0, 12.0, 12.0]
+    expected := [16.0, 16.0, 16.0, 16.0, 16.0, 8.0]
+    cs := list(field(&cases, "chisquare"))
+    results := [chisquare(&obs), chisquare(&obs, 1), chisquare_expected(&obs, &expected)]
+    for i in 0..3:
+        w := floats(cs[i])
+        close(results[i].statistic, w[0], 1.0e-14, 0.0, "chisquare $i statistic")
+        close(results[i].pvalue, w[1], 1.0e-12, 0.0, "chisquare $i pvalue")
+    for row in list(field(&cases, "chi2_contingency")):
+        r := list(row)
+        table := [for line in list(r[0]) => floats(line)]
+        corr := r[1].as_bool().unwrap()
+        c := chi2_contingency(&table, corr)
+        close(
+            c.statistic,
+            number(r[2]),
+            1.0e-13,
+            0.0,
+            "chi2_contingency ${debug(table)} $corr statistic",
+        )
+        close(c.pvalue, number(r[3]), 1.0e-12, 0.0, "chi2_contingency ${debug(table)} $corr pvalue")
+        assert_equal(c.dof, usize(number(r[4])))
+        e := [for line in list(r[5]) => floats(line)]
+        for i in 0..e.len():
+            for j in 0..e[i].len():
+                close(c.expected[i][j], e[i][j], 1.0e-15, 0.0, "chi2_contingency expected")
+    for row in list(field(&cases, "fisher_exact")):
+        r := list(row)
+        t := floats(r[0])
+        alt := text(r[1])
+        f := fisher_exact(i64(t[0]), i64(t[1]), i64(t[2]), i64(t[3]), alternative(alt))
+        close(f.statistic, number(r[2]), 1.0e-15, 0.0, "fisher_exact ${debug(t)} $alt odds")
+        close(f.pvalue, number(r[3]), 1.0e-12, 0.0, "fisher_exact ${debug(t)} $alt pvalue")
+    for row in list(field(&cases, "binomtest")):
+        r := list(row)
+        k := i64(number(r[0]))
+        n := i64(number(r[1]))
+        p := number(r[2])
+        alt := text(r[3])
+        t := binomtest(k, n, p, alternative(alt))
+        close(t.statistic, number(r[4]), 1.0e-15, 0.0, "binomtest $k $n $p $alt statistic")
+        close(t.pvalue, number(r[5]), 1.0e-12, 0.0, "binomtest $k $n $p $alt pvalue")
+
+it("rank tests match SciPy"):
+    all := fixtures!()
+    cases := field(&all, "tests")
+    a := sample(&all, "a")
+    b := sample(&all, "b")
+    tx := sample(&all, "tied_x")
+    ty := sample(&all, "tied_y")
+    sx := sample(&all, "small_x")
+    sy := sample(&all, "small_y")
+    sy7 := [for i in 0..7 => sy[i]]
+    tx20 := [for i in 0..20 => tx[i]]
+    ty25 := [for i in 0..25 => ty[i]]
+    for row in list(field(&cases, "mannwhitneyu")):
+        r := list(row)
+        data := text(r[0])
+        alt := text(r[1])
+        m := text(r[2])
+        cont := r[3].as_bool().unwrap()
+        t := match data:
+            "small" => mannwhitneyu(&sx, &sy7, cont, alternative(alt), method(m))
+            "ties" => mannwhitneyu(&tx20, &ty25, cont, alternative(alt), method(m))
+            _ => mannwhitneyu(&a, &b, cont, alternative(alt), method(m))
+        close(t.statistic, number(r[4]), 1.0e-15, 0.0, "mannwhitneyu $data $alt $m $cont statistic")
+        close(t.pvalue, number(r[5]), 1.0e-12, 0.0, "mannwhitneyu $data $alt $m $cont pvalue")
+    wdata := field(&cases, "wilcoxon_data")
+    for row in list(field(&cases, "wilcoxon")):
+        r := list(row)
+        data := text(r[0])
+        zm := match text(r[1]):
+            "pratt" => ZeroMethod.Pratt
+            "zsplit" => ZeroMethod.Zsplit
+            _ => ZeroMethod.Wilcox
+        corr := r[2].as_bool().unwrap()
+        alt := text(r[3])
+        m := text(r[4])
+        d := floats(field(&wdata, data))
+        t := wilcoxon(&d, zm, corr, alternative(alt), method(m))
+        what := "wilcoxon $data ${text(r[1])} $corr $alt $m"
+        close(t.statistic, number(r[5]), 1.0e-15, 0.0, "$what statistic")
+        close(t.pvalue, number(r[6]), 1.0e-12, 0.0, "$what pvalue")
+
+it("ANOVA, variance and normality tests match SciPy"):
+    all := fixtures!()
+    cases := field(&all, "tests")
+    a := sample(&all, "a")
+    b := sample(&all, "b")
+    c := sample(&all, "c")
+    tx := sample(&all, "tied_x")
+    ty := sample(&all, "tied_y")
+    groups := [a, b, c]
+    tied := [[for i in 0..12 => tx[i]], [for i in 12..30 => tx[i]], [for i in 0..15 => ty[i]]]
+    kw := list(field(&cases, "kruskal"))
+    fo := list(field(&cases, "f_oneway"))
+    sets := [groups, tied]
+    for i in 0..2:
+        k := kruskal(&sets[i])
+        close(k.statistic, number(list(kw[i])[0]), 1.0e-13, 0.0, "kruskal $i statistic")
+        close(k.pvalue, number(list(kw[i])[1]), 1.0e-12, 0.0, "kruskal $i pvalue")
+        f := f_oneway(&sets[i])
+        close(f.statistic, number(list(fo[i])[0]), 1.0e-13, 0.0, "f_oneway $i statistic")
+        close(f.pvalue, number(list(fo[i])[1]), 1.0e-12, 0.0, "f_oneway $i pvalue")
+    for row in list(field(&cases, "levene")):
+        r := list(row)
+        center := match text(r[0]):
+            "mean" => Center.Mean
+            "trimmed" => Center.Trimmed
+            _ => Center.Median
+        l := levene(&groups, center)
+        close(l.statistic, number(r[1]), 1.0e-13, 0.0, "levene ${text(r[0])} statistic")
+        close(l.pvalue, number(r[2]), 1.0e-12, 0.0, "levene ${text(r[0])} pvalue")
+    bt := floats(field(&cases, "bartlett"))
+    bb := bartlett(&groups)
+    close(bb.statistic, bt[0], 1.0e-13, 0.0, "bartlett statistic")
+    close(bb.pvalue, bt[1], 1.0e-12, 0.0, "bartlett pvalue")
+    skewed := floats(field(&list(field(&all, "describe"))[1], "x"))
+    normal := floats(field(&list(field(&all, "describe"))[0], "x"))
+    for row in list(field(&cases, "skewtest")):
+        r := list(row)
+        alt := text(r[0])
+        s := skewtest(&skewed, alternative(alt))
+        close(s.statistic, number(r[1]), 1.0e-13, 0.0, "skewtest $alt statistic")
+        close(s.pvalue, number(r[2]), 1.0e-12, 1.0e-300, "skewtest $alt pvalue")
+    for row in list(field(&cases, "kurtosistest")):
+        r := list(row)
+        alt := text(r[0])
+        k := kurtosistest(&skewed, alternative(alt))
+        close(k.statistic, number(r[1]), 1.0e-13, 0.0, "kurtosistest $alt statistic")
+        close(k.pvalue, number(r[2]), 1.0e-12, 1.0e-300, "kurtosistest $alt pvalue")
+    nt := list(field(&cases, "normaltest"))
+    n0 := normaltest(&skewed)
+    n1 := normaltest(&normal)
+    close(n0.statistic, number(list(nt[0])[0]), 1.0e-13, 0.0, "normaltest skewed statistic")
+    close(n0.pvalue, number(list(nt[0])[1]), 1.0e-12, 1.0e-300, "normaltest skewed pvalue")
+    close(n1.statistic, number(list(nt[1])[0]), 1.0e-13, 0.0, "normaltest normal statistic")
+    close(n1.pvalue, number(list(nt[1])[1]), 1.0e-12, 0.0, "normaltest normal pvalue")

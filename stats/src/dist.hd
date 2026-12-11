@@ -1,0 +1,136 @@
+## The two distribution traits. Every method of a distribution answers
+## from its own formula: `sf` and `isf` work on the upper tail itself, so
+## a tail of 1e-300 is as accurate as one of 0.3. Nothing is computed as
+## `1 - cdf`.
+
+use dep.random.{BitGenerator, Generator}
+use std.contract.require
+
+## A continuous distribution on the real line.
+pub trait Continuous:
+    ## The density at `x`; 0 outside the support.
+    fn pdf(&self, x: f64) -> f64
+    ## ln of the density, finite far into the tails where `pdf` is 0.
+    fn logpdf(&self, x: f64) -> f64
+    ## Pr(X ≤ x).
+    fn cdf(&self, x: f64) -> f64
+    ## Pr(X > x), the survival function.
+    fn sf(&self, x: f64) -> f64
+    ## ln Pr(X ≤ x).
+    fn logcdf(&self, x: f64) -> f64:
+        c := self.cdf(x)
+        if c > 0.5: (-self.sf(x)).ln_1p() else: c.ln()
+    ## ln Pr(X > x).
+    fn logsf(&self, x: f64) -> f64:
+        s := self.sf(x)
+        if s > 0.5: (-self.cdf(x)).ln_1p() else: s.ln()
+    ## The quantile: the x with cdf(x) = p, for 0 ≤ p ≤ 1 (NaN outside).
+    fn ppf(&self, p: f64) -> f64
+    ## The upper quantile: the x with sf(x) = q.
+    fn isf(&self, q: f64) -> f64
+    fn mean(&self) -> f64
+    fn var(&self) -> f64
+    fn std(&self) -> f64:
+        self.var().sqrt()
+    fn median(&self) -> f64:
+        self.ppf(0.5)
+    ## The differential entropy, in nats.
+    fn entropy(&self) -> f64
+    ## The interval holding `confidence` of the mass, equal tails.
+    fn interval(&self, confidence: f64) -> (f64, f64):
+        tail := (1.0 - confidence) / 2.0
+        (self.ppf(tail), self.isf(tail))
+    ## One draw, by the matching method of `random`'s `Generator`.
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> f64
+
+## A distribution on the integers.
+##
+## `ppf(p)` is the smallest k with cdf(k) ≥ p, and `isf(q)` the smallest
+## k with sf(k) ≤ q; both give the support's minimum − 1 at 0, as SciPy
+## does, and i64's largest value stands for +∞ where the support is unbounded.
+pub trait Discrete:
+    ## Pr(X = k).
+    fn pmf(&self, k: i64) -> f64
+    fn logpmf(&self, k: i64) -> f64
+    ## Pr(X ≤ k).
+    fn cdf(&self, k: i64) -> f64
+    ## Pr(X > k).
+    fn sf(&self, k: i64) -> f64
+    fn logcdf(&self, k: i64) -> f64:
+        c := self.cdf(k)
+        if c > 0.5: (-self.sf(k)).ln_1p() else: c.ln()
+    fn logsf(&self, k: i64) -> f64:
+        s := self.sf(k)
+        if s > 0.5: (-self.cdf(k)).ln_1p() else: s.ln()
+    ## The smallest and largest values with positive probability.
+    fn support(&self) -> (i64, i64)
+    fn mean(&self) -> f64
+    fn var(&self) -> f64
+    fn std(&self) -> f64:
+        self.var().sqrt()
+    ## The smallest k with cdf(k) ≥ p, 0 ≤ p ≤ 1. As SciPy, ppf(0) is
+    ## one below the support; ppf(1) is its top, `i64` max when the
+    ## support is unbounded (where SciPy says ∞).
+    fn ppf(&self, p: f64) -> i64:
+        discrete_quantile(self, p, false)
+    ## The smallest k with sf(k) ≤ q, 0 ≤ q ≤ 1: isf(1) is one below the
+    ## support and isf(0) its top.
+    fn isf(&self, q: f64) -> i64:
+        discrete_quantile(self, q, true)
+    fn median(&self) -> i64:
+        self.ppf(0.5)
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> i64
+
+# The smallest k in the support with cdf(k) ≥ p (or, upper, sf(k) ≤ p).
+# A normal approximation guesses; doubling steps bracket; bisection
+# finishes, so a poor guess costs a few logarithmic steps.
+fn discrete_quantile[D < Discrete](d: &D, p: f64, upper: bool) -> i64:
+    # An integer has no NaN to answer with.
+    require("0 ≤ p ≤ 1"):
+        p >= 0.0 && p <= 1.0
+    let (lo, hi) = d.support()
+    if p == 0.0:
+        return if upper: hi else: lo - 1
+    if p == 1.0:
+        return if upper: lo - 1 else: hi
+    let guess = d.mean() + d.std() * (if upper: 1.0 - 2.0 * p else: 2.0 * p - 1.0)
+    if !guess.is_finite():
+        guess = f64(lo)
+    let k = i64(guess.max(f64(lo)).min(f64(hi)))
+    let step = i64(1)
+    if reached(d, k, p, upper):
+        # Walk down until not reached; the answer is above that.
+        let b = k
+        let a = if k > lo: k - 1 else: lo - 1
+        while a >= lo && reached(d, a, p, upper):
+            b = a
+            step = step * 2
+            a = if b - lo < step: lo - 1 else: b - step
+        if a < lo:
+            if reached(d, lo, p, upper):
+                return lo
+            a = lo
+        return bisect(d, a, b, p, upper)
+    let a = k
+    let b = if k >= hi: hi else: k + 1
+    while b < hi && !reached(d, b, p, upper):
+        a = b
+        step = step * 2
+        b = if hi - a < step: hi else: a + step
+    bisect(d, a, b, p, upper)
+
+# Whether k is at or past the quantile.
+fn reached[D < Discrete](d: &D, k: i64, p: f64, upper: bool) -> bool:
+    if upper: d.sf(k) <= p else: d.cdf(k) >= p
+
+# The smallest k in (a, b] that is reached, given a is not and b is.
+fn bisect[D < Discrete](d: &D, a: i64, b: i64, p: f64, upper: bool) -> i64:
+    let lo = a
+    let hi = b
+    while hi - lo > 1:
+        mid := lo + (hi - lo) / 2
+        if reached(d, mid, p, upper):
+            hi = mid
+        else:
+            lo = mid
+    hi

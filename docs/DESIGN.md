@@ -39,7 +39,7 @@ package.
 | Foundation | `linalg` | dense linear algebra on buffers with shape and stride | `scipy.linalg`, `numpy.linalg` | done: `Matrix[T]`, LU, Cholesky, QR, least squares, symmetric eigen, general eigenvalues, SVD, pinv, norms; real matrices only |
 | Algorithms | `poly` | polynomials in several bases: evaluate, fit, roots | `numpy.polynomial` | done: six bases as one `Series`, arithmetic, calculus, fit, roots, conversion, Gauss rules |
 | Algorithms | `signal` | filter design and filtering, convolution, windows, resampling, STFT | `scipy.signal` | done: 14 windows, convolution (direct and FFT), `lfilter`/`sosfilt`/`filtfilt` and a streaming `SosFilter`, Butterworth/Chebyshev/Bessel design, `firwin`, cookbook biquads, resampling, Welch; no STFT or elliptic design yet |
-| Algorithms | `stats` | descriptive statistics, distributions, tests | `scipy.stats` | not started |
+| Algorithms | `stats` | descriptive statistics, distributions, tests | `scipy.stats` | done |
 | Algorithms | `optimize` | roots, minimization, least squares, curve fitting | `scipy.optimize` | not started |
 | Algorithms | `integrate` | quadrature, ODE solvers, numerical differentiation | `scipy.integrate`, `scipy.differentiate` | not started |
 | Algorithms | `interpolate` | 1-D interpolation, splines, scattered n-D | `scipy.interpolate` | not started |
@@ -70,7 +70,7 @@ random ─→ linalg
 poly ─→ complex, linalg
 signal ─→ complex, fft, linalg, poly, special
 optimize, integrate, interpolate, spatial, sparse ─→ linalg
-stats ─→ special, random, optimize, linalg
+stats ─→ special, random
 cluster ─→ spatial, linalg, random
 ndimage ─→ ndarray, fft, linalg
 frame                                          (no dependencies)
@@ -246,7 +246,10 @@ zeros, ones, arange, linspace, eye, concatenate, stack, broadcast_shape
 ```
 gamma, ln_gamma, digamma, beta, ln_beta, factorial, binom
 erf, erfc, erfinv, erfcinv
-gammainc, gammaincc, betainc          (regularized)
+gammainc, gammaincc, betainc, betaincc         (regularized)
+gammaincinv, gammainccinv, betaincinv, betainccinv
+ndtr, log_ndtr, ndtri
+stirlerr, bd0, ln_binom_raw, ln_pois_raw   (Loader's saddle-point terms)
 i0, i0e, i1, i1e, j0, j1
 expit, logit, logsumexp
 ```
@@ -280,9 +283,28 @@ expit, logit, logsumexp
   - Bessel: series, Miller's backward recurrence, and Hankel's
     asymptotics.
 - **Not built:** Y₀/Y₁, K₀/K₁, Bessel of any order, zeta and polygamma,
-  elliptic integrals, orthogonal polynomials, and the inverses of the
-  incomplete integrals. `stats` will need the incomplete-gamma and
-  incomplete-beta inverses for quantiles.
+  elliptic integrals and orthogonal polynomials.
+- **Added for `stats`:** each incomplete integral's upper tail as an
+  upper tail (`betaincc`, never 1 − I), the inverses of both tails, and
+  the normal cdf with its log and inverse.
+  - `ndtr` evaluates x/√2 as a double-double, and `erfc` squares its
+    argument exactly (Veltkamp split), so the tail is accurate to
+    3e-15 relative down to Φ(−38), where SciPy's `ndtr` returns 0.
+  - `log_ndtr` switches to an 11-term asymptotic series below −20.
+  - `ndtri` is Wichura's AS241: rational approximations, no iteration.
+  - The other inverses start from Numerical Recipes' guesses (§6.2,
+    §6.4), or from the root of the tail's leading term, which lies
+    below the answer, in the far tails. They use Halley's method, or
+    Newton in log space when the tail is below 1e-8. They solve on
+    whichever tail is smaller.
+  - `betainc` and `betaincc` compute their front factor xᵃ(1−x)ᵇ/B(a,b)
+    with Loader's saddle-point terms when a + b ≥ 30. As a plain
+    difference of logs it lost 1e-11 at a, b ≈ 5e4.
+  - Worst relative errors against 50-digit mpmath, with SciPy 1.18's in
+    brackets: `betaincc` 4.8e-14 (1.7e-14), `ndtr` 2.8e-15, `log_ndtr` under
+    1e-14 (5.7e-14), `gammaincinv` 2e-13 at a = 0.01 (5e-14), `betaincinv`
+    5e-14 (4.6e-15). At a = 0.01, P's own last-bit error is amplified
+    100×, so the gamma inverse's tolerance is 5e-13.
 
 ### `linalg`: what was built
 
@@ -468,6 +490,114 @@ Generator[B < BitGenerator], default_rng: random, random_f32, uniform,
 - **Not built:** the legacy `RandomState` and MT19937, Philox and
   SFC64, `multivariate_hypergeometric`, `permuted`, the `out=` and
   `dtype=` variants, and f32 ziggurats.
+
+### `stats`: what was built
+
+Research: [research/stats.md](research/stats.md).
+
+```
+Continuous (trait): pdf, logpdf, cdf, sf, logcdf, logsf, ppf, isf, mean,
+  var, std, median, entropy, interval, sample
+  Normal, Uniform, Exponential, Gamma, ChiSquared, Beta, StudentT,
+  FisherF, LogNormal, Cauchy, Laplace, Logistic, Gumbel, Weibull,
+  Pareto, Rayleigh
+Discrete (trait): pmf, logpmf, cdf, sf, logcdf, logsf, ppf, isf,
+  support, mean, var, std, median, sample
+  Bernoulli, Binomial, Poisson, Geometric, NegativeBinomial,
+  Hypergeometric, DiscreteUniform
+sum, mean, var, std, sem, moment, skew, kurtosis, gmean, hmean,
+  variation, zscore, trim_mean, mode, sorted, cov, describe
+quantile, quantiles, quantile_sorted, median, iqr (QuantileMethod: NumPy's nine)
+rankdata (RankMethod), rank_with_ties
+ttest_1samp, ttest_ind, ttest_rel (+ confidence_interval)
+pearsonr, spearmanr, kendalltau, linregress
+chisquare, chisquare_expected, chi2_contingency, fisher_exact, binomtest
+mannwhitneyu, wilcoxon, kruskal, f_oneway, levene, bartlett
+skewtest, kurtosistest, normaltest
+```
+
+- **Natural parameters, not loc/scale.** `Gamma::new(shape, scale)`,
+  `StudentT::new(df)`: each family takes the parameters its literature
+  uses, and constructors `require` valid ones. SciPy's `loc`/`scale` on
+  everything is a wrapper a caller can write.
+- **Every tail is computed as a tail.** `sf` never returns `1 - cdf`,
+  and `logcdf`/`logsf` take the log of whichever tail is small. Normal
+  tails reach Φ(−38) at full relative accuracy, and `logsf(100)` is
+  exact where `sf` has underflowed.
+- **Densities by Loader's saddle point.** Gamma, beta, t, F, binomial,
+  Poisson, negative binomial and hypergeometric densities follow R's
+  nmath (`dbinom_raw`, `dpois_raw`), so they keep relative accuracy at
+  large counts. The same terms, moved into `special`, now give
+  `betainc` its front factor for a + b ≥ 30. That cut the binomial tail
+  error at n = 1e5 from 1.6e-11 to 8e-14; SciPy's is 2.6e-12 there.
+- **Discrete quantiles** are the smallest k with cdf(k) ≥ p, found by a
+  normal guess, doubling and bisection. `ppf(0)` is one below the
+  support, and `ppf(1)` is its top (`i64` max when unbounded, where
+  SciPy says ∞). An invalid p is a contract failure, because an integer
+  has no NaN.
+- **Descriptive statistics are NumPy's, bit for bit.** `sum`, `mean`
+  and `var` reproduce NumPy's pairwise summation (blocks of 128, eight
+  accumulators). `quantile` reproduces NumPy's nine methods, including
+  its special case for `linear`. A single quantile selects in O(n)
+  rather than sorting. NaN propagates; `mode` counts NaN as one more
+  value, as SciPy does.
+- **Tests follow SciPy 1.18's definitions**, read from its source:
+  - the `auto` rules for choosing exact or asymptotic p-values;
+  - the two-sided minimum-likelihood sums for `binomtest` (relative
+    tolerance 1e-7) and `fisher_exact` (1e-14);
+  - Wilcoxon's exact and sign-flip permutation nulls;
+  - Kendall's exact recurrence and tie-corrected variance.
+
+  `Method` is binding when given, and the result reports which method
+  ran.
+- **Accuracy.** Distributions are checked against 50-digit mpmath
+  values: closed forms, or quantiles found by bisection. That covers 16
+  continuous families (42 parameter sets) from 1e-300 tails to
+  1 − 1e-10, and 7 discrete families (14 sets). Values are within 1e-13
+  and quantiles within 1e-12, with two exceptions at 2e-13:
+  - t(1e4), where SciPy's 2.7e-14 is better;
+  - binomial(1e5), where SciPy's 1e-12 is worse.
+
+  Statistics match SciPy to 1e-13 and p-values to 1e-12. Properties
+  check the exact Mann–Whitney, Wilcoxon and Kendall nulls against
+  brute-force enumeration. They also check quantile and tail identities
+  across all families, and that selection and sorting give the same
+  quantile.
+- **Bugs fixed along the way.** In `stats`:
+  - `kendalltau` split ties containing −0.0;
+  - `chi2_contingency` overflowed on a one-row table;
+  - Student's t returned 0 or ∞ past |t| = 1e154.
+
+  In `special`:
+  - `gammainccinv(150, 1e-300)` was 6% high;
+  - `betaincinv(30, 3, 1e-300)` stalled where the density underflows;
+  - `betaincinv(5000, ½, 2e-300)` crawled.
+
+  The inverses now start below the root in the far tails and run Newton
+  in log space. `ndtri` is now Wichura's AS241, with no iteration.
+- **Speed** (ms, hd release vs SciPy 1.18.1 / NumPy 2.5.5):
+
+  | Benchmark | hd | SciPy / NumPy |
+  |---|---|---|
+  | normal ppf ×1M | 8.9 | 14.5 |
+  | normal cdf ×1M | 104 | 14.5 |
+  | t cdf ×1M | 189 | 131 |
+  | gamma ppf ×100k | 72 | 33 |
+  | var 1M | 1.2 | 0.5 |
+  | median 1M | 9.2 | 7.1 |
+  | rankdata 1M | 235 | 114 |
+  | ttest_ind 2×1M | 3.4 | 3.6 |
+  | mannwhitneyu 2×1M | 532 | 261 |
+  | kendalltau 1M | 745 | 227 |
+
+  The normal cdf runs `erfc`'s continued fraction, where SciPy uses
+  rational approximations. The rank tests are bound by sorting: hd's
+  stable sort takes 2× NumPy's
+  ([hd-lang#3030](https://github.com/HerringtonDarkholme/hd-lang/issues/3030)).
+- **Not built:** Kolmogorov–Smirnov and its distributions, Shapiro–Wilk,
+  Anderson–Darling, `fit`, `nan_policy`, multivariate distributions,
+  axis arguments (statistics take 1-d lists), weighted statistics,
+  bootstrap and general permutation tests.
 
 ## Principles
 

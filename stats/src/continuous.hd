@@ -1,0 +1,1075 @@
+## Continuous distributions, in natural parameters.
+##
+## There is no `loc`/`scale` pair on every distribution. Each takes the
+## parameters its family is usually written in, which are also NumPy's
+## `Generator` parameters, so `sample` draws what `rng.gamma(shape, scale)`
+## and the rest draw. Each type's comment gives the SciPy spelling.
+## Parameters are checked once, by the constructor.
+
+use dep.random.{BitGenerator, Generator}
+use dep.special.{
+    bd0,
+    betainc,
+    betaincc,
+    betainccinv,
+    betaincinv,
+    digamma,
+    expit,
+    gamma,
+    gammainc,
+    gammaincc,
+    gammainccinv,
+    gammaincinv,
+    ln_beta,
+    ln_binom_raw,
+    ln_gamma,
+    ln_pois_raw,
+    log_ndtr,
+    logit,
+    ndtr,
+    ndtri,
+    stirlerr,
+}
+use pkg.dist.{Continuous}
+use std.contract.require
+
+NAN := 0.0 / 0.0
+INF := 1.0 / 0.0
+LN_SQRT_2PI := 0.9189385332046728
+LN_2 := 0.6931471805599453
+EULER := 0.5772156649015329
+
+# NaN outside [0, 1]; otherwise None, and the caller handles p.
+fn bad(p: f64) -> bool:
+    p.is_nan() || p < 0.0 || p > 1.0
+
+# ---- normal ----
+
+## The normal distribution with mean `mu` and standard deviation `sigma`.
+## SciPy: `norm(loc=mu, scale=sigma)`.
+pub struct Normal:
+    mu: f64
+    sigma: f64
+
+impl Normal:
+    pub fn new(mu: f64, sigma: f64) -> Normal:
+        require("mu is finite and sigma is positive"):
+            mu.is_finite() && sigma > 0.0 && sigma.is_finite()
+        Normal { mu, sigma }
+
+    ## N(0, 1).
+    pub fn standard() -> Normal:
+        Normal { mu: 0.0, sigma: 1.0 }
+
+    pub fn mu(&self) -> f64:
+        self.mu
+
+    pub fn sigma(&self) -> f64:
+        self.sigma
+
+impl Continuous for Normal:
+    fn pdf(&self, x: f64) -> f64:
+        self.logpdf(x).exp()
+
+    fn logpdf(&self, x: f64) -> f64:
+        z := (x - self.mu) / self.sigma
+        -0.5 * z * z - self.sigma.ln() - LN_SQRT_2PI
+
+    fn cdf(&self, x: f64) -> f64:
+        ndtr((x - self.mu) / self.sigma)
+
+    fn sf(&self, x: f64) -> f64:
+        ndtr((self.mu - x) / self.sigma)
+
+    fn logcdf(&self, x: f64) -> f64:
+        log_ndtr((x - self.mu) / self.sigma)
+
+    fn logsf(&self, x: f64) -> f64:
+        log_ndtr((self.mu - x) / self.sigma)
+
+    fn ppf(&self, p: f64) -> f64:
+        self.mu + self.sigma * ndtri(p)
+
+    fn isf(&self, q: f64) -> f64:
+        self.mu - self.sigma * ndtri(q)
+
+    fn mean(&self) -> f64:
+        self.mu
+
+    fn var(&self) -> f64:
+        self.sigma * self.sigma
+
+    fn median(&self) -> f64:
+        self.mu
+
+    fn entropy(&self) -> f64:
+        0.5 + LN_SQRT_2PI + self.sigma.ln()
+
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> f64:
+        rng.normal(self.mu, self.sigma)
+
+# ---- uniform ----
+
+## The uniform distribution on [low, high]. SciPy:
+## `uniform(loc=low, scale=high - low)`.
+pub struct Uniform:
+    low: f64
+    high: f64
+
+impl Uniform:
+    pub fn new(low: f64, high: f64) -> Uniform:
+        require("low < high, both finite"):
+            low < high && low.is_finite() && high.is_finite()
+        Uniform { low, high }
+
+impl Continuous for Uniform:
+    fn pdf(&self, x: f64) -> f64:
+        if x < self.low || x > self.high: 0.0 else: 1.0 / (self.high - self.low)
+
+    fn logpdf(&self, x: f64) -> f64:
+        self.pdf(x).ln()
+
+    fn cdf(&self, x: f64) -> f64:
+        ((x - self.low) / (self.high - self.low)).max(0.0).min(1.0)
+
+    fn sf(&self, x: f64) -> f64:
+        ((self.high - x) / (self.high - self.low)).max(0.0).min(1.0)
+
+    fn ppf(&self, p: f64) -> f64:
+        if bad(p): NAN else: self.low + p * (self.high - self.low)
+
+    fn isf(&self, q: f64) -> f64:
+        if bad(q): NAN else: self.high - q * (self.high - self.low)
+
+    fn mean(&self) -> f64:
+        0.5 * (self.low + self.high)
+
+    fn var(&self) -> f64:
+        w := self.high - self.low
+        w * w / 12.0
+
+    fn entropy(&self) -> f64:
+        (self.high - self.low).ln()
+
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> f64:
+        rng.uniform(self.low, self.high)
+
+# ---- exponential ----
+
+## The exponential distribution with mean `scale` (rate 1/scale). SciPy:
+## `expon(scale=scale)`.
+pub struct Exponential:
+    scale: f64
+
+impl Exponential:
+    pub fn new(scale: f64) -> Exponential:
+        require("scale is positive and finite"):
+            scale > 0.0 && scale.is_finite()
+        Exponential { scale }
+
+impl Continuous for Exponential:
+    fn pdf(&self, x: f64) -> f64:
+        if x < 0.0: 0.0 else: (-x / self.scale).exp() / self.scale
+
+    fn logpdf(&self, x: f64) -> f64:
+        if x < 0.0: -INF else: -x / self.scale - self.scale.ln()
+
+    fn cdf(&self, x: f64) -> f64:
+        if x <= 0.0: 0.0 else: -(-x / self.scale).exp_m1()
+
+    fn sf(&self, x: f64) -> f64:
+        if x <= 0.0: 1.0 else: (-x / self.scale).exp()
+
+    fn logsf(&self, x: f64) -> f64:
+        if x <= 0.0: 0.0 else: -x / self.scale
+
+    fn ppf(&self, p: f64) -> f64:
+        if bad(p): NAN else: -self.scale * (-p).ln_1p()
+
+    fn isf(&self, q: f64) -> f64:
+        if bad(q): NAN else: -self.scale * q.ln()
+
+    fn mean(&self) -> f64:
+        self.scale
+
+    fn var(&self) -> f64:
+        self.scale * self.scale
+
+    fn entropy(&self) -> f64:
+        1.0 + self.scale.ln()
+
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> f64:
+        rng.exponential(self.scale)
+
+# ---- gamma, chi-squared ----
+
+## The gamma distribution with `shape` k and `scale` θ (mean kθ). SciPy:
+## `gamma(shape, scale=scale)`.
+pub struct Gamma:
+    shape: f64
+    scale: f64
+
+impl Gamma:
+    pub fn new(shape: f64, scale: f64) -> Gamma:
+        require("shape and scale are positive and finite"):
+            shape > 0.0 && scale > 0.0 && shape.is_finite() && scale.is_finite()
+        Gamma { shape, scale }
+
+impl Continuous for Gamma:
+    fn pdf(&self, x: f64) -> f64:
+        self.logpdf(x).exp()
+
+    # R's dgamma: a Poisson term of x/θ, by Loader's saddle point.
+    fn logpdf(&self, x: f64) -> f64:
+        a := self.shape
+        if x < 0.0:
+            return -INF
+        if x == 0.0:
+            if a < 1.0:
+                return INF
+            return if a > 1.0: -INF else: -self.scale.ln()
+        if a < 1.0:
+            return ln_pois_raw(a, x / self.scale) + (a / x).ln()
+        ln_pois_raw(a - 1.0, x / self.scale) - self.scale.ln()
+
+    fn cdf(&self, x: f64) -> f64:
+        if x <= 0.0: 0.0 else: gammainc(self.shape, x / self.scale)
+
+    fn sf(&self, x: f64) -> f64:
+        if x <= 0.0: 1.0 else: gammaincc(self.shape, x / self.scale)
+
+    fn ppf(&self, p: f64) -> f64:
+        self.scale * gammaincinv(self.shape, p)
+
+    fn isf(&self, q: f64) -> f64:
+        self.scale * gammainccinv(self.shape, q)
+
+    fn mean(&self) -> f64:
+        self.shape * self.scale
+
+    fn var(&self) -> f64:
+        self.shape * self.scale * self.scale
+
+    fn entropy(&self) -> f64:
+        a := self.shape
+        a + self.scale.ln() + ln_gamma(a) + (1.0 - a) * digamma(a)
+
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> f64:
+        rng.gamma(self.shape, self.scale)
+
+## The χ² distribution with `df` degrees of freedom: Gamma(df/2, 2).
+## SciPy: `chi2(df)`.
+pub struct ChiSquared:
+    df: f64
+    g: Gamma
+
+impl ChiSquared:
+    pub fn new(df: f64) -> ChiSquared:
+        require("df is positive and finite"):
+            df > 0.0 && df.is_finite()
+        ChiSquared { df, g: Gamma { shape: 0.5 * df, scale: 2.0 } }
+
+impl Continuous for ChiSquared:
+    fn pdf(&self, x: f64) -> f64:
+        self.g.pdf(x)
+
+    fn logpdf(&self, x: f64) -> f64:
+        self.g.logpdf(x)
+
+    fn cdf(&self, x: f64) -> f64:
+        self.g.cdf(x)
+
+    fn sf(&self, x: f64) -> f64:
+        self.g.sf(x)
+
+    fn ppf(&self, p: f64) -> f64:
+        self.g.ppf(p)
+
+    fn isf(&self, q: f64) -> f64:
+        self.g.isf(q)
+
+    fn mean(&self) -> f64:
+        self.df
+
+    fn var(&self) -> f64:
+        2.0 * self.df
+
+    fn entropy(&self) -> f64:
+        self.g.entropy()
+
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> f64:
+        rng.chisquare(self.df)
+
+# ---- beta ----
+
+## The beta distribution on [0, 1] with shapes `a` and `b`. SciPy:
+## `beta(a, b)`.
+pub struct Beta:
+    a: f64
+    b: f64
+
+impl Beta:
+    pub fn new(a: f64, b: f64) -> Beta:
+        require("a and b are positive and finite"):
+            a > 0.0 && b > 0.0 && a.is_finite() && b.is_finite()
+        Beta { a, b }
+
+impl Continuous for Beta:
+    fn pdf(&self, x: f64) -> f64:
+        self.logpdf(x).exp()
+
+    # R's dbeta: a binomial term when both shapes exceed 2.
+    fn logpdf(&self, x: f64) -> f64:
+        a := self.a
+        b := self.b
+        if x < 0.0 || x > 1.0:
+            return -INF
+        if x == 0.0:
+            if a < 1.0:
+                return INF
+            return if a > 1.0: -INF else: b.ln()
+        if x == 1.0:
+            if b < 1.0:
+                return INF
+            return if b > 1.0: -INF else: a.ln()
+        if a <= 2.0 || b <= 2.0:
+            return (a - 1.0) * x.ln() + (b - 1.0) * (-x).ln_1p() - ln_beta(a, b)
+        (a + b - 1.0).ln() + ln_binom_raw(a - 1.0, a + b - 2.0, x, 1.0 - x)
+
+    fn cdf(&self, x: f64) -> f64:
+        betainc(self.a, self.b, x.max(0.0).min(1.0))
+
+    fn sf(&self, x: f64) -> f64:
+        betaincc(self.a, self.b, x.max(0.0).min(1.0))
+
+    fn ppf(&self, p: f64) -> f64:
+        betaincinv(self.a, self.b, p)
+
+    fn isf(&self, q: f64) -> f64:
+        betainccinv(self.a, self.b, q)
+
+    fn mean(&self) -> f64:
+        self.a / (self.a + self.b)
+
+    fn var(&self) -> f64:
+        s := self.a + self.b
+        self.a * self.b / (s * s * (s + 1.0))
+
+    fn entropy(&self) -> f64:
+        a := self.a
+        b := self.b
+        (
+            ln_beta(a, b)
+            - (a - 1.0) * digamma(a)
+            - (b - 1.0) * digamma(b)
+            + (a + b - 2.0) * digamma(a + b)
+        )
+
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> f64:
+        rng.beta(self.a, self.b)
+
+# ---- Student's t ----
+
+## Student's t distribution with `df` degrees of freedom. SciPy: `t(df)`.
+pub struct StudentT:
+    df: f64
+
+impl StudentT:
+    pub fn new(df: f64) -> StudentT:
+        require("df is positive and finite"):
+            df > 0.0 && df.is_finite()
+        StudentT { df }
+
+impl Continuous for StudentT:
+    fn pdf(&self, x: f64) -> f64:
+        self.logpdf(x).exp()
+
+    # R's dt, by Loader's terms.
+    fn logpdf(&self, x: f64) -> f64:
+        n := self.df
+        if !x.is_finite():
+            return -INF
+        t := -bd0(n / 2.0, (n + 1.0) / 2.0) + stirlerr((n + 1.0) / 2.0) - stirlerr(n / 2.0)
+        x2n := x * x / n
+        let l_x2n = 0.0
+        let u = 0.0
+        if x2n > 1.0 / 2.220446049250313e-16:
+            l_x2n = x.abs().ln() - 0.5 * n.ln()
+            u = n * l_x2n
+        else if x2n > 0.2:
+            l_x2n = 0.5 * x2n.ln_1p()
+            u = n * l_x2n
+        else:
+            l_x2n = 0.5 * x2n.ln_1p()
+            u = -bd0(n / 2.0, (n + x * x) / 2.0) + x * x / 2.0
+        t - u - (LN_SQRT_2PI + l_x2n)
+
+    fn cdf(&self, x: f64) -> f64:
+        if x.is_nan():
+            return x
+        if x < 0.0: self.tail(x) else: 1.0 - self.tail(x)
+
+    fn sf(&self, x: f64) -> f64:
+        if x.is_nan():
+            return x
+        if x > 0.0: self.tail(x) else: 1.0 - self.tail(x)
+
+    fn logcdf(&self, x: f64) -> f64:
+        if x < 0.0: self.tail(x).ln() else: (-self.tail(x)).ln_1p()
+
+    fn logsf(&self, x: f64) -> f64:
+        if x > 0.0: self.tail(x).ln() else: (-self.tail(x)).ln_1p()
+
+    fn ppf(&self, p: f64) -> f64:
+        if bad(p):
+            return NAN
+        if p == 0.5:
+            return 0.0
+        if p < 0.5: -self.tail_inverse(p) else: self.tail_inverse(1.0 - p)
+
+    fn isf(&self, q: f64) -> f64:
+        if bad(q):
+            return NAN
+        if q == 0.5:
+            return 0.0
+        if q < 0.5: self.tail_inverse(q) else: -self.tail_inverse(1.0 - q)
+
+    ## 0 for df > 1; ∞ otherwise, SciPy's convention (Cauchy's is NaN).
+    fn mean(&self) -> f64:
+        if self.df > 1.0: 0.0 else: INF
+
+    fn var(&self) -> f64:
+        n := self.df
+        if n > 2.0:
+            return n / (n - 2.0)
+        if n > 1.0: INF else: NAN
+
+    fn median(&self) -> f64:
+        0.0
+
+    fn entropy(&self) -> f64:
+        n := self.df
+        if n >= 100.0:
+            # ψ(h) − ψ(n/2) is a difference near 1/n multiplied by n/2, which
+            # loses 1e-12 at n = 1e4: SciPy's asymptotic series instead.
+            r := 1.0 / n
+            normal := LN_SQRT_2PI + 0.5
+            return (
+                normal
+                + r * (1.0 + r * (0.25 + r * (-1.0 / 6.0 + r * (-0.125 + r * (0.3 + r * 0.25)))))
+            )
+        h := 0.5 * (n + 1.0)
+        h * (digamma(h) - digamma(0.5 * n)) + 0.5 * n.ln() + ln_beta(0.5 * n, 0.5)
+
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> f64:
+        rng.standard_t(self.df)
+
+impl StudentT:
+    # Pr(T > |x|) = I_{n/(n+x²)}(n/2, 1/2)/2, from whichever side keeps
+    # the argument accurate.
+    fn tail(&self, x: f64) -> f64:
+        n := self.df
+        if x.is_infinite():
+            return 0.0
+        x2 := x * x
+        if x2 > n:
+            # n/(n + x²) as r/(1 + r), r = (n/x)/x, which cannot overflow
+            # (x² does past 1.3e154).
+            r := n / x / x
+            if r < 1.0e-280:
+                # r may have underflowed: I_r(a, ½) ≈ rᵃ/(a B(a, ½)), whose
+                # relative error is O(r), in logs with ln r = ln n − 2 ln|x|.
+                a := 0.5 * n
+                ln_r := n.ln() - 2.0 * x.abs().ln()
+                return 0.5 * (a * ln_r - a.ln() - ln_beta(a, 0.5)).exp()
+            return 0.5 * betainc(0.5 * n, 0.5, r / (1.0 + r))
+        0.5 * betaincc(0.5, 0.5 * n, x2 / (n + x2))
+
+    # The t ≥ 0 with Pr(T > t) = q, for 0 < q < 1/2.
+    fn tail_inverse(&self, q: f64) -> f64:
+        n := self.df
+        if q == 0.0:
+            return INF
+        if q < 0.25:
+            # 2q = I_y(n/2, 1/2) with y = n/(n + t²), small.
+            # Past y = 1e-280, y may underflow: invert the leading term
+            # 2q = yᵃ/(a B(a, ½)) of the tail instead.
+            a := 0.5 * n
+            ln_y := ((2.0 * q).ln() + a.ln() + ln_beta(a, 0.5)) / a
+            if ln_y < -644.0:
+                return (0.5 * (n.ln() - ln_y)).exp()
+            y := betaincinv(a, 0.5, 2.0 * q)
+            # √(n(1 − y)/y), with the root taken before n/y can overflow.
+            return n.sqrt() * ((1.0 - y).sqrt() / y.sqrt())
+        # 1 − 2q = I_z(1/2, n/2) with z = t²/(n + t²); 1 − 2q is exact.
+        z := betaincinv(0.5, 0.5 * n, 1.0 - 2.0 * q)
+        (n * z / (1.0 - z)).sqrt()
+
+# ---- F ----
+
+## The F distribution with `dfn` and `dfd` degrees of freedom. SciPy:
+## `f(dfn, dfd)`.
+pub struct FisherF:
+    dfn: f64
+    dfd: f64
+
+impl FisherF:
+    pub fn new(dfn: f64, dfd: f64) -> FisherF:
+        require("dfn and dfd are positive and finite"):
+            dfn > 0.0 && dfd > 0.0 && dfn.is_finite() && dfd.is_finite()
+        FisherF { dfn, dfd }
+
+    # The quantile from p and q = 1 − p, each as given: x' = dfn·x/(dfn·x
+    # + dfd) solves I_x'(dfn/2, dfd/2) = p, and y' = 1 − x' is solved for
+    # directly when x' is near 1.
+    fn quantile(&self, p: f64, q: f64) -> f64:
+        a := 0.5 * self.dfn
+        b := 0.5 * self.dfd
+        if p == 0.0:
+            return 0.0
+        if q == 0.0:
+            return INF
+        let x = 0.0
+        let y = 0.0
+        if p <= q:
+            x = betaincinv(a, b, p)
+            y = 1.0 - x
+        else:
+            y = betaincinv(b, a, q)
+            x = 1.0 - y
+        if x > 0.5 && p <= q:
+            y = betainccinv(b, a, p)
+        if y > 0.5 && p > q:
+            x = betainccinv(a, b, q)
+        self.dfd * x / (self.dfn * y)
+
+impl Continuous for FisherF:
+    fn pdf(&self, x: f64) -> f64:
+        self.logpdf(x).exp()
+
+    # R's df: a binomial term in p = mx/(n + mx).
+    fn logpdf(&self, x: f64) -> f64:
+        m := self.dfn
+        n := self.dfd
+        if x < 0.0:
+            return -INF
+        if x == 0.0:
+            if m == 2.0:
+                return 0.0
+            return if m > 2.0: -INF else: INF
+        if x.is_infinite():
+            return -INF
+        f := 1.0 / (n + x * m)
+        q := n * f
+        p := x * m * f
+        if m >= 2.0:
+            return (m * q / 2.0).ln() + ln_binom_raw((m - 2.0) / 2.0, (m + n - 2.0) / 2.0, p, q)
+        (m * m * q / (2.0 * p * (m + n))).ln() + ln_binom_raw(m / 2.0, (m + n) / 2.0, p, q)
+
+    fn cdf(&self, x: f64) -> f64:
+        if x <= 0.0:
+            return 0.0
+        a := 0.5 * self.dfn
+        b := 0.5 * self.dfd
+        w := self.dfn * x
+        if w < self.dfd:
+            betainc(a, b, w / (w + self.dfd))
+        else:
+            betaincc(b, a, self.dfd / (w + self.dfd))
+
+    fn sf(&self, x: f64) -> f64:
+        if x <= 0.0:
+            return 1.0
+        a := 0.5 * self.dfn
+        b := 0.5 * self.dfd
+        w := self.dfn * x
+        if w < self.dfd:
+            betaincc(a, b, w / (w + self.dfd))
+        else:
+            betainc(b, a, self.dfd / (w + self.dfd))
+
+    fn ppf(&self, p: f64) -> f64:
+        if bad(p): NAN else: self.quantile(p, 1.0 - p)
+
+    fn isf(&self, q: f64) -> f64:
+        if bad(q): NAN else: self.quantile(1.0 - q, q)
+
+    fn mean(&self) -> f64:
+        n := self.dfd
+        if n > 2.0: n / (n - 2.0) else: INF
+
+    fn var(&self) -> f64:
+        m := self.dfn
+        n := self.dfd
+        if n <= 4.0:
+            return INF
+        2.0 * n * n * (m + n - 2.0) / (m * (n - 2.0) * (n - 2.0) * (n - 4.0))
+
+    fn entropy(&self) -> f64:
+        hm := 0.5 * self.dfn
+        hn := 0.5 * self.dfd
+        hs := hm + hn
+        (
+            self.dfd.ln()
+            - self.dfn.ln()
+            + ln_beta(hm, hn)
+            + (1.0 - hm) * digamma(hm)
+            - (1.0 + hn) * digamma(hn)
+            + hs * digamma(hs)
+        )
+
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> f64:
+        rng.f(self.dfn, self.dfd)
+
+# ---- log-normal ----
+
+## The distribution of e^X for X ~ N(mu, sigma). SciPy:
+## `lognorm(s=sigma, scale=exp(mu))`.
+pub struct LogNormal:
+    mu: f64
+    sigma: f64
+
+impl LogNormal:
+    pub fn new(mu: f64, sigma: f64) -> LogNormal:
+        require("mu is finite and sigma is positive"):
+            mu.is_finite() && sigma > 0.0 && sigma.is_finite()
+        LogNormal { mu, sigma }
+
+impl Continuous for LogNormal:
+    fn pdf(&self, x: f64) -> f64:
+        self.logpdf(x).exp()
+
+    fn logpdf(&self, x: f64) -> f64:
+        if x <= 0.0:
+            return -INF
+        lx := x.ln()
+        z := (lx - self.mu) / self.sigma
+        -0.5 * z * z - lx - self.sigma.ln() - LN_SQRT_2PI
+
+    fn cdf(&self, x: f64) -> f64:
+        if x <= 0.0: 0.0 else: ndtr((x.ln() - self.mu) / self.sigma)
+
+    fn sf(&self, x: f64) -> f64:
+        if x <= 0.0: 1.0 else: ndtr((self.mu - x.ln()) / self.sigma)
+
+    fn logcdf(&self, x: f64) -> f64:
+        if x <= 0.0: -INF else: log_ndtr((x.ln() - self.mu) / self.sigma)
+
+    fn logsf(&self, x: f64) -> f64:
+        if x <= 0.0: 0.0 else: log_ndtr((self.mu - x.ln()) / self.sigma)
+
+    fn ppf(&self, p: f64) -> f64:
+        (self.mu + self.sigma * ndtri(p)).exp()
+
+    fn isf(&self, q: f64) -> f64:
+        (self.mu - self.sigma * ndtri(q)).exp()
+
+    fn mean(&self) -> f64:
+        (self.mu + 0.5 * self.sigma * self.sigma).exp()
+
+    fn var(&self) -> f64:
+        s2 := self.sigma * self.sigma
+        s2.exp_m1() * (2.0 * self.mu + s2).exp()
+
+    fn median(&self) -> f64:
+        self.mu.exp()
+
+    fn entropy(&self) -> f64:
+        self.mu + 0.5 + self.sigma.ln() + LN_SQRT_2PI
+
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> f64:
+        rng.lognormal(self.mu, self.sigma)
+
+# ---- location-scale families ----
+
+## The Cauchy distribution centred at `loc` with half-width `scale`.
+## SciPy: `cauchy(loc, scale)`. It has no mean or variance (NaN).
+pub struct Cauchy:
+    loc: f64
+    scale: f64
+
+impl Cauchy:
+    pub fn new(loc: f64, scale: f64) -> Cauchy:
+        require("loc is finite and scale is positive"):
+            loc.is_finite() && scale > 0.0 && scale.is_finite()
+        Cauchy { loc, scale }
+
+impl Continuous for Cauchy:
+    fn pdf(&self, x: f64) -> f64:
+        z := (x - self.loc) / self.scale
+        1.0 / (f64::pi() * self.scale * (1.0 + z * z))
+
+    fn logpdf(&self, x: f64) -> f64:
+        z := (x - self.loc) / self.scale
+        if z.abs() > 1.0e150:
+            # 1 + z² overflows; ln(1 + z²) = 2 ln|z| there.
+            return -(f64::pi() * self.scale).ln() - 2.0 * z.abs().ln()
+        -(f64::pi() * self.scale).ln() - (z * z).ln_1p()
+
+    # atan2 keeps both tails relative: cdf → 1/(π|z|) as z → −∞.
+    fn cdf(&self, x: f64) -> f64:
+        z := (x - self.loc) / self.scale
+        (1.0).atan2(-z) / f64::pi()
+
+    fn sf(&self, x: f64) -> f64:
+        z := (x - self.loc) / self.scale
+        (1.0).atan2(z) / f64::pi()
+
+    fn ppf(&self, p: f64) -> f64:
+        if bad(p):
+            return NAN
+        if p == 0.5:
+            return self.loc
+        if p < 0.5:
+            return self.loc - self.scale / (f64::pi() * p).tan()
+        self.loc + self.scale / (f64::pi() * (1.0 - p)).tan()
+
+    fn isf(&self, q: f64) -> f64:
+        if bad(q):
+            return NAN
+        if q == 0.5:
+            return self.loc
+        if q < 0.5:
+            return self.loc + self.scale / (f64::pi() * q).tan()
+        self.loc - self.scale / (f64::pi() * (1.0 - q)).tan()
+
+    fn mean(&self) -> f64:
+        NAN
+
+    fn var(&self) -> f64:
+        NAN
+
+    fn median(&self) -> f64:
+        self.loc
+
+    fn entropy(&self) -> f64:
+        (4.0 * f64::pi() * self.scale).ln()
+
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> f64:
+        self.loc + self.scale * rng.standard_cauchy()
+
+## The Laplace (double exponential) distribution. SciPy:
+## `laplace(loc, scale)`.
+pub struct Laplace:
+    loc: f64
+    scale: f64
+
+impl Laplace:
+    pub fn new(loc: f64, scale: f64) -> Laplace:
+        require("loc is finite and scale is positive"):
+            loc.is_finite() && scale > 0.0 && scale.is_finite()
+        Laplace { loc, scale }
+
+impl Continuous for Laplace:
+    fn pdf(&self, x: f64) -> f64:
+        (-((x - self.loc) / self.scale).abs()).exp() / (2.0 * self.scale)
+
+    fn logpdf(&self, x: f64) -> f64:
+        -((x - self.loc) / self.scale).abs() - (2.0 * self.scale).ln()
+
+    fn cdf(&self, x: f64) -> f64:
+        z := (x - self.loc) / self.scale
+        if z < 0.0: 0.5 * z.exp() else: 1.0 - 0.5 * (-z).exp()
+
+    fn sf(&self, x: f64) -> f64:
+        z := (x - self.loc) / self.scale
+        if z > 0.0: 0.5 * (-z).exp() else: 1.0 - 0.5 * z.exp()
+
+    fn ppf(&self, p: f64) -> f64:
+        if bad(p):
+            return NAN
+        if p <= 0.5:
+            self.loc + self.scale * (2.0 * p).ln()
+        else:
+            self.loc - self.scale * (2.0 - 2.0 * p).ln()
+
+    fn isf(&self, q: f64) -> f64:
+        if bad(q):
+            return NAN
+        if q <= 0.5:
+            self.loc - self.scale * (2.0 * q).ln()
+        else:
+            self.loc + self.scale * (2.0 - 2.0 * q).ln()
+
+    fn mean(&self) -> f64:
+        self.loc
+
+    fn var(&self) -> f64:
+        2.0 * self.scale * self.scale
+
+    fn median(&self) -> f64:
+        self.loc
+
+    fn entropy(&self) -> f64:
+        1.0 + (2.0 * self.scale).ln()
+
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> f64:
+        rng.laplace(self.loc, self.scale)
+
+## The logistic distribution. SciPy: `logistic(loc, scale)`.
+pub struct Logistic:
+    loc: f64
+    scale: f64
+
+impl Logistic:
+    pub fn new(loc: f64, scale: f64) -> Logistic:
+        require("loc is finite and scale is positive"):
+            loc.is_finite() && scale > 0.0 && scale.is_finite()
+        Logistic { loc, scale }
+
+impl Continuous for Logistic:
+    fn pdf(&self, x: f64) -> f64:
+        self.logpdf(x).exp()
+
+    fn logpdf(&self, x: f64) -> f64:
+        a := ((x - self.loc) / self.scale).abs()
+        -a - 2.0 * (-a).exp().ln_1p() - self.scale.ln()
+
+    fn cdf(&self, x: f64) -> f64:
+        expit((x - self.loc) / self.scale)
+
+    fn sf(&self, x: f64) -> f64:
+        expit((self.loc - x) / self.scale)
+
+    # ln expit(z) = −ln(1 + e^(−z)), written so neither side overflows.
+    fn logcdf(&self, x: f64) -> f64:
+        log_expit((x - self.loc) / self.scale)
+
+    fn logsf(&self, x: f64) -> f64:
+        log_expit((self.loc - x) / self.scale)
+
+    fn ppf(&self, p: f64) -> f64:
+        if bad(p): NAN else: self.loc + self.scale * logit(p)
+
+    fn isf(&self, q: f64) -> f64:
+        if bad(q): NAN else: self.loc - self.scale * logit(q)
+
+    fn mean(&self) -> f64:
+        self.loc
+
+    fn var(&self) -> f64:
+        self.scale * self.scale * f64::pi() * f64::pi() / 3.0
+
+    fn median(&self) -> f64:
+        self.loc
+
+    fn entropy(&self) -> f64:
+        self.scale.ln() + 2.0
+
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> f64:
+        rng.logistic(self.loc, self.scale)
+
+fn log_expit(z: f64) -> f64:
+    if z < 0.0: z - z.exp().ln_1p() else: -(-z).exp().ln_1p()
+
+## The Gumbel distribution of maxima (right-skewed). SciPy:
+## `gumbel_r(loc, scale)`.
+pub struct Gumbel:
+    loc: f64
+    scale: f64
+
+impl Gumbel:
+    pub fn new(loc: f64, scale: f64) -> Gumbel:
+        require("loc is finite and scale is positive"):
+            loc.is_finite() && scale > 0.0 && scale.is_finite()
+        Gumbel { loc, scale }
+
+impl Continuous for Gumbel:
+    fn pdf(&self, x: f64) -> f64:
+        self.logpdf(x).exp()
+
+    fn logpdf(&self, x: f64) -> f64:
+        z := (x - self.loc) / self.scale
+        -z - (-z).exp() - self.scale.ln()
+
+    fn cdf(&self, x: f64) -> f64:
+        (-(-(x - self.loc) / self.scale).exp()).exp()
+
+    fn sf(&self, x: f64) -> f64:
+        -(-(-(x - self.loc) / self.scale).exp()).exp_m1()
+
+    fn logcdf(&self, x: f64) -> f64:
+        -(-(x - self.loc) / self.scale).exp()
+
+    fn ppf(&self, p: f64) -> f64:
+        if bad(p): NAN else: self.loc - self.scale * (-p.ln()).ln()
+
+    fn isf(&self, q: f64) -> f64:
+        if bad(q): NAN else: self.loc - self.scale * (-(-q).ln_1p()).ln()
+
+    fn mean(&self) -> f64:
+        self.loc + EULER * self.scale
+
+    fn var(&self) -> f64:
+        f64::pi() * f64::pi() * self.scale * self.scale / 6.0
+
+    fn entropy(&self) -> f64:
+        self.scale.ln() + EULER + 1.0
+
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> f64:
+        rng.gumbel(self.loc, self.scale)
+
+# ---- shape-scale families on [0, ∞) ----
+
+## The Weibull distribution with `shape` k and `scale` λ. SciPy:
+## `weibull_min(shape, scale=scale)`.
+pub struct Weibull:
+    shape: f64
+    scale: f64
+
+impl Weibull:
+    pub fn new(shape: f64, scale: f64) -> Weibull:
+        require("shape and scale are positive and finite"):
+            shape > 0.0 && scale > 0.0 && shape.is_finite() && scale.is_finite()
+        Weibull { shape, scale }
+
+impl Continuous for Weibull:
+    fn pdf(&self, x: f64) -> f64:
+        self.logpdf(x).exp()
+
+    fn logpdf(&self, x: f64) -> f64:
+        k := self.shape
+        if x < 0.0:
+            return -INF
+        if x == 0.0:
+            if k < 1.0:
+                return INF
+            return if k > 1.0: -INF else: -self.scale.ln()
+        y := x / self.scale
+        (k / self.scale).ln() + (k - 1.0) * y.ln() - y.powf(k)
+
+    fn cdf(&self, x: f64) -> f64:
+        if x <= 0.0: 0.0 else: -(-(x / self.scale).powf(self.shape)).exp_m1()
+
+    fn sf(&self, x: f64) -> f64:
+        if x <= 0.0: 1.0 else: (-(x / self.scale).powf(self.shape)).exp()
+
+    fn logsf(&self, x: f64) -> f64:
+        if x <= 0.0: 0.0 else: -(x / self.scale).powf(self.shape)
+
+    fn ppf(&self, p: f64) -> f64:
+        if bad(p): NAN else: self.scale * (-(-p).ln_1p()).powf(1.0 / self.shape)
+
+    fn isf(&self, q: f64) -> f64:
+        if bad(q): NAN else: self.scale * (-q.ln()).powf(1.0 / self.shape)
+
+    fn mean(&self) -> f64:
+        self.scale * gamma(1.0 + 1.0 / self.shape)
+
+    fn var(&self) -> f64:
+        g1 := gamma(1.0 + 1.0 / self.shape)
+        self.scale * self.scale * (gamma(1.0 + 2.0 / self.shape) - g1 * g1)
+
+    fn entropy(&self) -> f64:
+        EULER * (1.0 - 1.0 / self.shape) + (self.scale / self.shape).ln() + 1.0
+
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> f64:
+        self.scale * rng.weibull(self.shape)
+
+## The Pareto distribution on [scale, ∞) with tail index `shape`. SciPy:
+## `pareto(shape, scale=scale)`. (NumPy's `rng.pareto` is the Lomax
+## distribution, this one shifted to start at 0.)
+pub struct Pareto:
+    shape: f64
+    scale: f64
+
+impl Pareto:
+    # ln(x/scale), exact near the scale: x − scale has no rounding there.
+    fn ln_ratio(&self, x: f64) -> f64:
+        ((x - self.scale) / self.scale).ln_1p()
+
+    pub fn new(shape: f64, scale: f64) -> Pareto:
+        require("shape and scale are positive and finite"):
+            shape > 0.0 && scale > 0.0 && shape.is_finite() && scale.is_finite()
+        Pareto { shape, scale }
+
+impl Continuous for Pareto:
+    fn pdf(&self, x: f64) -> f64:
+        self.logpdf(x).exp()
+
+    fn logpdf(&self, x: f64) -> f64:
+        if x < self.scale:
+            return -INF
+        b := self.shape
+        b.ln() - self.scale.ln() - (b + 1.0) * self.ln_ratio(x)
+
+    fn cdf(&self, x: f64) -> f64:
+        if x <= self.scale: 0.0 else: -(-self.shape * self.ln_ratio(x)).exp_m1()
+
+    fn sf(&self, x: f64) -> f64:
+        if x <= self.scale: 1.0 else: (self.scale / x).powf(self.shape)
+
+    fn logsf(&self, x: f64) -> f64:
+        if x <= self.scale: 0.0 else: -self.shape * self.ln_ratio(x)
+
+    fn ppf(&self, p: f64) -> f64:
+        if bad(p): NAN else: self.scale * (-(-p).ln_1p() / self.shape).exp()
+
+    fn isf(&self, q: f64) -> f64:
+        if bad(q): NAN else: self.scale * q.powf(-1.0 / self.shape)
+
+    fn mean(&self) -> f64:
+        b := self.shape
+        if b > 1.0: b * self.scale / (b - 1.0) else: INF
+
+    fn var(&self) -> f64:
+        b := self.shape
+        if b <= 2.0:
+            return INF
+        self.scale * self.scale * b / ((b - 1.0) * (b - 1.0) * (b - 2.0))
+
+    fn entropy(&self) -> f64:
+        (self.scale / self.shape).ln() + 1.0 / self.shape + 1.0
+
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> f64:
+        self.scale * (rng.pareto(self.shape) + 1.0)
+
+## The Rayleigh distribution with `scale` σ. SciPy: `rayleigh(scale=scale)`.
+pub struct Rayleigh:
+    scale: f64
+
+impl Rayleigh:
+    pub fn new(scale: f64) -> Rayleigh:
+        require("scale is positive and finite"):
+            scale > 0.0 && scale.is_finite()
+        Rayleigh { scale }
+
+impl Continuous for Rayleigh:
+    fn pdf(&self, x: f64) -> f64:
+        self.logpdf(x).exp()
+
+    fn logpdf(&self, x: f64) -> f64:
+        if x < 0.0:
+            return -INF
+        y := x / self.scale
+        y.ln() - self.scale.ln() - 0.5 * y * y
+
+    fn cdf(&self, x: f64) -> f64:
+        y := x / self.scale
+        if x <= 0.0: 0.0 else: -(-0.5 * y * y).exp_m1()
+
+    fn sf(&self, x: f64) -> f64:
+        y := x / self.scale
+        if x <= 0.0: 1.0 else: (-0.5 * y * y).exp()
+
+    fn logsf(&self, x: f64) -> f64:
+        y := x / self.scale
+        if x <= 0.0: 0.0 else: -0.5 * y * y
+
+    fn ppf(&self, p: f64) -> f64:
+        if bad(p): NAN else: self.scale * (-2.0 * (-p).ln_1p()).sqrt()
+
+    fn isf(&self, q: f64) -> f64:
+        if bad(q): NAN else: self.scale * (-2.0 * q.ln()).sqrt()
+
+    fn mean(&self) -> f64:
+        self.scale * (0.5 * f64::pi()).sqrt()
+
+    fn var(&self) -> f64:
+        (4.0 - f64::pi()) / 2.0 * self.scale * self.scale
+
+    fn entropy(&self) -> f64:
+        1.0 + (self.scale / 2.0.sqrt()).ln() + 0.5 * EULER
+
+    fn sample[B < BitGenerator](&self, rng: &mut Generator[B]) -> f64:
+        rng.rayleigh(self.scale)

@@ -2,6 +2,19 @@ use dep.fft.{Complex, Fft, Planner, RealFft, zeros}
 use dep.linalg.{Matrix, eigh, eigvals, inv, qr, solve, svd}
 use dep.ndarray.{Array, arange}
 use dep.random.{BitGenerator, Generator, Pcg64Dxsm, default_rng}
+use dep.stats.{
+    Continuous,
+    Gamma,
+    Method as TestMethod,
+    Normal,
+    StudentT,
+    kendalltau,
+    mannwhitneyu,
+    median,
+    rankdata,
+    ttest_ind,
+    var,
+}
 use dep.signal.{Method, Mode, butter, convolve, filtfilt, lfilter, resample_poly, sosfilt, welch}
 use std.collections.UniqList
 use std.simd.Simd
@@ -244,7 +257,28 @@ fn random_bench() -> void $ Clock + Console:
     best("rng poisson(30) 1M  ", 5, fn(): f64([for _ in 0..n => g.poisson(30.0)][n - 1]))
     best("rng binomial 1M     ", 5, fn(): f64([for _ in 0..n => g.binomial(1000, 0.4)][n - 1]))
 
+fn stats_bench() -> void $ Clock + Console:
+    n := 1_000_000
+    let mut g = default_rng(7)
+    x := [for _ in 0..n => g.standard_normal()]
+    y := [for _ in 0..n => g.standard_normal() + 0.01]
+    ps := [for _ in 0..n => g.random()]
+    norm := Normal::standard()
+    t := StudentT::new(7.5)
+    gam := Gamma::new(2.5, 1.0)
+    best("stats norm cdf 1M   ", 5, fn(): [for v in x => norm.cdf(v)][n - 1])
+    best("stats norm ppf 1M   ", 5, fn(): [for p in ps => norm.ppf(p)][n - 1])
+    best("stats t cdf 1M      ", 5, fn(): [for v in x => t.cdf(v)][n - 1])
+    best("stats gamma ppf 100k", 5, fn(): [for i in 0..100_000 => gam.ppf(ps[i])][99_999])
+    best("stats var 1M        ", 5, fn(): var(&x, 1))
+    best("stats median 1M     ", 5, fn(): median(&x))
+    best("stats rankdata 1M   ", 5, fn(): rankdata(&x)[n - 1])
+    best("stats ttest_ind 1M  ", 5, fn(): ttest_ind(&x, &y).pvalue)
+    best("stats mannwhitney 1M", 5, fn(): mannwhitneyu(&x, &y).pvalue)
+    best("stats kendalltau 1M ", 5, fn(): kendalltau(&x, &y, TestMethod.Asymptotic).statistic)
+
 pub fn main() -> void $ Clock + Console:
+    stats_bench()
     random_bench()
     fft_bench()
     ndarray_bench()

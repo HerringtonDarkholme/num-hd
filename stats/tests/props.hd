@@ -1,0 +1,399 @@
+# Properties: every distribution's tails add to one and its quantiles
+# invert its cdf; discrete quantiles are the smallest k that reach p;
+# sample means sit within five standard errors of the true mean; the
+# exact rank-test nulls equal brute-force enumeration; and p-values
+# behave.
+
+use dep.random.default_rng
+use pkg.{
+    Alternative,
+    Beta,
+    Binomial,
+    Cauchy,
+    ChiSquared,
+    Continuous,
+    Discrete,
+    Exponential,
+    FisherF,
+    Gamma,
+    Geometric,
+    Gumbel,
+    Hypergeometric,
+    Laplace,
+    LogNormal,
+    Logistic,
+    Method,
+    NegativeBinomial,
+    Normal,
+    Pareto,
+    Poisson,
+    QuantileMethod,
+    Rayleigh,
+    StudentT,
+    Uniform,
+    Weibull,
+    ZeroMethod,
+    kendalltau,
+    mannwhitneyu,
+    mean,
+    quantile,
+    quantile_sorted,
+    sorted,
+    rankdata,
+    ttest_ind,
+    var,
+    wilcoxon,
+}
+use std.testing.{Choices, it_prop_with}
+
+fn unit(c: &mut Choices) -> (usize, f64, u64):
+    k := c.int(0usize..=15)
+    p := (
+        c.choose([1.0e-250, 1.0e-30, 1.0e-8, 0.001, 0.2, 0.5, 0.63, 0.97, 1.0 - 1.0e-9])
+        * (0.5 + 0.5 * c.float(0.0..1.0))
+    )
+    (k, p, c.int(0u64..=0xffff_ffff))
+
+fn rel(a: f64, b: f64) -> f64:
+    if a == b: 0.0 else: (a - b).abs() / b.abs().max(1.0e-300)
+
+# Two ulps either side of x.
+fn up(x: f64) -> f64:
+    x + x.abs() * 4.5e-16 + 1.0e-300
+
+fn down(x: f64) -> f64:
+    x - x.abs() * 4.5e-16 - 1.0e-300
+
+fn identities[D < Continuous](d: &D, p: f64, what: string) -> void:
+    x := d.ppf(p)
+    y := d.isf(p)
+    # The quantile is within an ulp or two of the true one: the tail one
+    # step either side of it brackets p.
+    if x.is_finite():
+        assert(d.cdf(down(x)) <= p * (1.0 + 1.0e-12), reason="$what cdf below ppf($p) = $x")
+        assert(d.cdf(up(x)) >= p * (1.0 - 1.0e-12), reason="$what cdf above ppf($p) = $x")
+    if y.is_finite():
+        assert(d.sf(up(y)) <= p * (1.0 + 1.0e-12), reason="$what sf above isf($p) = $y")
+        assert(d.sf(down(y)) >= p * (1.0 - 1.0e-12), reason="$what sf below isf($p) = $y")
+    for t in [x, y, d.median()]:
+        if t.is_finite():
+            assert((d.cdf(t) + d.sf(t) - 1.0).abs() < 4.0e-16, reason="$what tails at $t")
+            # Near 1 the log comes from the other tail: ln(cdf) would be 0.
+            lc := if d.cdf(t) > 0.5: (-d.sf(t)).ln_1p() else: d.cdf(t).ln()
+            assert(
+                rel(d.logcdf(t), lc) < 1.0e-12 || d.cdf(t) < 1.0e-290,
+                reason="$what logcdf at $t",
+            )
+            ls := if d.sf(t) > 0.5: (-d.cdf(t)).ln_1p() else: d.sf(t).ln()
+            assert(rel(d.logsf(t), ls) < 1.0e-12 || d.sf(t) < 1.0e-290, reason="$what logsf at $t")
+            assert(
+                rel(d.logpdf(t), d.pdf(t).ln()) < 1.0e-12 || d.pdf(t) < 1.0e-290,
+                reason="$what logpdf at $t",
+            )
+
+fn sample_mean[D < Continuous](d: &D, seed: u64, what: string) -> void:
+    v := d.var()
+    if !v.is_finite():
+        return
+    let mut g = default_rng(seed)
+    n := 4000
+    xs := [for _ in 0..n => d.sample(&mut g)]
+    se := (v / f64(n)).sqrt()
+    assert(
+        (mean(&xs) - d.mean()).abs() < 5.0 * se + 1.0e-12,
+        reason="$what sample mean ${mean(&xs)}, want ${d.mean()}",
+    )
+
+it_prop_with("continuous tails add to one and quantiles invert them", gen=unit, cases=300, prop=fn!(
+    input: (usize, f64, u64),
+):
+    let (k, p, seed) = input
+    match k:
+        0 =>
+            identities(&Normal::new(-1.0, 3.0), p, "normal")
+            sample_mean(&Normal::new(-1.0, 3.0), seed, "normal")
+        1 =>
+            identities(&Uniform::new(-2.0, 5.0), p, "uniform")
+            sample_mean(&Uniform::new(-2.0, 5.0), seed, "uniform")
+        2 =>
+            identities(&Exponential::new(0.4), p, "exponential")
+            sample_mean(&Exponential::new(0.4), seed, "exponential")
+        3 =>
+            identities(&Gamma::new(0.3, 2.0), p, "gamma")
+            sample_mean(&Gamma::new(7.5, 2.0), seed, "gamma")
+        4 =>
+            identities(&ChiSquared::new(13.0), p, "chi2")
+            sample_mean(&ChiSquared::new(13.0), seed, "chi2")
+        5 =>
+            identities(&Beta::new(0.7, 9.0), p, "beta")
+            sample_mean(&Beta::new(0.7, 9.0), seed, "beta")
+        6 =>
+            identities(&StudentT::new(3.5), p, "t")
+            sample_mean(&StudentT::new(3.5), seed, "t")
+        7 =>
+            identities(&FisherF::new(4.0, 9.0), p, "f")
+            sample_mean(&FisherF::new(4.0, 9.0), seed, "f")
+        8 =>
+            identities(&LogNormal::new(0.2, 0.6), p, "lognormal")
+            sample_mean(&LogNormal::new(0.2, 0.6), seed, "lognormal")
+        9 => identities(&Cauchy::new(1.0, 2.0), p, "cauchy")
+        10 =>
+            identities(&Laplace::new(1.0, 2.0), p, "laplace")
+            sample_mean(&Laplace::new(1.0, 2.0), seed, "laplace")
+        11 =>
+            identities(&Logistic::new(1.0, 2.0), p, "logistic")
+            sample_mean(&Logistic::new(1.0, 2.0), seed, "logistic")
+        12 =>
+            identities(&Gumbel::new(1.0, 2.0), p, "gumbel")
+            sample_mean(&Gumbel::new(1.0, 2.0), seed, "gumbel")
+        13 =>
+            identities(&Weibull::new(1.7, 2.0), p, "weibull")
+            sample_mean(&Weibull::new(1.7, 2.0), seed, "weibull")
+        14 =>
+            identities(&Pareto::new(3.5, 2.0), p, "pareto")
+            sample_mean(&Pareto::new(3.5, 2.0), seed, "pareto")
+        _ =>
+            identities(&Rayleigh::new(2.0), p, "rayleigh")
+            sample_mean(&Rayleigh::new(2.0), seed, "rayleigh")
+)
+
+fn discrete_identities[D < Discrete](d: &D, p: f64, seed: u64, what: string) -> void:
+    k := d.ppf(p)
+    assert(d.cdf(k) >= p && d.cdf(k - 1) < p, reason="$what ppf($p) = $k")
+    j := d.isf(p)
+    assert(d.sf(j) <= p && d.sf(j - 1) > p, reason="$what isf($p) = $j")
+    for t in [k, j]:
+        assert((d.cdf(t) + d.sf(t) - 1.0).abs() < 4.0e-16, reason="$what tails at $t")
+        # The pmf is the cdf's step.
+        step := d.cdf(t) - d.cdf(t - 1)
+        assert((d.pmf(t) - step).abs() <= 1.0e-13 * d.pmf(t) + 4.0e-16, reason="$what pmf($t)")
+    let mut g = default_rng(seed)
+    n := 4000
+    xs := [for _ in 0..n => f64(d.sample(&mut g))]
+    se := (d.var() / f64(n)).sqrt()
+    assert(
+        (mean(&xs) - d.mean()).abs() < 5.0 * se + 1.0e-12,
+        reason="$what sample mean ${mean(&xs)}, want ${d.mean()}",
+    )
+
+it_prop_with("discrete quantiles are the smallest k that reach p", gen=unit, cases=200, prop=fn!(
+    input: (usize, f64, u64),
+):
+    let (k, p, seed) = input
+    match k % 6:
+        0 => discrete_identities(&Binomial::new(40, 0.3), p, seed, "binomial")
+        1 => discrete_identities(&Poisson::new(6.5), p, seed, "poisson")
+        2 => discrete_identities(&Geometric::new(0.07), p, seed, "geometric")
+        3 => discrete_identities(&NegativeBinomial::new(2.5, 0.3), p, seed, "negative binomial")
+        4 => discrete_identities(&Hypergeometric::new(30, 45, 20), p, seed, "hypergeometric")
+        _ => discrete_identities(&Binomial::new(7, 0.999), p, seed, "binomial near 1")
+)
+
+# ---- exact nulls against enumeration ----
+
+fn small_samples(c: &mut Choices) -> (List[f64], List[f64], usize):
+    m := c.int(1usize..=5)
+    n := c.int(1usize..=5)
+    # Distinct values: the exact tests assume no ties.
+    let mut pool = [for i in 0..m + n => f64(i) * 1.25 - 3.0]
+    for i in 0..pool.len():
+        j := c.int(i..=pool.len() - 1)
+        t := pool[i]
+        pool[i] = pool[j]
+        pool[j] = t
+    ([for i in 0..m => pool[i]], [for i in m..m + n => pool[i]], c.int(0usize..=2))
+
+fn alt(k: usize) -> Alternative:
+    match k:
+        0 => Alternative.TwoSided
+        1 => Alternative.Less
+        _ => Alternative.Greater
+
+# Every way to split ranks 1..m+n into m and n: Pr(U ≤ u) and Pr(U ≥ u).
+fn mwu_enumerate(m: usize, n: usize, u: f64) -> (f64, f64):
+    let below = 0.0
+    let above = 0.0
+    let total = 0.0
+    for mask in 0..(1u64 << u32(m + n)):
+        if mask.count_ones() != u32(m):
+            continue
+        # U₁ counts the pairs with the x value above the y value.
+        let count = 0.0
+        for i in 0..m + n:
+            if (mask >> u32(i)) & 1 == 1:
+                for j in 0..i:
+                    if (mask >> u32(j)) & 1 == 0:
+                        count += 1.0
+        total += 1.0
+        if count <= u:
+            below += 1.0
+        if count >= u:
+            above += 1.0
+    (below / total, above / total)
+
+it_prop_with("exact Mann–Whitney p-values equal enumeration", gen=small_samples, cases=200, prop=fn!(
+    input: (List[f64], List[f64], usize),
+):
+    let (x, y, k) = input
+    r := mannwhitneyu(&x, &y, true, alt(k), Method.Exact)
+    m := x.len()
+    n := y.len()
+    u1 := r.statistic
+    let (le, ge) = mwu_enumerate(m, n, u1)
+    want := match alt(k):
+        .Greater => ge
+        .Less => le
+        .TwoSided =>
+            # U₁ and U₂ = mn − U₁ have the same null distribution.
+            u := u1.max(f64(m * n) - u1)
+            let (_, upper) = mwu_enumerate(m, n, u)
+            (2.0 * upper).min(1.0)
+    assert((r.pvalue - want).abs() < 1.0e-14, reason="U=$u1 m=$m n=$n: ${r.pvalue} vs $want")
+)
+
+it_prop_with("exact Wilcoxon equals the sign-flip permutation without ties", gen=small_samples, cases=200, prop=fn!(
+    input: (List[f64], List[f64], usize),
+):
+    let (x, y, k) = input
+    let mut d = x
+    for v in y:
+        d.push(v + 0.0625)
+    exact := wilcoxon(&d, ZeroMethod.Wilcox, false, alt(k), Method.Exact)
+    perm := wilcoxon(&d, ZeroMethod.Wilcox, false, alt(k), Method.Permutation)
+    assert_equal(exact.statistic, perm.statistic)
+    assert(
+        (exact.pvalue - perm.pvalue).abs() < 1.0e-14,
+        reason="${debug(d)}: ${exact.pvalue} vs ${perm.pvalue}",
+    )
+)
+
+# Heap's algorithm: τ for every permutation of 0..n against the identity.
+fn kendall_counts(n: usize, observed: f64) -> (f64, f64, f64):
+    let mut perm = [for i in 0..n => i]
+    let mut c = [for _ in 0..n => 0usize]
+    let le = 0.0
+    let ge = 0.0
+    let total = 0.0
+    let t = kendall_tau(&perm)
+    total += 1.0
+    if t <= observed + 1.0e-12:
+        le += 1.0
+    if t >= observed - 1.0e-12:
+        ge += 1.0
+    let i: usize = 0
+    while i < n:
+        if c[i] < i:
+            j := if i % 2 == 0: 0 else: c[i]
+            s := perm[j]
+            perm[j] = perm[i]
+            perm[i] = s
+            t = kendall_tau(&perm)
+            total += 1.0
+            if t <= observed + 1.0e-12:
+                le += 1.0
+            if t >= observed - 1.0e-12:
+                ge += 1.0
+            c[i] += 1
+            i = 0
+        else:
+            c[i] = 0
+            i += 1
+    (le / total, ge / total, total)
+
+fn kendall_tau(p: &List[usize]) -> f64:
+    n := p.len()
+    let s = 0.0
+    for i in 0..n:
+        for j in i + 1..n:
+            s += if p[j] > p[i]: 1.0 else: -1.0
+    s / (f64(n) * f64(n - 1) / 2.0)
+
+fn shuffled(c: &mut Choices) -> (List[f64], usize):
+    n := c.int(3usize..=7)
+    let mut v = [for i in 0..n => f64(i)]
+    for i in 0..n:
+        j := c.int(i..=n - 1)
+        t := v[i]
+        v[i] = v[j]
+        v[j] = t
+    (v, c.int(0usize..=2))
+
+it_prop_with("exact Kendall p-values equal enumeration", gen=shuffled, cases=200, prop=fn!(
+    input: (List[f64], usize),
+):
+    let (y, k) = input
+    x := [for i in 0..y.len() => f64(i)]
+    r := kendalltau(&x, &y, Method.Exact, alt(k))
+    let (le, ge, _) = kendall_counts(y.len(), r.statistic)
+    want := match alt(k):
+        .Less => le
+        .Greater => ge
+        .TwoSided => (2.0 * le.min(ge)).min(1.0)
+    assert((r.pvalue - want).abs() < 1.0e-14, reason="τ=${r.statistic}: ${r.pvalue} vs $want")
+)
+
+# ---- p-values and descriptive invariants ----
+
+fn two_samples(c: &mut Choices) -> (List[f64], List[f64]):
+    m := c.int(2usize..=30)
+    n := c.int(2usize..=30)
+    shift := c.float(0.0..1.0) * 2.0 - 1.0
+    ([for _ in 0..m => c.float(0.0..1.0) * 4.0], [for _ in 0..n => c.float(0.0..1.0) * 4.0 + shift])
+
+it_prop_with("one-sided p-values add to one; two-sided is twice the smaller", gen=two_samples, cases=200, prop=fn!(
+    input: (List[f64], List[f64]),
+):
+    let (a, b) = input
+    for ev in [true, false]:
+        less := ttest_ind(&a, &b, ev, Alternative.Less).pvalue
+        greater := ttest_ind(&a, &b, ev, Alternative.Greater).pvalue
+        two := ttest_ind(&a, &b, ev).pvalue
+        assert((less + greater - 1.0).abs() < 1.0e-14, reason="$less + $greater")
+        assert((two - 2.0 * less.min(greater)).abs() < 1.0e-14, reason="$two vs $less, $greater")
+    u := mannwhitneyu(&a, &b)
+    assert(u.pvalue >= 0.0 && u.pvalue <= 1.0)
+    # Ranks always add to n(n + 1)/2, ties or not.
+    all := [for v in a => (v * 4.0).round()]
+    let s = 0.0
+    for r in rankdata(&all):
+        s += r
+    nf := f64(all.len())
+    assert_equal(s, nf * (nf + 1.0) / 2.0)
+    # Shifting moves the mean and leaves the variance.
+    shifted := [for v in a => v + 1000.0]
+    assert((mean(&shifted) - mean(&a) - 1000.0).abs() < 1.0e-9)
+    assert((var(&shifted) - var(&a)).abs() < 1.0e-9 * var(&a).max(1.0e-3))
+    # Quantiles are monotone in q.
+    let last = -1.0 / 0.0
+    for q in [0.0, 0.1, 0.33, 0.5, 0.9, 1.0]:
+        v := quantile(&a, q, QuantileMethod.Hazen)
+        assert(v >= last)
+        last = v
+)
+
+fn quantile_case(c: &mut Choices) -> (List[f64], f64, usize):
+    n := c.int(1usize..=300)
+    # Few distinct values, so selection meets many ties.
+    x := [for _ in 0..n => f64(c.int(0i64..=20)) * 0.5 - 3.0]
+    (
+        x,
+        c.choose([0.0, 0.01, 0.25, 0.5, 0.5001, 0.75, 0.99, 1.0, c.float(0.0..1.0)]),
+        c.int(0usize..=8),
+    )
+
+it_prop_with("selecting a quantile equals reading it from the sorted data", gen=quantile_case, cases=400, prop=fn!(
+    input: (List[f64], f64, usize),
+):
+    let (x, q, m) = input
+    method := match m:
+        0 => QuantileMethod.InvertedCdf
+        1 => QuantileMethod.AveragedInvertedCdf
+        2 => QuantileMethod.ClosestObservation
+        3 => QuantileMethod.InterpolatedInvertedCdf
+        4 => QuantileMethod.Hazen
+        5 => QuantileMethod.Weibull
+        6 => QuantileMethod.Linear
+        7 => QuantileMethod.MedianUnbiased
+        _ => QuantileMethod.NormalUnbiased
+    assert_equal(quantile(&x, q, method), quantile_sorted(&sorted(&x), q, method))
+)

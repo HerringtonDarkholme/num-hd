@@ -1,0 +1,101 @@
+# Edges, each with SciPy 1.18's answer: NaN, signed zeros, tiny samples,
+# degenerate tables, and quantiles at 0 and 1.
+
+use pkg.{
+    Beta,
+    Binomial,
+    Continuous,
+    Discrete,
+    Gamma,
+    Geometric,
+    Normal,
+    Poisson,
+    RankMethod,
+    binomtest,
+    chi2_contingency,
+    fisher_exact,
+    kendalltau,
+    linregress,
+    mean,
+    median,
+    mode,
+    pearsonr,
+    quantile,
+    rankdata,
+    ttest_1samp,
+    var,
+}
+
+NAN := 0.0 / 0.0
+INF := 1.0 / 0.0
+
+it("NaN propagates through means, quantiles and ranks"):
+    x := [1.0, NAN, 2.0]
+    assert(mean(&x).is_nan() && var(&x).is_nan() && median(&x).is_nan())
+    # A NaN with its sign bit set sorts first, not last; still NaN.
+    y := [1.0, -NAN, 2.0]
+    assert(median(&y).is_nan())
+    assert(quantile(&y, 0.0).is_nan())
+    for r in rankdata(&x):
+        assert(r.is_nan())
+
+it("mode counts NaN as a value above the rest"):
+    let (v, c) = mode(&[1.0, NAN, 1.0])
+    assert_equal((v, c), (1.0, 2usize))
+    let (v2, c2) = mode(&[NAN, NAN, 1.0])
+    assert(v2.is_nan() && c2 == 2)
+    let (v3, c3) = mode(&[NAN, 1.0])
+    assert_equal((v3, c3), (1.0, 1usize))
+    let (v4, c4) = mode(&[])
+    assert(v4.is_nan() && c4 == 0)
+
+it("−0 ties +0 in ranks"):
+    assert_equal(rankdata(&[0.0, -0.0, 0.0], RankMethod.Ordinal), [1.0, 2.0, 3.0])
+    assert_equal(rankdata(&[0.0, -0.0, 0.0]), [2.0, 2.0, 2.0])
+
+it("kendalltau: −0 ties +0 within a group"):
+    # Ordering x by `total_cmp` once split this tie into two halves and
+    # counted pairs inside it as discordant.
+    r := kendalltau(&[0.0, -0.0, 0.0, 1.0, -0.0, 2.0], &[1.0, 2.0, 0.5, 3.0, 0.0, 2.5])
+    assert((r.statistic - 0.6024640760767093).abs() < 1.0e-15)
+    assert((r.pvalue - 0.11446073756370401).abs() < 1.0e-14)
+
+it("two-point correlation and regression"):
+    r := pearsonr(&[1.0, 2.0], &[3.0, 1.0])
+    assert_equal((r.statistic, r.pvalue), (-1.0, 1.0))
+    l := linregress(&[1.0, 2.0], &[3.0, 1.0])
+    assert_equal((l.slope, l.intercept, l.rvalue), (-2.0, 5.0, -1.0))
+    assert(l.pvalue.is_nan() && l.stderr.is_nan() && l.intercept_stderr.is_nan())
+
+it("constant samples in a t test"):
+    same := ttest_1samp(&[2.0, 2.0, 2.0], 2.0)
+    assert(same.statistic.is_nan() && same.pvalue.is_nan())
+    off := ttest_1samp(&[2.0, 2.0, 2.0], 1.0)
+    assert_equal((off.statistic, off.pvalue), (INF, 0.0))
+
+it("degenerate tables and extreme counts"):
+    f := fisher_exact(0, 0, 3, 4)
+    assert(f.statistic.is_nan() && f.pvalue == 1.0)
+    g := fisher_exact(5, 0, 2, 4)
+    assert_equal(g.statistic, INF)
+    assert((g.pvalue - 0.0606060606060606).abs() < 1.0e-15)
+    c := chi2_contingency(&[[3.0, 4.0]])
+    assert_equal((c.statistic, c.pvalue, c.dof), (0.0, 1.0, 0usize))
+    assert_equal(c.expected, [[3.0, 4.0]])
+    b0 := binomtest(0, 10, 0.3)
+    assert((b0.pvalue - 0.0388396033).abs() < 1.0e-10)
+    bn := binomtest(10, 10, 0.3)
+    assert((bn.pvalue - 5.9048999999999975e-06).abs() < 1.0e-19)
+
+it("quantiles at 0 and 1 are the support's ends"):
+    assert_equal((Normal::standard().ppf(0.0), Normal::standard().ppf(1.0)), (-INF, INF))
+    assert_equal((Gamma::new(2.0, 1.0).ppf(0.0), Gamma::new(2.0, 1.0).ppf(1.0)), (0.0, INF))
+    assert_equal((Beta::new(2.0, 3.0).ppf(0.0), Beta::new(2.0, 3.0).ppf(1.0)), (0.0, 1.0))
+    b := Binomial::new(10, 0.3)
+    assert_equal(
+        (b.ppf(0.0), b.ppf(1.0), b.isf(0.0), b.isf(1.0)),
+        (i64(-1), i64(10), i64(10), i64(-1)),
+    )
+    assert_equal(Poisson::new(3.0).ppf(0.0), -1)
+    assert_equal(Poisson::new(3.0).ppf(1.0), i64(9223372036854775807))
+    assert_equal(Geometric::new(0.3).ppf(0.0), 0)
