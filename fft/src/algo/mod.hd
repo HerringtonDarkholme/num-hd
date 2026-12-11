@@ -9,6 +9,7 @@ use dep.complex.{Complex, Real}
 pub use self.bluestein.{Bluestein}
 pub use self.factor.{is_smooth, smooth_at_least}
 pub use self.radix.{MixedRadix}
+pub use self.roots.{roots}
 
 pub enum Engine[T < Real]:
     Radix(plan: *MixedRadix[T])

@@ -126,6 +126,23 @@ it_prop_with("designs meet their specification at the band edges", gen=design, c
 fn two_signals(c: &mut Choices) -> (usize, usize, u64):
     (c.int(1usize..=300), c.int(1usize..=300), c.int(1u64..=0xffff_ffff))
 
+fn long_and_short(c: &mut Choices) -> (usize, usize, u64):
+    (c.int(1usize..=5000), c.int(1usize..=64), c.int(1u64..=0xffff_ffff))
+
+it_prop_with("a long signal and a short kernel: overlap-add equals the direct sums", gen=long_and_short, cases=60, prop=fn!(
+    input: (usize, usize, u64),
+):
+    let (n, m, seed) = input
+    a := noise(n, seed)
+    b := noise(m, seed + 1)
+    for (x, y) in [(a, b), (b, a)]:
+        d := convolve(&x, &y, Mode.Full, .Direct).to_list()
+        f := convolve(&x, &y, Mode.Full, .Fft).to_list()
+        assert_equal(d.len(), f.len())
+        for i in 0..d.len():
+            assert((d[i] - f[i]).abs() <= 1.0e-13 * f64(n + m), reason="n = $n, m = $m, at $i")
+)
+
 it_prop_with("convolution and correlation: the FFT equals the direct sums", gen=two_signals, cases=200, prop=fn!(
     input: (usize, usize, u64),
 ):

@@ -1,0 +1,29 @@
+## Roots of unity for plans.
+
+use dep.complex.{Complex}
+
+## `e^(−2πi·k/n)` for `k` in `0..n`, in f64. Two tables of about √n
+## roots come from `cos` and `sin`; every other root is one complex
+## product of an entry from each, as pocketfft's `sincos_2pibyn` builds
+## them. A plan then costs about 2√n trig calls instead of n, and each
+## root stays within a few ulps.
+pub fn roots(n: usize) -> List[Complex[f64]]:
+    turn := -2.0 * f64::pi() / f64(n)
+    if n <= 64:
+        # Too few roots for the two tables to pay for themselves.
+        return [for k in 0..n => polar(turn * f64(k))]
+    let step = 1
+    while step * step < n:
+        step += 1
+    fine := [for j in 0..step => polar(turn * f64(j))]
+    coarse := [for i in 0..(n + step - 1) / step => polar(turn * f64(i * step))]
+    let mut out: List[Complex[f64]] = []
+    out.reserve(n)
+    for k in 0..n:
+        a := coarse[k / step]
+        b := fine[k % step]
+        out.push(Complex { re: a.re * b.re - a.im * b.im, im: a.re * b.im + a.im * b.re })
+    out
+
+fn polar(angle: f64) -> Complex[f64]:
+    Complex { re: angle.cos(), im: angle.sin() }

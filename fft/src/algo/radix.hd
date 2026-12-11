@@ -11,6 +11,7 @@ use dep.complex.{Complex, Real}
 use std.contract.require
 use std.meta.inline
 use super.factor.{is_smooth, radices}
+use super.roots.{roots}
 
 pub struct MixedRadix[T < Real]:
     pub len: usize
@@ -35,15 +36,21 @@ impl[T < Real] MixedRadix[T]:
             is_smooth(len)
         radix := radices(len)
         sign := if inverse: 1.0 else: -1.0
+        # Every twiddle e^(∓2πi·j/l), with l dividing len, is a root of
+        # unity of order len: one table, conjugated for the inverse.
+        table := roots(len)
         let mut twiddles: List[Complex[T]] = []
         let mut tw_start: List[usize] = []
         let m = 1
         for r in radix:
             l := r * m
+            stride := len / l
             tw_start.push(twiddles.len())
             for k in 0..m:
                 for q in 1..r:
-                    twiddles.push(root(sign, (q * k) % l, l))
+                    # q·k < l, so no reduction mod l is needed.
+                    w := table[q * k * stride]
+                    twiddles.push(Complex { re: T::from_f64(w.re), im: T::from_f64(-sign * w.im) })
             m = l
         order := digit_reversal(len, &radix)
         let (cycles, cycle_ends) = cycles_of(&order)
@@ -56,6 +63,20 @@ impl[T < Real] MixedRadix[T]:
             order,
             cycles,
             cycle_ends,
+        }
+
+    ## The plan for the opposite direction: the same passes, order and
+    ## cycles (shared, not recomputed), conjugate twiddles.
+    pub fn reversed(&self) -> MixedRadix[T]:
+        MixedRadix {
+            len: self.len,
+            sign: -self.sign,
+            radix: self.radix,
+            twiddles: [for w in self.twiddles => w.conj()],
+            tw_start: self.tw_start,
+            order: self.order,
+            cycles: self.cycles,
+            cycle_ends: self.cycle_ends,
         }
 
     ## Transforms `buf[off..off + len]` in place.
@@ -308,29 +329,28 @@ fn butterfly5[T < Real](
 fn mul_i[T < Real](z: Complex[T], k: T) -> Complex[T]:
     Complex { re: -(k * z.im), im: k * z.re }
 
-## `e^(sign·2πi·j/l)`, computed in f64.
-fn root[T < Real](sign: f64, j: usize, l: usize) -> Complex[T]:
-    angle := sign * 2.0 * f64::pi() * f64(j) / f64(l)
-    Complex { re: T::from_f64(angle.cos()), im: T::from_f64(angle.sin()) }
-
 ## Where each input element goes for the passes `radix` to work in place:
 ## the result's position `k` holds input element `order[k]`.
 fn digit_reversal(n: usize, radix: &List[usize]) -> List[usize]:
+    # pos[i] is where element i goes. The last pass is the top of the
+    # recursion: element d + r·i' (d < r) goes to d·(n/r) + pos'[i'],
+    # pos' being the same map for n/r and the passes before. Built from
+    # the first pass up, with no division per element.
+    let mut pos: List[usize] = [0]
+    let size = 1
+    for r in radix:
+        next := size * r
+        let mut grown: List[usize] = []
+        grown.reserve(next)
+        for i in 0..size:
+            base := pos[i]
+            for d in 0..r:
+                grown.push(base + d * size)
+        pos = grown
+        size = next
     let mut order = [for _ in 0..n => 0]
     for i in 0..n:
-        # The last pass is the top of the recursion: element `i` goes to
-        # sub-transform `i mod r`, as its element `i / r`.
-        let pos = 0
-        let size = n
-        let rest = i
-        let p = radix.len()
-        while p > 0:
-            p -= 1
-            r := radix[p]
-            size = size / r
-            pos += (rest % r) * size
-            rest = rest / r
-        order[pos] = i
+        order[pos[i]] = i
     order
 
 ## The cycles of the gather `order`, flattened, and where each ends.
@@ -353,6 +373,16 @@ fn cycles_of(order: &List[usize]) -> (List[usize], List[usize]):
 tests:
     it("reverses the digits of a power of two as bit reversal"):
         assert_equal(digit_reversal(8, &[2, 2, 2]), [0, 4, 2, 6, 1, 5, 3, 7])
+
+    it("the reversed plan equals the plan built for the other direction"):
+        for n in [1, 2, 6, 12, 30, 60, 64, 90, 1000]:
+            for inverse in [false, true]:
+                built := MixedRadix::[f64]::new(n, !inverse)
+                flipped := MixedRadix::[f64]::new(n, inverse).reversed()
+                assert(flipped.sign == built.sign, reason="n = $n")
+                assert_equal(flipped.order, built.order, reason="n = $n")
+                assert_equal(flipped.cycles, built.cycles, reason="n = $n")
+                assert(flipped.twiddles == built.twiddles, reason="n = $n")
 
     it("permutes in place the same as gathering"):
         for n in [1, 2, 6, 12, 30, 60, 64, 90]:

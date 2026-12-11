@@ -187,7 +187,15 @@ next_fast_len(n) -> usize
   same one. The planner also caches the engines under the plans: the
   complex plan of length `n` and the real plan of length `2n` share one
   set of twiddles, and Bluestein's inner transform is an ordinary cached
-  mixed-radix plan. `dyn` is there so later backends (a SIMD engine, DCT
+  mixed-radix plan. Building a plan is cheap: every twiddle is a root of
+  unity of the plan's length, taken from one table built as pocketfft
+  builds it (two tables of about √n roots from `cos`/`sin`, one complex
+  product per root), the digit-reversal order is built without a
+  division per element, and the inverse engine reuses the forward one's
+  order and cycles with conjugate twiddles. A 65 536-point real plan
+  went from 1.6 to 0.6 ms, and one-call transforms of 1024 points from
+  33 to 19 µs (complex) and 36 to 15 µs (real). At 8 points the extra
+  lists cost about 10% (1.5 to 1.65 µs). `dyn` is there so later backends (a SIMD engine, DCT
   plans over the real engine) can come back from the same planner calls.
   It costs one indirect call per `process`, not per element: a whole call
   at n = 1 is about 0.08 µs, under 2% of a 1024-point transform.
@@ -548,16 +556,25 @@ welch, periodogram (axis=) -> (Array[f64], Array[f64]); hilbert, detrend (axis=)
   positions in u64. Resampling 1M samples by 5000/4999 passes 2³² and
   is a test.
 - **Speed** (ms, 1M samples unless noted; hd release vs SciPy 1.18 on
-  the same machine): `lfilter` order 4 6.3 vs 7.3; `filtfilt` 15.0 vs
-  14.0; `sosfilt` order 8 11.6 vs 5.3; `resample_poly` 160/147 25 vs
-  11; `welch` 83 vs 73; direct convolution 100k ⊗ 1k 77 vs 17 (scalar
-  multiply-adds against NumPy's SIMD); FFT convolution 6.8 vs 1.7.
-  Most of that last gap is planning: building the real-FFT plan costs
-  about four transforms, and SciPy caches its plans.
+  the same machine, 2026-12-11): `lfilter` order 4 6.0 vs 6.7;
+  `filtfilt` 14.8 vs 13.5; `sosfilt` order 8 11.4 vs 6.7;
+  `resample_poly` 160/147 24 vs 10.6; `welch` 49 vs 75; convolution
+  100k ⊗ 1k by FFT 2.0 vs 1.4 (`fftconvolve`; `oaconvolve` 0.86), direct
+  54 vs 17 (`np.convolve`).
+- **Convolution methods.** The FFT method switches to overlap-add, as
+  SciPy's `oaconvolve` does, once the output is more than twice a block
+  of `next_fast_len(8·m)` samples for an m-sample kernel: small
+  transforms, one cheap plan, the kernel's spectrum computed once. The
+  direct method computes each output as one dot product with four
+  partial sums, as NumPy's `dot` does, at about 0.5 ns per multiply-add
+  against NumPy's 0.17 (its SIMD). `.Auto` picks direct when
+  n·m < 25·(n + m) + 9000, which chose the faster method at every
+  size measured, from 200 × 16 to 100 000 × 256.
 - **Not built:** elliptic design and the order-selection helpers
   (`ellip`, `buttord`, ...), `remez` and `firwin2`, `iirnotch` and
   `iirpeak` (the cookbook covers both), STFT, spectrogram, `csd` and
-  `coherence`, `oaconvolve`, `decimate`, `savgol_filter`, `medfilt`,
+  `coherence`, a public `oaconvolve` (the FFT method uses overlap-add
+  itself), `decimate`, `savgol_filter`, `medfilt`,
   `find_peaks`, waveforms, and loudness (BS.1770), which belongs with
   the media libraries.
 

@@ -10,7 +10,7 @@
 use dep.complex.{Complex, Real}
 use dep.ndarray.{Array}
 use std.contract.require
-use pkg.algo.{Bluestein, Engine, MixedRadix, is_smooth, smooth_at_least}
+use pkg.algo.{Bluestein, Engine, MixedRadix, is_smooth, roots, smooth_at_least}
 
 ## Which way a plan transforms. `Forward` is `X[k] = Σ x[j]·e^(−2πi·jk/n)`;
 ## `Inverse` has `+` in the exponent. Neither scales: `Inverse` after
@@ -133,7 +133,11 @@ impl[T < Real] Planner[T]:
         # transform half the length.
         inner := if len % 2 == 0: len / 2 else: len
         let twiddles: List[Complex[T]] = if len % 2 == 0:
-            [for k in 0..inner => unit(-2.0 * f64::pi() * f64(k) / f64(len))]
+            table := roots(len)
+            [for k in 0..inner => Complex {
+                re: T::from_f64(table[k].re),
+                im: T::from_f64(table[k].im),
+            }]
         else:
             []
         let made: *dyn RealFft[T] = box(
@@ -162,7 +166,10 @@ impl[T < Real] Planner[T]:
         match self.radix.get((len, inverse)):
             .Some(found) => return found
             .None => pass
-        made := box(MixedRadix::new(len, inverse))
+        # The other direction shares everything but the twiddles' sign.
+        made := match self.radix.get((len, !inverse)):
+            .Some(other) => box(other.reversed())
+            .None => box(MixedRadix::new(len, inverse))
         self.radix[(len, inverse)] = made
         made
 
@@ -509,7 +516,3 @@ fn mirrored[T < Real](spec: &List[Complex[T]], so: usize, n: usize, j: usize) ->
 ## for a plan.
 pub fn zeros[T < Real](n: usize) -> Array[Complex[T]]:
     Array::vector([for _ in 0..n => Complex::zero()])
-
-## `e^(i·angle)`, computed in f64.
-fn unit[T < Real](angle: f64) -> Complex[T]:
-    Complex { re: T::from_f64(angle.cos()), im: T::from_f64(angle.sin()) }
