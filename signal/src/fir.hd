@@ -1,6 +1,6 @@
 ## FIR filter design by the window method, and Kaiser's formulas.
 
-use dep.ndarray.{Array}
+use dep.ndarray.{Array, ArrayLike}
 use std.contract.require
 use pkg.window.{Window, window_list}
 
@@ -10,14 +10,15 @@ use pkg.window.{Window, window_list}
 ## and bands alternate from there; a filter that passes fs/2 needs an
 ## odd number of taps. `scale` makes the gain exactly 1 at the center of
 ## the first passband (at 0, at fs/2, or mid-band).
-pub fn firwin(
+pub fn firwin[Cutoffs < ArrayLike[f64]](
     numtaps: usize,
-    cutoffs: &Array[f64],
+    cutoffs: &Cutoffs,
     fs: f64,
     window: Window = .Hamming,
     pass_zero: bool = true,
     scale: bool = true,
 ) -> Array[f64]:
+    cutoffs := &cutoffs.to_array()
     require("cutoffs are one axis"):
         cutoffs.ndim() == 1
     Array::vector(firwin_list(numtaps, &cutoffs.to_list(), fs, window, pass_zero, scale))

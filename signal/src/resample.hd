@@ -4,7 +4,7 @@
 
 use dep.complex.{Complex, Real}
 use dep.fft.{irfft, rfft}
-use dep.ndarray.{Array}
+use dep.ndarray.{Array, ArrayLike}
 use std.contract.require
 use pkg.fir.firwin_list
 use pkg.lanes.{along, resolve_axis}
@@ -14,13 +14,15 @@ use pkg.window.Window
 ## `down`-th sample, along `axis`: `((n − 1)·up + len h − 1)/down + 1`
 ## outputs from `n` samples (SciPy's `upfirdn`). Computed per output,
 ## skipping the zeros.
-pub fn upfirdn[T < Real](
-    h: &Array[f64],
-    x: &Array[T],
+pub fn upfirdn[T < Real, H < ArrayLike[f64], X < ArrayLike[T]](
+    h: &H,
+    x: &X,
     up: usize = 1,
     down: usize = 1,
     axis: usize? = .None,
 ) -> Array[T]:
+    h := &h.to_array()
+    x := &x.to_array()
     require("h is one axis"):
         h.ndim() == 1
     require("up, down ≥ 1 and nonempty h and x"):
@@ -34,13 +36,14 @@ pub fn upfirdn[T < Real](
 ## its defaults: zeros past the ends). `ceil(n · up / down)` outputs from
 ## `n` samples. `axis` defaults to the first, as SciPy's does for this
 ## function.
-pub fn resample_poly[T < Real](
-    x: &Array[T],
+pub fn resample_poly[T < Real, X < ArrayLike[T]](
+    x: &X,
     up: usize,
     down: usize,
     window: Window = .Kaiser(5.0),
     axis: usize = 0,
 ) -> Array[T]:
+    x := &x.to_array()
     let axis: usize? = .Some(axis)
     require("up, down ≥ 1"):
         up >= 1 && down >= 1
@@ -72,7 +75,8 @@ pub fn resample_poly[T < Real](
 ## `axis` through its spectrum (SciPy's `resample`): exact for periodic
 ## signals, ringing at the ends otherwise. `axis` defaults to the first,
 ## as SciPy's does for this function.
-pub fn resample[T < Real](x: &Array[T], num: usize, axis: usize = 0) -> Array[T]:
+pub fn resample[T < Real, X < ArrayLike[T]](x: &X, num: usize, axis: usize = 0) -> Array[T]:
+    x := &x.to_array()
     at := resolve_axis(x, .Some(axis))
     n := x.shape()[at]
     require("a nonempty signal and output"):

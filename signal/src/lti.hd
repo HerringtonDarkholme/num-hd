@@ -4,7 +4,7 @@
 
 use dep.complex.Complex
 use dep.linalg.LinalgError
-use dep.ndarray.{Array}
+use dep.ndarray.{Array, ArrayLike}
 use dep.poly.{Basis, Series, from_complex_roots}
 use std.contract.require
 
@@ -82,7 +82,12 @@ impl Ba:
     ## `H(e^{iω})` at each frequency in Hz, ω = 2π·f/fs (SciPy's `freqz`
     ## with `worN` an array), in `freqs`' shape. `fs` defaults to 2π,
     ## which makes the frequencies ω in radians per sample.
-    pub fn response(&self, freqs: &Array[f64], fs: f64 = 2.0 * f64::pi()) -> Array[Complex[f64]]:
+    pub fn response[Freqs < ArrayLike[f64]](
+        &self,
+        freqs: &Freqs,
+        fs: f64 = 2.0 * f64::pi(),
+    ) -> Array[Complex[f64]]:
+        freqs := &freqs.to_array()
         bl := self.b.to_list()
         al := self.a.to_list()
         freqs.map(fn(f: f64) -> Complex[f64]: ratio_at(&bl, &al, f, fs))
@@ -110,7 +115,12 @@ impl Zpk:
 
     ## `H(e^{iω})` at each frequency in Hz, ω = 2π·f/fs (SciPy's
     ## `freqz_zpk`), in `freqs`' shape.
-    pub fn response(&self, freqs: &Array[f64], fs: f64 = 2.0 * f64::pi()) -> Array[Complex[f64]]:
+    pub fn response[Freqs < ArrayLike[f64]](
+        &self,
+        freqs: &Freqs,
+        fs: f64 = 2.0 * f64::pi(),
+    ) -> Array[Complex[f64]]:
+        freqs := &freqs.to_array()
         zeros := self.zeros.to_list()
         poles := self.poles.to_list()
         gain := self.gain
@@ -121,7 +131,8 @@ impl Zpk:
 
     ## `H(iω)` of an analog filter at each ω in radians per second
     ## (SciPy's `freqs_zpk`), in `w`'s shape.
-    pub fn analog_response(&self, w: &Array[f64]) -> Array[Complex[f64]]:
+    pub fn analog_response[W < ArrayLike[f64]](&self, w: &W) -> Array[Complex[f64]]:
+        w := &w.to_array()
         zeros := self.zeros.to_list()
         poles := self.poles.to_list()
         gain := self.gain
@@ -133,7 +144,8 @@ impl Sos:
 
     ## The cascade from SciPy's `(n, 6)` array, a section per row
     ## `[b0, b1, b2, a0, a1, a2]`.
-    pub fn from_array(rows: &Array[f64]) -> Sos:
+    pub fn from_array[Rows < ArrayLike[f64]](rows: &Rows) -> Sos:
+        rows := &rows.to_array()
         shape := rows.shape()
         require("an (n, 6) array"):
             shape.len() == 2 && shape[1] == 6
@@ -180,7 +192,12 @@ impl Sos:
 
     ## `H(e^{iω})` at each frequency in Hz: the product of the sections'
     ## responses (SciPy's `freqz_sos`), in `freqs`' shape.
-    pub fn response(&self, freqs: &Array[f64], fs: f64 = 2.0 * f64::pi()) -> Array[Complex[f64]]:
+    pub fn response[Freqs < ArrayLike[f64]](
+        &self,
+        freqs: &Freqs,
+        fs: f64 = 2.0 * f64::pi(),
+    ) -> Array[Complex[f64]]:
+        freqs := &freqs.to_array()
         sections := self.sections
         freqs.map(fn(f: f64) -> Complex[f64]: sos_at(&sections, f, fs))
 

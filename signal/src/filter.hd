@@ -8,7 +8,7 @@
 
 use dep.complex.Real
 use dep.linalg.{LinalgError, solve}
-use dep.ndarray.{Array}
+use dep.ndarray.{Array, ArrayLike}
 use std.contract.require
 use pkg.lanes.{along, gather, last_order, permuted, resolve_axis, scatter}
 use pkg.lti.Sos
@@ -16,12 +16,15 @@ use pkg.lti.Sos
 ## `y` from `x` through `B(z)/A(z)` along `axis`, starting at rest, in
 ## transposed direct form II (SciPy's `lfilter`). Coefficients are
 ## normalized by `a[0]`.
-pub fn lfilter[T < Real](
-    b: &Array[f64],
-    a: &Array[f64],
-    x: &Array[T],
+pub fn lfilter[T < Real, B < ArrayLike[f64], A < ArrayLike[f64], X < ArrayLike[T]](
+    b: &B,
+    a: &A,
+    x: &X,
     axis: usize? = .None,
 ) -> Array[T]:
+    b := &b.to_array()
+    a := &a.to_array()
+    x := &x.to_array()
     bl := coefficients(b)
     al := coefficients(a)
     check_a(&al)
@@ -41,13 +44,17 @@ pub fn lfilter[T < Real](
 ## `lfilter(..., zi=zi)`). `zi` has `x`'s shape with `axis` replaced by
 ## `max(len a, len b) − 1` values, as SciPy's; for a one-axis `x`, that
 ## many values. The final state has the same shape.
-pub fn lfilter_with[T < Real](
-    b: &Array[f64],
-    a: &Array[f64],
-    x: &Array[T],
-    zi: &Array[T],
-    axis: usize? = .None,
-) -> (Array[T], Array[T]):
+pub fn lfilter_with[
+    T < Real,
+    B < ArrayLike[f64],
+    A < ArrayLike[f64],
+    X < ArrayLike[T],
+    Zi < ArrayLike[T],
+](b: &B, a: &A, x: &X, zi: &Zi, axis: usize? = .None) -> (Array[T], Array[T]):
+    b := &b.to_array()
+    a := &a.to_array()
+    x := &x.to_array()
+    zi := &zi.to_array()
     bl := coefficients(b)
     al := coefficients(a)
     check_a(&al)
@@ -70,7 +77,12 @@ pub fn lfilter_with[T < Real](
 ## scale it by the first sample to start without a transient (SciPy's
 ## `lfilter_zi`). `max(len a, len b) − 1` values. Fails when the filter
 ## has a pole at z = 1.
-pub fn lfilter_zi(b: &Array[f64], a: &Array[f64]) -> Result[Array[f64], LinalgError]:
+pub fn lfilter_zi[B < ArrayLike[f64], A < ArrayLike[f64]](
+    b: &B,
+    a: &A,
+) -> Result[Array[f64], LinalgError]:
+    b := &b.to_array()
+    a := &a.to_array()
     bl := coefficients(b)
     al := coefficients(a)
     check_a(&al)
@@ -78,7 +90,8 @@ pub fn lfilter_zi(b: &Array[f64], a: &Array[f64]) -> Result[Array[f64], LinalgEr
 
 ## `x` through the cascade along `axis`, each section in transposed
 ## direct form II, from rest (SciPy's `sosfilt`).
-pub fn sosfilt[T < Real](sos: &Sos, x: &Array[T], axis: usize? = .None) -> Array[T]:
+pub fn sosfilt[T < Real, X < ArrayLike[T]](sos: &Sos, x: &X, axis: usize? = .None) -> Array[T]:
+    x := &x.to_array()
     at := resolve_axis(x, axis)
     shape := x.shape()
     order := last_order(shape.len(), at)
@@ -95,12 +108,14 @@ pub fn sosfilt[T < Real](sos: &Sos, x: &Array[T], axis: usize? = .None) -> Array
 ## state. `zi` is shaped as SciPy's: `(sections, …)` where `…` is `x`'s
 ## shape with `axis` replaced by 2; for a one-axis `x`, `(sections, 2)`,
 ## as `sosfilt_zi` gives. The final state has the same shape.
-pub fn sosfilt_with[T < Real](
+pub fn sosfilt_with[T < Real, X < ArrayLike[T], Zi < ArrayLike[T]](
     sos: &Sos,
-    x: &Array[T],
-    zi: &Array[T],
+    x: &X,
+    zi: &Zi,
     axis: usize? = .None,
 ) -> (Array[T], Array[T]):
+    x := &x.to_array()
+    zi := &zi.to_array()
     at := resolve_axis(x, axis)
     shape := x.shape()
     rank := shape.len()
@@ -141,13 +156,16 @@ pub fn sosfilt_zi(sos: &Sos) -> Result[Array[f64], LinalgError]:
 ## are extended by `padlen` points of odd reflection, by default
 ## `3·max(len a, len b)`, and the filter starts in steady state, so the
 ## edges have no transient. Each lane must be longer than `padlen`.
-pub fn filtfilt[T < Real](
-    b: &Array[f64],
-    a: &Array[f64],
-    x: &Array[T],
+pub fn filtfilt[T < Real, B < ArrayLike[f64], A < ArrayLike[f64], X < ArrayLike[T]](
+    b: &B,
+    a: &A,
+    x: &X,
     padlen: usize? = .None,
     axis: usize? = .None,
 ) -> Result[Array[T], LinalgError]:
+    b := &b.to_array()
+    a := &a.to_array()
+    x := &x.to_array()
     bl := coefficients(b)
     al := coefficients(a)
     check_a(&al)
@@ -160,12 +178,13 @@ pub fn filtfilt[T < Real](
 ## `filtfilt` through second-order sections along `axis` (SciPy's
 ## `sosfiltfilt`). The default padding is SciPy's: three times the
 ## number of nonzero taps.
-pub fn sosfiltfilt[T < Real](
+pub fn sosfiltfilt[T < Real, X < ArrayLike[T]](
     sos: &Sos,
-    x: &Array[T],
+    x: &X,
     padlen: usize? = .None,
     axis: usize? = .None,
 ) -> Result[Array[T], LinalgError]:
+    x := &x.to_array()
     let zero_b = 0
     let zero_a = 0
     for s in sos.sections:
@@ -230,7 +249,8 @@ impl[T < Real] SosFilter[T]:
 
     ## Sets the state, shape `(sections, 2)`: from `sosfilt_zi` scaled
     ## by the first sample, say.
-    pub fn set_state(&mut self, zi: &Array[T]) -> void:
+    pub fn set_state[Zi < ArrayLike[T]](&mut self, zi: &Zi) -> void:
+        zi := &zi.to_array()
         require("zi has shape (sections, 2)"):
             zi.shape() == [self.b0.len(), 2]
         self.state = zi.to_list()

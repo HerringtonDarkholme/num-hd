@@ -4,7 +4,7 @@
 
 use dep.complex.{Complex, Real}
 use dep.fft.{fft, ifft, rfft, rfftfreq}
-use dep.ndarray.{Array}
+use dep.ndarray.{Array, ArrayLike}
 use std.contract.require
 use pkg.lanes.{along, resolve_axis}
 use pkg.window.{Window, window_list}
@@ -32,8 +32,8 @@ pub enum Scaling:
 ## a periodic Hann window, `nperseg = 256` capped at the length, half
 ## overlap, the mean removed, density scaling). The spectrum has `x`'s
 ## shape with `axis` replaced by the frequencies.
-pub fn welch[T < Real](
-    x: &Array[T],
+pub fn welch[T < Real, X < ArrayLike[T]](
+    x: &X,
     fs: f64 = 1.0,
     window: Window = .Hann,
     nperseg: usize = 256,
@@ -42,6 +42,7 @@ pub fn welch[T < Real](
     scaling: Scaling = .Density,
     axis: usize? = .None,
 ) -> (Array[f64], Array[f64]):
+    x := &x.to_array()
     n := x.shape()[resolve_axis(x, axis)]
     require("a nonempty signal"):
         n > 0
@@ -60,21 +61,23 @@ pub fn welch[T < Real](
 ## The periodogram along `axis`: Welch's estimate with one segment the
 ## length of the signal and, by default, no window (SciPy's
 ## `periodogram`).
-pub fn periodogram[T < Real](
-    x: &Array[T],
+pub fn periodogram[T < Real, X < ArrayLike[T]](
+    x: &X,
     fs: f64 = 1.0,
     window: Window = .Boxcar,
     detrend: Detrend = .Constant,
     scaling: Scaling = .Density,
     axis: usize? = .None,
 ) -> (Array[f64], Array[f64]):
+    x := &x.to_array()
     n := x.shape()[resolve_axis(x, axis)]
     welch(x, fs, window, n, .Some(0), detrend, scaling, axis)
 
 ## The analytic signal `x + i·H{x}` along `axis`, by zeroing the
 ## negative frequencies (SciPy's `hilbert`). Its magnitude is the
 ## envelope.
-pub fn hilbert[T < Real](x: &Array[T], axis: usize? = .None) -> Array[Complex[T]]:
+pub fn hilbert[T < Real, X < ArrayLike[T]](x: &X, axis: usize? = .None) -> Array[Complex[T]]:
+    x := &x.to_array()
     at := resolve_axis(x, axis)
     n := x.shape()[at]
     require("a nonempty signal"):
@@ -96,7 +99,12 @@ pub fn hilbert[T < Real](x: &Array[T], axis: usize? = .None) -> Array[Complex[T]
 
 ## `x` less its mean or least-squares line along `axis` (SciPy's
 ## `detrend`).
-pub fn detrend[T < Real](x: &Array[T], kind: Detrend = .Linear, axis: usize? = .None) -> Array[T]:
+pub fn detrend[T < Real, X < ArrayLike[T]](
+    x: &X,
+    kind: Detrend = .Linear,
+    axis: usize? = .None,
+) -> Array[T]:
+    x := &x.to_array()
     along(
         x,
         axis,

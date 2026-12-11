@@ -6,6 +6,7 @@ use dep.ndarray.{Array, IntoArray}
 use pkg.{
     SosFilter,
     butter,
+    convolve,
     lfilter,
     lfilter_with,
     lfilter_zi,
@@ -73,3 +74,15 @@ it("resample and resample_poly run along the first axis by default, as SciPy's")
     assert_equal(resample(&x, 16).shape(), [16, 3])
     assert_equal(resample_poly(&x, 3, 2).shape(), [12, 3])
     assert_equal(resample(&x, 6, axis=1).shape(), [8, 6])
+
+it("inputs take a list or a number as well as an Array, as SciPy's take array_like"):
+    x := [1.0, 0.0, 0.0, 0.0, 0.0]
+    from_lists := lfilter(&[1.0], &[1.0, -0.5], &x)
+    let xa: Array[f64] = x.into()
+    from_arrays := lfilter(&Array::vector([1.0]), &Array::vector([1.0, -0.5]), &xa)
+    assert(from_lists.to_list() == from_arrays.to_list())
+    assert(from_lists.to_list() == [1.0, 0.5, 0.25, 0.125, 0.0625])
+    sos := butter(2, .Lowpass(100.0), 1000.0).to_sos()
+    assert(sosfilt(&sos, &x).to_list() == sosfilt(&sos, &xa).to_list())
+    assert_equal(convolve(&[1.0, 2.0], &[1.0, 1.0]).to_list(), [1.0, 3.0, 2.0])
+    assert_equal(sos.response(&[0.0, 50.0], fs=1000.0).shape(), [2])

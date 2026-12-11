@@ -5,7 +5,7 @@
 
 use dep.complex.{Complex, Real}
 use dep.fft.{Planner, next_fast_len, zeros}
-use dep.ndarray.{Array, IntoArray}
+use dep.ndarray.{Array, ArrayLike, IntoArray}
 use std.contract.require
 
 ## Which part of the full output to keep, as SciPy's `mode`.
@@ -32,30 +32,40 @@ pub enum Method:
 ## The convolution `(a ∗ b)[k] = Σ a[j]·b[k − j]` of two one-axis
 ## arrays (SciPy's `convolve`, 1-D only). With an empty input the result
 ## is empty.
-pub fn convolve[T < Real](
-    a: &Array[T],
-    b: &Array[T],
+pub fn convolve[T < Real, A < ArrayLike[T], B < ArrayLike[T]](
+    a: &A,
+    b: &B,
     mode: Mode = .Full,
     method: Method = .Auto,
 ) -> Array[T]:
+    a := &a.to_array()
+    b := &b.to_array()
     let (x, y) = one_axis(a, b)
     Array::vector(convolve_list(&x, &y, mode, method))
 
 ## The cross-correlation `Σ a[k + j]·b[j]` of two one-axis arrays over
 ## lags from `−(len(b) − 1)` to `len(a) − 1` (SciPy's `correlate`, real
 ## inputs, 1-D only).
-pub fn correlate[T < Real](
-    a: &Array[T],
-    b: &Array[T],
+pub fn correlate[T < Real, A < ArrayLike[T], B < ArrayLike[T]](
+    a: &A,
+    b: &B,
     mode: Mode = .Full,
     method: Method = .Auto,
 ) -> Array[T]:
+    a := &a.to_array()
+    b := &b.to_array()
     let (x, y) = one_axis(a, b)
     reversed := [for k in 0..y.len() => y[y.len() - 1 - k]]
     Array::vector(convolve_list(&x, &reversed, mode, method))
 
 ## `convolve` with `Method.Fft` (SciPy's `fftconvolve`, 1-D only).
-pub fn fftconvolve[T < Real](a: &Array[T], b: &Array[T], mode: Mode = .Full) -> Array[T]:
+pub fn fftconvolve[T < Real, A < ArrayLike[T], B < ArrayLike[T]](
+    a: &A,
+    b: &B,
+    mode: Mode = .Full,
+) -> Array[T]:
+    a := &a.to_array()
+    b := &b.to_array()
     convolve(a, b, mode, .Fft)
 
 fn one_axis[T](a: &Array[T], b: &Array[T]) -> (List[T], List[T]):
