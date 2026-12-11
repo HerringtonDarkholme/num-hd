@@ -1,7 +1,10 @@
 # Properties: jump-ahead agrees with stepping, draws stay in range,
-# sampling without replacement is distinct, and every distribution's
-# sample mean sits within five standard errors of its true mean.
+# sampling without replacement is distinct, shuffling moves whole rows of
+# any layout, the `_n` draws are the scalar draws, and every
+# distribution's sample mean sits within five standard errors of its true
+# mean.
 
+use dep.ndarray.{Array, IntoArray}
 use pkg.{BitGenerator, Generator, Pcg64, Pcg64Dxsm, default_rng}
 use std.cmp.min
 use std.testing.{Choices, it_prop_with}
@@ -61,15 +64,107 @@ it_prop_with("choice without replacement is distinct; shuffle permutes", gen=pop
     picks := g.choice(n, size, false, shuffle)
     assert_equal(picks.len(), size)
     let mut seen = [for _ in 0..n => false]
-    for p in picks:
+    for p in picks.to_list():
         assert(p < n && !seen[p], reason="index $p repeated or out of range")
         seen[p] = true
     perm := g.permutation(n)
     let mut hit = [for _ in 0..n => 0]
-    for p in perm:
+    for p in perm.to_list():
         hit[p] += 1
     for h in hit:
         assert_equal(h, 1)
+)
+
+fn grid(c: &mut Choices) -> (u64, usize, usize, bool):
+    (c.int(0u64..=0xffff_ffff), c.int(0usize..=12), c.int(0usize..=5), c.bool())
+
+it_prop_with("shuffle moves whole rows, in permutation's order, for any layout", gen=grid, cases=300, prop=fn!(
+    input: (u64, usize, usize, bool),
+):
+    let (seed, rows, cols, transposed) = input
+    # Element (i, j) is i·cols + j: each row is told apart by its values.
+    values := [for i in 0..rows for j in 0..cols => i * cols + j]
+    let mut x = if transposed:
+        Array::from_list([for j in 0..cols for i in 0..rows => i * cols + j], [cols, rows])
+            .transpose()
+    else:
+        Array::from_list(values, [rows, cols])
+    let mut g = default_rng(seed)
+    g.shuffle(&mut x)
+    assert_equal(x.shape(), [rows, cols])
+    let mut h = default_rng(seed)
+    if cols == 0:
+        # An empty array draws nothing.
+        assert_equal(g.next_u64(), h.next_u64())
+        return
+    # The rows land where a permutation of 0..rows sends them, from the
+    # same draws, so the rows as a multiset are unchanged.
+    perm := h.permutation(rows)
+    for i in 0..rows:
+        for j in 0..cols:
+            assert_equal(x[(i, j)], perm[i] * cols + j)
+    assert_equal(g.next_u64(), h.next_u64())
+)
+
+fn counts(c: &mut Choices) -> (u64, usize):
+    (c.int(0u64..=0xffff_ffff), c.int(0usize..=300))
+
+it_prop_with("each _n draw is n scalar draws and leaves the stream there", gen=counts, cases=100, prop=fn!(
+    input: (u64, usize),
+):
+    let (seed, n) = input
+    let mut g = default_rng(seed)
+    let mut h = default_rng(seed)
+    want := [
+        [for _ in 0..n => h.random()]...,
+        [for _ in 0..n => h.uniform(-2.0, 3.0)]...,
+        [for _ in 0..n => h.standard_normal()]...,
+        [for _ in 0..n => h.normal(1.0, 0.5)]...,
+        [for _ in 0..n => h.standard_exponential()]...,
+        [for _ in 0..n => h.exponential(4.0)]...,
+    ]
+    let mut got: List[f64] = []
+    for a in [
+        g.random_n(n),
+        g.uniform_n(n, -2.0, 3.0),
+        g.standard_normal_n(n),
+        g.normal_n(n, 1.0, 0.5),
+        g.standard_exponential_n(n),
+        g.exponential_n(n, 4.0),
+    ]:
+        assert_equal(a.shape(), [n])
+        for v in a.to_list():
+            got.push(v)
+    assert_equal([for v in got => v.to_bits()], [for v in want => v.to_bits()])
+    ints := g.integers_n(n, -5, 1000000, true)
+    assert_equal(ints.to_list(), [for _ in 0..n => h.integers(-5, 1000000, true)])
+    assert_equal(g.next_u64(), h.next_u64())
+)
+
+fn weights(c: &mut Choices) -> (u64, usize):
+    (c.int(0u64..=0xffff_ffff), c.int(1usize..=8))
+
+it_prop_with("a strided view of weights draws what its contiguous copy draws", gen=weights, cases=200, prop=fn!(
+    input: (u64, usize),
+):
+    let (seed, k) = input
+    let mut w = default_rng(seed)
+    # Column 1 of a k × 2 array: a view with stride 2.
+    raw := Array::from_list([for _ in 0..2 * k => 0.05 + w.random()], [k, 2])
+    view := raw.index_axis(1, 1)
+    copy := view.to_standard()
+    total := copy.sum()
+    # Probabilities in column 1 of another k × 2 array, also strided.
+    p := Array::from_list([for v in copy.to_list() for x in [9.0, v / total] => x], [k, 2])
+        .index_axis(1, 1)
+    pc := p.to_standard()
+    assert(!p.is_standard_layout() || k == 1)
+    let mut g = default_rng(seed)
+    let mut h = default_rng(seed)
+    assert_equal(g.dirichlet(&view).to_list(), h.dirichlet(&copy).to_list())
+    assert_equal(g.multinomial(50, &p).to_list(), h.multinomial(50, &pc).to_list())
+    assert_equal(g.choice_weighted(&p, 7).to_list(), h.choice_weighted(&pc, 7).to_list())
+    assert_equal(g.next_u64(), h.next_u64())
 )
 
 # The mean of `n` draws is within five standard errors of `mean`.
@@ -185,9 +280,9 @@ it("sample means match the distributions' means"):
         (-0.6 * (0.6 + 0.4.ln()) / (0.16 * 0.4.ln() * 0.4.ln())).sqrt(),
     )
     for _ in 0..200:
-        counts := g.multinomial(30, &[0.2, 0.5, 0.3])
+        counts := g.multinomial(30, &[0.2, 0.5, 0.3].into())
         assert_equal(counts[0] + counts[1] + counts[2], i64(30))
-        d := g.dirichlet(&[0.3, 2.0, 0.05])
+        d := g.dirichlet(&[0.3, 2.0, 0.05].into())
         assert((d[0] + d[1] + d[2] - 1.0).abs() < 1.0e-12)
 
 it("spawned children are reproducible, distinct, and new on each call"):

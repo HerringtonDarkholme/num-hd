@@ -108,29 +108,55 @@ it("count, sum, mean, minimum and maximum equal SciPy's"):
             let index: Regions = match kind:
                 "all" => .All
                 "one" => .Label(i32(field(&q, "index").as_i64().unwrap()))
-                _ => .Labels([for v in ints(field(&q, "index")) => i32(v)])
+                _ => .Labels(Array::vector([for v in ints(field(&q, "index")) => i32(v)]))
             what := "$name, index $kind ${debug(field(&q, "index"))}"
             want_count := sizes(field(&q, "count"))
-            assert(count(&values, &labels, &index) == want_count, reason="$what: count")
-            assert(
-                same(&sum(&values, &labels, &index), &floats(field(&q, "sum"))),
-                reason="$what: sum ${debug(sum(&values, &labels, &index))}",
-            )
-            assert(
-                same(&mean(&values, &labels, &index), &floats(field(&q, "mean"))),
-                reason="$what: mean ${debug(mean(&values, &labels, &index))}",
-            )
+            assert(count(&values, &labels, &index).to_list() == want_count, reason="$what: count")
+            sums := sum(&values, &labels, &index).to_list()
+            assert(same(&sums, &floats(field(&q, "sum"))), reason="$what: sum ${debug(sums)}")
+            means := mean(&values, &labels, &index).to_list()
+            assert(same(&means, &floats(field(&q, "mean"))), reason="$what: mean ${debug(means)}")
             # SciPy raises for the extremes of an empty region with a
             # scalar index, and so does `require` here.
             if !field(&q, "minimum").is_null():
+                mins := minimum(&values, &labels, &index).to_list()
                 assert(
-                    same(&minimum(&values, &labels, &index), &floats(field(&q, "minimum"))),
-                    reason="$what: minimum ${debug(minimum(&values, &labels, &index))}",
+                    same(&mins, &floats(field(&q, "minimum"))),
+                    reason="$what: minimum ${debug(mins)}",
                 )
+                maxs := maximum(&values, &labels, &index).to_list()
                 assert(
-                    same(&maximum(&values, &labels, &index), &floats(field(&q, "maximum"))),
-                    reason="$what: maximum ${debug(maximum(&values, &labels, &index))}",
+                    same(&maxs, &floats(field(&q, "maximum"))),
+                    reason="$what: maximum ${debug(maxs)}",
                 )
+
+# SciPy 1.18.1:
+#   img = np.arange(12.0).reshape(3, 4)
+#   lbl = np.array([[1, 2, 3, 4], [1, 2, 3, 4], [0, 0, 5, 5]])
+#   f(img, lbl, index=np.array([[1, 9], [3, 4]]))
+# returns a (2, 2) array for sum_labels, mean, minimum and maximum. A 0-d
+# index gives a 0-d result from minimum and maximum (sum_labels and mean
+# raise TypeError there).
+it("an index array's shape is the result's, as SciPy's"):
+    img := Array::from_list([for k in 0..12 => f64(k)], [3, 4])
+    lbl := Array::from_list([1, 2, 3, 4, 1, 2, 3, 4, 0, 0, 5, 5], [3, 4])
+    let index: Regions = .Labels(Array::from_list([1, 9, 3, 4], [2, 2]))
+    c := count(&img, &lbl, &index)
+    s := sum(&img, &lbl, &index)
+    m := mean(&img, &lbl, &index)
+    lo := minimum(&img, &lbl, &index)
+    hi := maximum(&img, &lbl, &index)
+    for a in [&s, &m, &lo, &hi]:
+        assert(a.shape() == [2, 2])
+    assert(c.shape() == [2, 2] && c.to_list() == [2, 0, 2, 2])
+    assert(s.to_list() == [4.0, 0.0, 8.0, 10.0])
+    ms := m.to_list()
+    assert(ms[0] == 2.0 && ms[1].is_nan() && ms[2] == 4.0 && ms[3] == 5.0)
+    assert(lo.to_list() == [0.0, 0.0, 2.0, 3.0] && hi.to_list() == [4.0, 0.0, 6.0, 7.0])
+    let one: Regions = .Labels(Array::scalar(2))
+    at := minimum(&img, &lbl, &one)
+    assert(at.ndim() == 0 && at.to_list() == [1.0])
+    assert(maximum(&img, &lbl, &.Labels(Array::scalar(9))).to_list() == [0.0])
 
 it("generate_binary_structure is SciPy's"):
     assert(

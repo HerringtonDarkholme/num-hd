@@ -3,7 +3,9 @@
 # connectivity merges cross components and never splits them. The
 # measurements equal direct loops (integer values, so every sum is exact),
 # a single label equals a one-label list, and spreading the labels apart
-# (the map path instead of the dense table) changes nothing.
+# (the map path instead of the dense table) changes nothing. Transposed
+# inputs measure as their contiguous copies, and an index array's shape
+# is the result's.
 
 use dep.ndarray.{Array}
 use pkg.{
@@ -168,12 +170,12 @@ it_prop_with("measurements equal direct loops for any index", gen=regions, cases
     values := Array::from_list(xs, dims)
     labels := Array::from_list(ls, dims)
     wanted := [-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 1, -2]
-    let index: Regions = .Labels(wanted)
-    counts := count(&values, &labels, &index)
-    sums := sum(&values, &labels, &index)
-    means := mean(&values, &labels, &index)
-    mins := minimum(&values, &labels, &index)
-    maxs := maximum(&values, &labels, &index)
+    let index: Regions = .Labels(Array::vector(wanted))
+    counts := count(&values, &labels, &index).to_list()
+    sums := sum(&values, &labels, &index).to_list()
+    means := mean(&values, &labels, &index).to_list()
+    mins := minimum(&values, &labels, &index).to_list()
+    maxs := maximum(&values, &labels, &index).to_list()
     let all_count: usize = 0
     let all_sum = 0.0
     for j in 0..wanted.len():
@@ -196,18 +198,133 @@ it_prop_with("measurements equal direct loops for any index", gen=regions, cases
         else:
             assert(means[j] == s / f64(n))
             let one: Regions = .Label(l)
-            assert(count(&values, &labels, &one) == [n] && sum(&values, &labels, &one) == [s])
-            assert(mean(&values, &labels, &one) == [means[j]])
             assert(
-                minimum(&values, &labels, &one) == [lo] && maximum(&values, &labels, &one) == [hi],
+                count(&values, &labels, &one).to_list() == [n]
+                && sum(&values, &labels, &one).to_list() == [s],
+            )
+            assert(mean(&values, &labels, &one).to_list() == [means[j]])
+            assert(
+                minimum(&values, &labels, &one).to_list() == [lo]
+                && maximum(&values, &labels, &one).to_list() == [hi],
             )
         if l > 0 && j < 9:
             all_count += n
             all_sum += s
-    assert(count(&values, &labels) == [all_count] && sum(&values, &labels) == [all_sum])
+    assert(
+        count(&values, &labels).to_list() == [all_count]
+        && sum(&values, &labels).to_list() == [all_sum],
+    )
     # Labels a hundred thousand apart take the map path; the numbers stay.
     far := Array::from_list([for l in ls => spread(l)], dims)
-    let far_index: Regions = .Labels([for l in wanted => spread(l)])
-    assert(count(&values, &far, &far_index) == counts && sum(&values, &far, &far_index) == sums)
-    assert(minimum(&values, &far, &far_index) == mins && maximum(&values, &far, &far_index) == maxs)
+    let far_index: Regions = .Labels(Array::vector([for l in wanted => spread(l)]))
+    assert(
+        count(&values, &far, &far_index).to_list() == counts
+        && sum(&values, &far, &far_index).to_list() == sums,
+    )
+    assert(
+        minimum(&values, &far, &far_index).to_list() == mins
+        && maximum(&values, &far, &far_index).to_list() == maxs,
+    )
+)
+
+# Bit-for-bit equality; any NaN matches any NaN.
+fn same(got: &Array[f64], want: &Array[f64]) -> bool:
+    a := got.to_list()
+    b := want.to_list()
+    if got.shape() != want.shape():
+        return false
+    for i in 0..a.len():
+        if !((a[i].is_nan() && b[i].is_nan()) || a[i].to_bits() == b[i].to_bits()):
+            return false
+    true
+
+# Every measurement of `values` and `labels` over `index`, one array each:
+# count, then sum, mean, minimum and maximum. The extremes are left out
+# for an empty single region, where they are a `require` failure.
+fn measure_all(
+    values: &Array[f64],
+    labels: &Array[i32],
+    index: &Regions,
+) -> (Array[usize], List[Array[f64]]):
+    counts := count(values, labels, index)
+    let mut out = [sum(values, labels, index), mean(values, labels, index)]
+    single := match index:
+        .Labels(_) => false
+        _ => true
+    if !single || counts[0] > 0:
+        out.push(minimum(values, labels, index))
+        out.push(maximum(values, labels, index))
+    (counts, out)
+
+fn agree(a: &(Array[usize], List[Array[f64]]), b: &(Array[usize], List[Array[f64]])) -> bool:
+    let (ca, fa) = *a
+    let (cb, fb) = *b
+    if ca.shape() != cb.shape() || ca.to_list() != cb.to_list():
+        return false
+    if fa.len() != fb.len():
+        return false
+    for k in 0..fa.len():
+        if !same(&fa[k], &fb[k]):
+            return false
+    true
+
+# Fractional values in −20..20 (so the order of a sum shows in its bits),
+# labels in −1..4, on a 2-D or 3-D shape.
+fn layouts(c: &mut Choices) -> (List[usize], List[f64], List[i32]):
+    rank := c.int(2usize..=3)
+    dims := [for _ in 0..rank => c.int(1usize..=7)]
+    n := product(&dims)
+    u := stream(u64(c.int(0..=1000000)), 2 * n)
+    (dims, [for k in 0..n => u[k] * 40.0 - 20.0], [for k in 0..n => i32(u[n + k] * 6.0) - 1])
+
+it_prop_with("transposed input and labels measure as their contiguous copies", gen=layouts, cases=300, prop=fn!(
+    input: (List[usize], List[f64], List[i32]),
+):
+    let (dims, xs, ls) = input
+    values := Array::from_list(xs, dims).transpose()
+    labels := Array::from_list(ls, dims).transpose()
+    assert(dims[0] == 1 || dims[1] == 1 || !values.is_standard_layout())
+    copy_values := values.to_standard()
+    copy_labels := labels.to_standard()
+    # A transposed 2-D index, too: the result takes its shape.
+    grid := Array::from_list([-1, 0, 1, 2, 3, 4], [2, 3]).transpose()
+    for index in [
+        Regions.All,
+        Regions.Label(1),
+        Regions.Label(3),
+        Regions.Labels(Array::vector([4, 0, 1, 7, 1])),
+        Regions.Labels(grid),
+    ]:
+        got := measure_all(&values, &labels, &index)
+        want := measure_all(&copy_values, &copy_labels, &index)
+        assert(agree(&got, &want), reason="a view and its copy differ")
+        # Mixing a view with a copy changes nothing either.
+        mixed := measure_all(&values, &copy_labels, &index)
+        assert(agree(&mixed, &want), reason="view values, copied labels differ")
+)
+
+it_prop_with("a 2-D index gives a result of its shape, element by element", gen=regions, cases=300, prop=fn!(
+    input: (List[usize], List[f64], List[i32]),
+):
+    let (dims, xs, ls) = input
+    values := Array::from_list(xs, dims)
+    labels := Array::from_list(ls, dims)
+    flat := [3, -2, 0, 1, 9, 1, 2, 4]
+    let grid: Regions = .Labels(Array::from_list(flat, [2, 4]))
+    let line: Regions = .Labels(Array::vector(flat))
+    let (gc, gf) = measure_all(&values, &labels, &grid)
+    let (lc, lf) = measure_all(&values, &labels, &line)
+    assert(gc.shape() == [2, 4] && gc.to_list() == lc.to_list())
+    for k in 0..gf.len():
+        assert(gf[k].shape() == [2, 4])
+        assert(same(&gf[k].reshape([8]), &lf[k]))
+    # Each element is that label measured alone.
+    for i in 0..2:
+        for j in 0..4:
+            let alone: Regions = .Labels(Array::vector([flat[4 * i + j]]))
+            let (ac, af) = measure_all(&values, &labels, &alone)
+            assert(gc.get(&[i, j]) == ac[0], reason="count at ($i, $j)")
+            for k in 0..gf.len():
+                one := Array::scalar(gf[k].get(&[i, j]))
+                assert(same(&one, &af[k].reshape([])), reason="measurement $k at ($i, $j)")
 )

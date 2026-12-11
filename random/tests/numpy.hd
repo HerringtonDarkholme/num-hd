@@ -2,7 +2,7 @@
 # reference/random_fixtures.py from NumPy 2.5.5. Integers must be equal;
 # floats within a few ulps, since libm functions may round differently.
 
-use dep.ndarray.{Array}
+use dep.ndarray.{Array, IntoArray}
 use pkg.{BitGenerator, Generator, Pcg64, Pcg64Dxsm, SeedSequence, default_rng}
 use std.encoding.json.{Json, parse}
 use std.fs.{FsRead, read_text}
@@ -200,12 +200,12 @@ it("every scalar distribution draws NumPy's values"):
 # exactly the scalar draws one after another.
 fn draw_n(g: &mut Generator[Pcg64], name: string, a: &List[Json], n: usize) -> List[f64]?:
     match name:
-        "random" => .Some(g.random_n(n))
-        "uniform" => .Some(g.uniform_n(n, low=num(a[0]), high=num(a[1])))
-        "standard_normal" => .Some(g.standard_normal_n(n))
-        "normal" => .Some(g.normal_n(n, loc=num(a[0]), scale=num(a[1])))
-        "standard_exponential" => .Some(g.standard_exponential_n(n))
-        "exponential" => .Some(g.exponential_n(n, scale=num(a[0])))
+        "random" => .Some(g.random_n(n).to_list())
+        "uniform" => .Some(g.uniform_n(n, low=num(a[0]), high=num(a[1])).to_list())
+        "standard_normal" => .Some(g.standard_normal_n(n).to_list())
+        "normal" => .Some(g.normal_n(n, loc=num(a[0]), scale=num(a[1])).to_list())
+        "standard_exponential" => .Some(g.standard_exponential_n(n).to_list())
+        "exponential" => .Some(g.exponential_n(n, scale=num(a[0])).to_list())
         _ => .None
 
 it("the _n draws equal NumPy's sized calls and the scalar draws in a row"):
@@ -227,6 +227,7 @@ it("the _n draws equal NumPy's sized calls and the scalar draws in a row"):
                 int(args[1]),
                 endpoint=args[2].as_i64().unwrap() == 1,
             )
+                .to_list()
             assert(got == ints(field(&c, "values")), reason="$what")
             assert(
                 got == [for _ in 0..n => draw_int(&mut h, name, &args)],
@@ -256,20 +257,24 @@ it("bytes, multinomial, dirichlet, multivariate normal"):
     m := field(&all, "multi")
     let mut g1 = default_rng(seed)
     for row in list(field(&m, "multinomial_small")):
-        assert_equal(g1.multinomial(20, &[0.2, 0.3, 0.5]), ints(row))
+        assert_equal(g1.multinomial(20, &[0.2, 0.3, 0.5].into()).to_list(), ints(row))
     let mut g2 = default_rng(seed)
     for row in list(field(&m, "multinomial_big")):
-        assert_equal(g2.multinomial(1000, &[for _ in 0..10 => 0.1]), ints(row))
+        assert_equal(g2.multinomial(1000, &[for _ in 0..10 => 0.1].into()).to_list(), ints(row))
     let mut g3 = default_rng(seed)
     for row in list(field(&m, "dirichlet")):
-        assert_floats(&g3.dirichlet(&[0.5, 1.0, 2.0]), &floats(row), "dirichlet")
+        assert_floats(&g3.dirichlet(&[0.5, 1.0, 2.0].into()).to_list(), &floats(row), "dirichlet")
     let mut g4 = default_rng(seed)
     for row in list(field(&m, "dirichlet_small")):
-        assert_floats(&g4.dirichlet(&[0.05, 0.02, 0.08]), &floats(row), "dirichlet small")
+        assert_floats(
+            &g4.dirichlet(&[0.05, 0.02, 0.08].into()).to_list(),
+            &floats(row),
+            "dirichlet small",
+        )
     cov := Array::from_list(floats(field(&m, "mvn_cov")), [3, 3])
     let mut g5 = default_rng(seed)
     for row in list(field(&m, "mvn")):
-        got := g5.multivariate_normal(&[1.0, 2.0, 3.0], &cov).unwrap()
+        got := g5.multivariate_normal(&[1.0, 2.0, 3.0].into(), &cov).unwrap().to_list()
         want := floats(row)
         for i in 0..3:
             assert(
@@ -281,9 +286,9 @@ it("shuffle, permutation and choice"):
     all := fixtures!()
     seed := seed!()
     p := field(&all, "perm")
-    as_ints := fn(v: List[usize]) -> List[i64]: [for x in v => i64(x)]
+    as_ints := fn(v: Array[usize]) -> List[i64]: [for x in v.to_list() => i64(x)]
     let mut g = default_rng(seed)
-    let mut x = [for i in 0..20 => i]
+    let mut x = Array::vector([for i in 0..20 => i])
     g.shuffle(&mut x)
     assert_equal(as_ints(x), ints(field(&p, "shuffle20")))
     let mut g1 = default_rng(seed)
@@ -298,7 +303,7 @@ it("shuffle, permutation and choice"):
     assert_equal(as_ints(g5.choice(20000, 1000, false)), ints(field(&p, "choice_big")))
     let mut g6 = default_rng(seed)
     assert_equal(as_ints(g6.choice(50, 50, false)), ints(field(&p, "choice_all")))
-    w := floats(field(&p, "weights"))
+    w := Array::vector(floats(field(&p, "weights")))
     let mut g7 = default_rng(seed)
     assert_equal(as_ints(g7.choice_weighted(&w, 40)), ints(field(&p, "weighted_replace")))
     let mut g8 = default_rng(seed)

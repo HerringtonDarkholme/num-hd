@@ -142,15 +142,16 @@ impl[B < BitGenerator] Generator[B]:
     #
     # NumPy's sized calls (`random(n)`, `uniform(low, high, n)`, ...) draw
     # one value after another exactly as n scalar calls do, so each of
-    # these equals n calls of its scalar form and NumPy's sized call.
+    # these equals n calls of its scalar form and NumPy's sized call. Each
+    # returns a one-axis array of the n draws, in order.
 
     ## `n` draws of `random()`: NumPy's `random(n)`.
-    pub fn random_n(&mut self, n: usize) -> List[f64]:
-        [for _ in 0..n => self.random()]
+    pub fn random_n(&mut self, n: usize) -> Array[f64]:
+        Array::vector([for _ in 0..n => self.random()])
 
     ## `n` draws of `uniform(low, high)`: NumPy's `uniform(low, high, n)`.
-    pub fn uniform_n(&mut self, n: usize, low: f64 = 0.0, high: f64 = 1.0) -> List[f64]:
-        [for _ in 0..n => self.uniform(low, high)]
+    pub fn uniform_n(&mut self, n: usize, low: f64 = 0.0, high: f64 = 1.0) -> Array[f64]:
+        Array::vector([for _ in 0..n => self.uniform(low, high)])
 
     ## `n` draws of `integers(low, high, endpoint)`: NumPy's
     ## `integers(low, high, n, endpoint=endpoint)`.
@@ -160,25 +161,25 @@ impl[B < BitGenerator] Generator[B]:
         low: i64,
         high: i64,
         endpoint: bool = false,
-    ) -> List[i64]:
-        [for _ in 0..n => self.integers(low, high, endpoint)]
+    ) -> Array[i64]:
+        Array::vector([for _ in 0..n => self.integers(low, high, endpoint)])
 
     ## `n` draws of `standard_normal()`: NumPy's `standard_normal(n)`.
-    pub fn standard_normal_n(&mut self, n: usize) -> List[f64]:
-        [for _ in 0..n => self.standard_normal()]
+    pub fn standard_normal_n(&mut self, n: usize) -> Array[f64]:
+        Array::vector([for _ in 0..n => self.standard_normal()])
 
     ## `n` draws of `normal(loc, scale)`: NumPy's `normal(loc, scale, n)`.
-    pub fn normal_n(&mut self, n: usize, loc: f64 = 0.0, scale: f64 = 1.0) -> List[f64]:
-        [for _ in 0..n => self.normal(loc, scale)]
+    pub fn normal_n(&mut self, n: usize, loc: f64 = 0.0, scale: f64 = 1.0) -> Array[f64]:
+        Array::vector([for _ in 0..n => self.normal(loc, scale)])
 
     ## `n` draws of `standard_exponential()`: NumPy's
     ## `standard_exponential(n)`.
-    pub fn standard_exponential_n(&mut self, n: usize) -> List[f64]:
-        [for _ in 0..n => self.standard_exponential()]
+    pub fn standard_exponential_n(&mut self, n: usize) -> Array[f64]:
+        Array::vector([for _ in 0..n => self.standard_exponential()])
 
     ## `n` draws of `exponential(scale)`: NumPy's `exponential(scale, n)`.
-    pub fn exponential_n(&mut self, n: usize, scale: f64 = 1.0) -> List[f64]:
-        [for _ in 0..n => self.exponential(scale)]
+    pub fn exponential_n(&mut self, n: usize, scale: f64 = 1.0) -> Array[f64]:
+        Array::vector([for _ in 0..n => self.exponential(scale)])
 
     # ---- normal and exponential, by ziggurat ----
 
@@ -783,10 +784,15 @@ impl[B < BitGenerator] Generator[B]:
 
     # ---- multivariate ----
 
-    ## Counts of `n` trials over outcomes with probabilities `pvals`
-    ## (`multinomial(n, pvals)`): a chain of binomials. The last
-    ## probability is implied by the others.
-    pub fn multinomial(&mut self, n: i64, pvals: &List[f64]) -> List[i64]:
+    ## Counts of `n` trials over outcomes with probabilities `pvals`, a
+    ## one-axis array (`multinomial(n, pvals)`): a chain of binomials. The
+    ## last probability is implied by the others.
+    pub fn multinomial(&mut self, n: i64, pvals: &Array[f64]) -> Array[i64]:
+        require("pvals has one axis"):
+            pvals.ndim() == 1
+        Array::vector(self.multinomial_list(n, &pvals.to_list()))
+
+    fn multinomial_list(&mut self, n: i64, pvals: &List[f64]) -> List[i64]:
         d := pvals.len()
         require("n ≥ 0 and at least one outcome"):
             n >= 0 && d >= 1
@@ -811,9 +817,15 @@ impl[B < BitGenerator] Generator[B]:
             out[d - 1] = dn
         out
 
-    ## A point on the simplex with concentrations `alpha` (`dirichlet`):
-    ## normalized gammas, or stick-breaking betas when every α < 0.1.
-    pub fn dirichlet(&mut self, alpha: &List[f64]) -> List[f64]:
+    ## A point on the simplex with concentrations `alpha`, a one-axis
+    ## array (`dirichlet`): normalized gammas, or stick-breaking betas when
+    ## every α < 0.1.
+    pub fn dirichlet(&mut self, alpha: &Array[f64]) -> Array[f64]:
+        require("alpha has one axis"):
+            alpha.ndim() == 1
+        Array::vector(self.dirichlet_list(&alpha.to_list()))
+
+    fn dirichlet_list(&mut self, alpha: &List[f64]) -> List[f64]:
         k := alpha.len()
         for a in alpha:
             require("alpha ≥ 0"):
@@ -849,48 +861,67 @@ impl[B < BitGenerator] Generator[B]:
 
     ## A draw from the normal with this mean and covariance, through the
     ## Cholesky factor: `multivariate_normal(mean, cov,
-    ## method='cholesky')`, `cov` an n × n array of two axes. Fails when
-    ## `cov` is not positive definite.
+    ## method='cholesky')`, `mean` of one axis (length n) and `cov` an
+    ## n × n array of two axes. Fails when `cov` is not positive definite.
     pub fn multivariate_normal(
         &mut self,
-        mean: &List[f64],
+        mean: &Array[f64],
         cov: &Array[f64],
-    ) -> Result[List[f64], LinalgError]:
+    ) -> Result[Array[f64], LinalgError]:
+        require("mean has one axis"):
+            mean.ndim() == 1
         n := mean.len()
         require("cov is n×n for a mean of length n"):
             cov.shape() == [n, n]
         l := cholesky(cov)?.to_list()
+        m := mean.to_list()
         z := [for _ in 0..n => self.standard_normal()]
-        .Ok([for i in 0..n => mean[i] + dot_row(&l, i, &z)])
+        .Ok(Array::vector([for i in 0..n => m[i] + dot_row(&l, i, &z)]))
 
     # ---- permutations and sampling ----
 
-    ## Shuffles `x` in place by Fisher–Yates from the end (`shuffle`).
-    pub fn shuffle[T](&mut self, x: &mut List[T]) -> void:
-        let i = x.len()
+    ## Shuffles `x` in place along its first axis by Fisher–Yates from the
+    ## end (`shuffle(x)`): the rows of a two-axis array move as wholes.
+    ## Any layout; a view is first copied into a buffer of its own. An
+    ## empty array draws nothing, as in NumPy.
+    pub fn shuffle[T](&mut self, x: &mut Array[T]) -> void:
+        require("x has at least one axis"):
+            x.ndim() >= 1
+        size := x.len()
+        if size == 0:
+            return
+        rows := x.shape()[0]
+        width := size / rows
+        data := x.as_list_mut()
+        let i = rows
         while i > 1:
             i -= 1
             j := usize(self.interval(u64(i)))
-            t := x[j]
-            x[j] = x[i]
-            x[i] = t
+            if j != i:
+                for k in 0..width:
+                    t := data[j * width + k]
+                    data[j * width + k] = data[i * width + k]
+                    data[i * width + k] = t
 
-    ## 0..n in random order (`permutation(n)`).
-    pub fn permutation(&mut self, n: usize) -> List[usize]:
-        let mut out = [for i in 0..n => i]
+    ## 0..n in random order, as a one-axis array (`permutation(n)`).
+    pub fn permutation(&mut self, n: usize) -> Array[usize]:
+        let mut out = Array::vector([for i in 0..n => i])
         self.shuffle(&mut out)
         out
 
-    ## `size` indices into a population of `n` (`choice(n, size,
-    ## replace, shuffle=shuffle)`). Without replacement they are distinct;
-    ## with `shuffle = false` their order is not random.
+    ## `size` indices into a population of `n`, as a one-axis array
+    ## (`choice(n, size, replace, shuffle=shuffle)`). Without replacement
+    ## they are distinct; with `shuffle = false` their order is not random.
     pub fn choice(
         &mut self,
         n: usize,
         size: usize,
         replace: bool = true,
         shuffle: bool = true,
-    ) -> List[usize]:
+    ) -> Array[usize]:
+        Array::vector(self.choice_list(n, size, replace, shuffle))
+
+    fn choice_list(&mut self, n: usize, size: usize, replace: bool, shuffle: bool) -> List[usize]:
         require("a nonempty population unless nothing is drawn"):
             n > 0 || size == 0
         if replace:
@@ -948,14 +979,20 @@ impl[B < BitGenerator] Generator[B]:
                 idx[i] = t
         [for v in idx => usize(v)]
 
-    ## `size` indices drawn with probabilities `p` (`choice(len(p), size,
-    ## replace, p=p)`). Without replacement they are distinct.
+    ## `size` indices drawn with probabilities `p`, a one-axis array, as a
+    ## one-axis array (`choice(len(p), size, replace, p=p)`). Without
+    ## replacement they are distinct.
     pub fn choice_weighted(
         &mut self,
-        p: &List[f64],
+        p: &Array[f64],
         size: usize,
         replace: bool = true,
-    ) -> List[usize]:
+    ) -> Array[usize]:
+        require("p has one axis"):
+            p.ndim() == 1
+        Array::vector(self.choice_weighted_list(&p.to_list(), size, replace))
+
+    fn choice_weighted_list(&mut self, p: &List[f64], size: usize, replace: bool) -> List[usize]:
         let total = 0.0
         let positive = 0
         for v in p:

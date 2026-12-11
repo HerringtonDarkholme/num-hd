@@ -8,12 +8,18 @@
 ##
 ## ```hd
 ## use pkg.{Basis, Series}
+## use dep.ndarray.{Array, IntoArray}
 ##
-## p := Series::new(Basis.Power, [-2.0, 0.0, 1.0])
+## p := Series::new(Basis.Power, [-2.0, 0.0, 1.0].into())
 ## roots := p.roots().unwrap()
 ## assert((roots[1].re - 2.0.sqrt()).abs() < 1.0e-15)
 ## c := p.convert(Basis.Chebyshev)
-## assert_equal(c.coef(), [-1.5, 0.0, 0.5])
+## assert_equal(c.coef().to_list(), [-1.5, 0.0, 0.5])
+## # Evaluation keeps x's shape, as NumPy's `p(x)` does.
+## grid := Array::from_list([0.0, 1.0, 2.0, 3.0], [2, 2])
+## values := p.eval_array(&grid)
+## assert_equal(values.shape(), [2, 2])
+## assert_equal(values.to_list(), [-2.0, -1.0, 2.0, 7.0])
 ## ```
 
 pub use self.basis.{Basis}

@@ -4,6 +4,7 @@
 
 use dep.complex.Complex
 use dep.linalg.LinalgError
+use dep.ndarray.{Array}
 use dep.poly.{Basis, Series, from_complex_roots}
 use std.contract.require
 
@@ -194,12 +195,13 @@ fn multiply(x: &List[f64], y: &List[f64]) -> List[f64]:
 fn roots_high_first(c: &List[f64]) -> Result[List[Complex[f64]], LinalgError]:
     if c.len() <= 1:
         return .Ok([])
-    Series::new(Basis.Power, [for k in 0..c.len() => c[c.len() - 1 - k]]).roots()
+    low := Array::vector([for k in 0..c.len() => c[c.len() - 1 - k]])
+    .Ok(Series::new(Basis.Power, low).roots()?.to_list())
 
 # The real parts of the monic polynomial with these roots, highest
 # power first (NumPy's `poly`).
 fn poly_high_first(roots: &List[Complex[f64]]) -> List[f64]:
-    low := from_complex_roots(roots)
+    low := from_complex_roots(&Array::vector(*roots)).to_list()
     [for k in 0..low.len() => low[low.len() - 1 - k].re]
 
 # ---- zpk2sos, SciPy's algorithm step by step ----

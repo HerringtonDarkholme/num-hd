@@ -1,7 +1,7 @@
 # Usage, and the error a draw can return.
 
 use dep.linalg.{LinalgError}
-use dep.ndarray.{Array}
+use dep.ndarray.{Array, IntoArray}
 use pkg.{Generator, Pcg64Dxsm, SeedSequence, default_rng}
 
 it("independent streams for workers, from one seed"):
@@ -13,15 +13,23 @@ it("independent streams for workers, from one seed"):
     for w in 0..4:
         assert_equal(again[w].normal(0.0, 1.0) + again[w].normal(0.0, 1.0), sums[w])
 
-it("PCG64DXSM from a seed sequence, and a list built by a comprehension"):
+it("PCG64DXSM from a seed sequence, and many draws in one array"):
     let mut g = Generator::new(Pcg64Dxsm::new(SeedSequence::from_seeds(&[1, 2, 3])))
-    xs := [for _ in 0..1000 => g.uniform(10.0, 20.0)]
-    for x in xs:
-        assert(x >= 10.0 && x < 20.0)
+    xs := g.uniform_n(1000, 10.0, 20.0)
+    assert_equal(xs.shape(), [1000])
+    assert(xs.min() >= 10.0 && xs.max() < 20.0)
+
+it("shuffling a matrix moves its rows"):
+    let mut g = default_rng(7)
+    let mut m = Array::from_list([1, 1, 2, 2, 3, 3], [3, 2])
+    g.shuffle(&mut m)
+    for i in 0..3:
+        assert_equal(m[(i, 0)], m[(i, 1)])
+    assert_equal(m.sum(), 12)
 
 it("a covariance that is not positive definite is an error"):
     let mut g = default_rng(1)
     cov := Array::from_list([1.0, 2.0, 2.0, 1.0], [2, 2])
-    match g.multivariate_normal(&[0.0, 0.0], &cov):
+    match g.multivariate_normal(&[0.0, 0.0].into(), &cov):
         .Err(e) => assert_equal(e, LinalgError.NotPositiveDefinite)
-        .Ok(x) => assert(false, reason="got ${debug(x)}")
+        .Ok(x) => assert(false, reason="got ${debug(x.to_list())}")

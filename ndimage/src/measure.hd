@@ -1,5 +1,8 @@
 ## Statistics of the values in each labelled region: `count`, `sum`,
 ## `mean`, `minimum` and `maximum`, as `scipy.ndimage` computes them.
+## Each returns an `Array` with one element per region: shaped like the
+## index for `.Labels`, as SciPy's are, and one element for `.All` and
+## `.Label`, where SciPy returns a scalar.
 
 use dep.ndarray.{Array}
 use std.contract.require
@@ -10,51 +13,73 @@ pub enum Regions:
     All
     ## The elements with this label (a scalar `index`).
     Label(i32)
-    ## One result per label, in this order (a sequence `index`). Labels
-    ## may repeat, and a label no element has gives an empty region.
-    Labels(List[i32])
+    ## One result per label, in this order (a sequence or array `index`).
+    ## The result has this array's shape. Labels may repeat, and a label
+    ## no element has gives an empty region.
+    Labels(Array[i32])
 
 ## How many elements each region has: the divisor of `mean`. SciPy has no
-## `count`; this is `sum_labels(ones_like(input), labels, index)`.
-pub fn count(input: &Array[f64], labels: &Array[i32], index: &Regions = &.All) -> List[usize]:
+## `count`; this is `sum_labels(ones_like(input), labels, index)`, counted
+## in `usize` as SciPy's `bincount` counts in `intp`.
+pub fn count(input: &Array[f64], labels: &Array[i32], index: &Regions = &.All) -> Array[usize]:
     match index:
-        .Labels(wanted) => [for r in per_label(input, labels, &wanted) => r.count]
-        _ => [region(input, labels, index).len()]
+        .Labels(wanted) =>
+            Array::from_list(
+                [for r in per_label(input, labels, &wanted.to_list()) => r.count],
+                wanted.shape(),
+            )
+        _ => Array::vector([region(input, labels, index).len()])
 
 ## The sum of each region (SciPy's `sum_labels`). An empty region sums to
-## 0. One label (or `.All`) is summed pairwise, as NumPy's `sum` does; a
-## list of labels is summed one element at a time in row-major order from
-## +0, as SciPy's `bincount` does, so the two can differ in the last
+## 0. One label (or `.All`) is summed pairwise, as NumPy's `sum` does;
+## `.Labels` sums each region one element at a time in row-major order
+## from +0, as SciPy's `bincount` does, so the two can differ in the last
 ## bits.
-pub fn sum(input: &Array[f64], labels: &Array[i32], index: &Regions = &.All) -> List[f64]:
+pub fn sum(input: &Array[f64], labels: &Array[i32], index: &Regions = &.All) -> Array[f64]:
     match index:
-        .Labels(wanted) => [for r in per_label(input, labels, &wanted) => r.sum]
-        _ => [Array::vector(region(input, labels, index)).sum()]
+        .Labels(wanted) =>
+            Array::from_list(
+                [for r in per_label(input, labels, &wanted.to_list()) => r.sum],
+                wanted.shape(),
+            )
+        _ => Array::vector([Array::vector(region(input, labels, index)).sum()])
 
 ## The mean of each region: `sum / count`, so NaN for an empty region.
-pub fn mean(input: &Array[f64], labels: &Array[i32], index: &Regions = &.All) -> List[f64]:
+pub fn mean(input: &Array[f64], labels: &Array[i32], index: &Regions = &.All) -> Array[f64]:
     match index:
-        .Labels(wanted) => [for r in per_label(input, labels, &wanted) => r.sum / f64(r.count)]
+        .Labels(wanted) =>
+            Array::from_list(
+                [for r in per_label(input, labels, &wanted.to_list()) => r.sum / f64(r.count)],
+                wanted.shape(),
+            )
         _ =>
             values := region(input, labels, index)
-            [Array::vector(values).sum() / f64(values.len())]
+            Array::vector([Array::vector(values).sum() / f64(values.len())])
 
-## The smallest value of each region. For a list of labels, NaN is the
-## largest value (SciPy sorts), so a region is NaN only when all of it is,
-## and an empty region gives 0. For one label or `.All`, any NaN gives NaN
-## and the region must not be empty.
-pub fn minimum(input: &Array[f64], labels: &Array[i32], index: &Regions = &.All) -> List[f64]:
+## The smallest value of each region. For `.Labels`, NaN is the largest
+## value (SciPy sorts), so a region is NaN only when all of it is, and an
+## empty region gives 0. For one label or `.All`, any NaN gives NaN and
+## the region must not be empty.
+pub fn minimum(input: &Array[f64], labels: &Array[i32], index: &Regions = &.All) -> Array[f64]:
     match index:
-        .Labels(wanted) => [for r in per_label(input, labels, &wanted) => r.min]
-        _ => [extreme(&region(input, labels, index), true)]
+        .Labels(wanted) =>
+            Array::from_list(
+                [for r in per_label(input, labels, &wanted.to_list()) => r.min],
+                wanted.shape(),
+            )
+        _ => Array::vector([extreme(&region(input, labels, index), true)])
 
-## The largest value of each region. Any NaN in a region gives NaN. For a
-## list of labels an empty region gives 0; for one label or `.All` the
-## region must not be empty.
-pub fn maximum(input: &Array[f64], labels: &Array[i32], index: &Regions = &.All) -> List[f64]:
+## The largest value of each region. Any NaN in a region gives NaN. For
+## `.Labels` an empty region gives 0; for one label or `.All` the region
+## must not be empty.
+pub fn maximum(input: &Array[f64], labels: &Array[i32], index: &Regions = &.All) -> Array[f64]:
     match index:
-        .Labels(wanted) => [for r in per_label(input, labels, &wanted) => r.max]
-        _ => [extreme(&region(input, labels, index), false)]
+        .Labels(wanted) =>
+            Array::from_list(
+                [for r in per_label(input, labels, &wanted.to_list()) => r.max],
+                wanted.shape(),
+            )
+        _ => Array::vector([extreme(&region(input, labels, index), false)])
 
 # The values of one region in row-major order: label above 0 for `.All`,
 # else the given label.

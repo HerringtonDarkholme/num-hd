@@ -18,7 +18,7 @@ use pkg.series.{Series, vander}
 ## the weights come from the orthonormal polynomials at the nodes,
 ## `1 / Σₖ p̃ₖ(xᵢ)²`, which keeps the tiny outer weights accurate in
 ## relative terms.
-pub fn gauss[T < Real](basis: Basis, n: usize) -> Result[(List[T], List[T]), LinalgError]:
+pub fn gauss[T < Real](basis: Basis, n: usize) -> Result[(Array[T], Array[T]), LinalgError]:
     require("an orthogonal basis (Power has no weight)"):
         basis != Basis.Power
     require("at least one point"):
@@ -27,7 +27,7 @@ pub fn gauss[T < Real](basis: Basis, n: usize) -> Result[(List[T], List[T]), Lin
     if basis == Basis.Chebyshev:
         pi := T::from_f64(f64::pi())
         nodes := [for i in 0..n => (pi * T::from_f64(f64(2 * (n - 1 - i) + 1) / f64(2 * n))).cos()]
-        return .Ok((nodes, [for _ in 0..n => total / T::from_f64(f64(n))]))
+        return .Ok((Array::vector(nodes), Array::full([n], total / T::from_f64(f64(n)))))
     # Orthonormal recurrence x·p̃ₖ = bₖ₊₁·p̃ₖ₊₁ + aₖ·p̃ₖ + bₖ·p̃ₖ₋₁.
     diag := [for k in 0..n => jacobi_diag::[T](basis, k)]
     off := [for k in 0..n + 1 => jacobi_off::[T](basis, k)]
@@ -60,38 +60,43 @@ pub fn gauss[T < Real](basis: Basis, n: usize) -> Result[(List[T], List[T]), Lin
     let sum = T::zero()
     for w in weights:
         sum = sum + w
-    .Ok((nodes, [for w in weights => w * total / sum]))
+    .Ok((Array::vector(nodes), Array::vector([for w in weights => w * total / sum])))
 
 ## The Chebyshev points of the first kind, `sin(π·(2i − n + 1)/(2n))`
 ## for i < n: ascending, the roots of `Tₙ` (NumPy's `chebpts1`).
-pub fn chebpts1[T < Real](n: usize) -> List[T]:
-    require("at least one point"):
-        n > 0
-    [for i in 0..n => T::from_f64((0.5 * f64::pi() * (2.0 * f64(i) - f64(n) + 1.0) / f64(n)).sin())]
+pub fn chebpts1[T < Real](n: usize) -> Array[T]:
+    Array::vector(chebpts1_list(n))
 
 ## The Chebyshev points of the second kind, `cos(π·(i/(n − 1) − 1))`:
 ## ascending from −1 to 1, the extrema of `Tₙ₋₁` (NumPy's `chebpts2`).
-pub fn chebpts2[T < Real](n: usize) -> List[T]:
+pub fn chebpts2[T < Real](n: usize) -> Array[T]:
     require("at least two points"):
         n > 1
     step := f64::pi() / f64(n - 1)
-    [for i in 0..n => T::from_f64((if i == n - 1: 0.0 else: -f64::pi() + f64(i) * step).cos())]
+    Array::vector(
+        [for i in 0..n => T::from_f64((if i == n - 1: 0.0 else: -f64::pi() + f64(i) * step).cos())]
+    )
 
 ## The Chebyshev series of degree `deg` that interpolates `f` at the
 ## `deg + 1` Chebyshev points of the first kind (NumPy's
 ## `chebinterpolate`). Near-best uniform approximation on [−1, 1].
 pub fn chebinterpolate[T < Real](f: fn(T) -> T, deg: usize) -> Series[T]:
     order := deg + 1
-    x := chebpts1::[T](order)
+    x := chebpts1_list::[T](order)
     y := [for v in x => f(v)]
-    m := vander(Basis.Chebyshev, &x, deg)
+    m := vander(Basis.Chebyshev, &Array::vector(x), deg)
     let mut c: List[T] = []
     for j in 0..order:
         let s = T::zero()
         for i in 0..order:
-            s = s + m.get(&[i, j]) * y[i]
+            s = s + m[(i, j)] * y[i]
         c.push(s / T::from_f64(if j == 0: f64(order) else: 0.5 * f64(order)))
-    Series::new(Basis.Chebyshev, c)
+    Series::new(Basis.Chebyshev, Array::vector(c))
+
+fn chebpts1_list[T < Real](n: usize) -> List[T]:
+    require("at least one point"):
+        n > 0
+    [for i in 0..n => T::from_f64((0.5 * f64::pi() * (2.0 * f64(i) - f64(n) + 1.0) / f64(n)).sin())]
 
 fn jacobi_diag[T < Real](basis: Basis, k: usize) -> T:
     let (a, b, _) = basis.recurrence(k)

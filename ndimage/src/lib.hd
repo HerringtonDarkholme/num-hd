@@ -2,7 +2,8 @@
 ## connected components (`label`, `generate_binary_structure`), the
 ## bounding box of each region (`find_objects`), and statistics over the
 ## labelled regions (`count`, `sum`, `mean`, `minimum`, `maximum`), with
-## SciPy's numbering and results.
+## SciPy's numbering and results. Measurements return `Array`s;
+## `find_objects` returns a list of boxes, as SciPy's is a list of slices.
 ##
 ## Counterpart: `scipy.ndimage`. Not started: filters (convolution,
 ## Gaussian, median, rank, Sobel...), morphology (erosion, dilation,
@@ -14,7 +15,7 @@
 ##
 ## ```hd
 ## use pkg.{Regions, generate_binary_structure, label, mean}
-## use dep.ndarray.{Array}
+## use dep.ndarray.{Array, IntoArray}
 ##
 ## image := Array::from_list([true, false, true, false, true, false], [2, 3])
 ## let (cross, n) = label(&image)
@@ -23,8 +24,13 @@
 ## let (full, m) = label(&image, structure=.Some(generate_binary_structure(2, 2)))
 ## assert(m == 1 && full.to_list() == [1, 0, 1, 0, 1, 0])
 ## values := Array::from_list([1.0, 9.0, 3.0, 9.0, 5.0, 9.0], [2, 3])
-## assert(mean(&values, &cross, &.Labels([3, 1, 7])).len() == 3)
-## assert(mean(&values, &full, &.All) == [3.0])
+## # One mean per label, as an array; label 7 is absent, so NaN.
+## per := mean(&values, &cross, &.Labels([3, 1, 7].into()))
+## assert(per[0] == 5.0 && per[1] == 1.0 && per[2].is_nan())
+## # An index of any shape gives results of that shape, as in SciPy.
+## grid := mean(&values, &cross, &.Labels(Array::from_list([1, 2, 3, 0], [2, 2])))
+## assert(grid.shape() == [2, 2] && grid.to_list() == [1.0, 3.0, 5.0, 9.0])
+## assert(mean(&values, &full, &.All).to_list() == [3.0])
 ## ```
 
 pub use self.label.{generate_binary_structure, label}

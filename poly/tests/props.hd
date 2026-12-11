@@ -4,6 +4,7 @@
 # reproduce polynomials, and Gauss rules integrate exactly.
 
 use dep.complex.{Complex, Real}
+use dep.ndarray.{Array, IntoArray}
 use pkg.{Basis, Series, gauss, vander}
 use std.testing.{Choices, it_prop_with}
 
@@ -31,7 +32,7 @@ fn near(a: f64, b: f64, tol: f64) -> bool:
 # cancel, so |s(t)| alone would be too strict. Default domain only.
 fn magnitude(s: &Series[f64], t: f64) -> f64:
     c := s.coef()
-    p := vander(s.basis(), &[t], c.len() - 1)
+    p := vander(s.basis(), &[t].into(), c.len() - 1)
     let sum = 0.0
     for k in 0..c.len():
         sum += c[k].abs() * p.get(&[0, k]).abs()
@@ -41,8 +42,8 @@ it_prop_with("a·b, a + b and −a evaluate pointwise", gen=two, cases=300, prop
     input: (Basis, List[f64], List[f64], f64),
 ):
     let (basis, x, y, t) = input
-    a := Series::new(basis, x)
-    b := Series::new(basis, y)
+    a := Series::new(basis, x.into())
+    b := Series::new(basis, y.into())
     ab := a * b
     bound := 1.0e-14 * (magnitude(&ab, t) + magnitude(&a, t) * magnitude(&b, t))
     assert((ab.eval(t) - a.eval(t) * b.eval(t)).abs() <= 16.0 * bound, reason="product at $t")
@@ -53,11 +54,11 @@ it_prop_with("a·b, a + b and −a evaluate pointwise", gen=two, cases=300, prop
         near(z.re, a.eval(t), 1.0e-14) && z.im == 0.0,
         reason="complex evaluation on the real line",
     )
-    if b.trim(0.0).coef() != [0.0]:
+    if b.trim(0.0).coef().to_list() != [0.0]:
         let (q, r) = a.divmod(&b)
         assert(near((q * b + r).eval(t), a.eval(t), 1.0e-9), reason="q·b + r = a")
         assert(
-            r.degree() < b.trim(0.0).degree() || r.coef() == [0.0],
+            r.degree() < b.trim(0.0).degree() || r.coef().to_list() == [0.0],
             reason="the remainder has lower degree",
         )
 )
@@ -66,7 +67,7 @@ it_prop_with("conversion keeps the function; integ then deriv is the identity", 
     input: (Basis, List[f64], List[f64], f64),
 ):
     let (basis, x, _, t) = input
-    s := Series::new(basis, x)
+    s := Series::new(basis, x.into())
     for other in BASES:
         there := s.convert(other)
         bound := 1.0e-14 * (magnitude(&there, t) + magnitude(&s, t))
@@ -76,7 +77,7 @@ it_prop_with("conversion keeps the function; integ then deriv is the identity", 
             (back.eval(t) - s.eval(t)).abs() <= 8.0 * bound,
             reason="round trip via ${debug(other)}",
         )
-    i := s.integ(1, &[0.75], t)
+    i := s.integ(1, &[0.75].into(), t)
     assert(near(i.eval(t), 0.75, 1.0e-13), reason="the constant is fixed at the lower bound")
     d := i.deriv(1)
     for k in 0..x.len():
@@ -96,7 +97,7 @@ it_prop_with("from_roots then roots gives the roots back", gen=roots_input, case
     input: (Basis, List[f64]),
 ):
     let (basis, roots) = input
-    s := Series::from_roots(basis, &roots)
+    s := Series::from_roots(basis, &roots.into())
     for r in roots:
         assert(s.eval(r).abs() <= 1.0e-14 * magnitude(&s, r), reason="vanishes at $r")
     found := s.roots().unwrap()
@@ -116,11 +117,11 @@ it_prop_with("a fit to a polynomial's values reproduces it", gen=fit_input, case
     input: (Basis, List[f64], f64, f64),
 ):
     let (basis, x, lo, hi) = input
-    truth := Series::new(Basis.Power, x)
+    truth := Series::new(Basis.Power, x.into())
     n := 3 * x.len() + 2
     xs := [for i in 0..n => lo + (hi - lo) * f64(i) / f64(n - 1)]
-    ys := truth.eval_list(&xs)
-    fitted := Series::fit(basis, &xs, &ys, x.len() - 1).unwrap()
+    ys := truth.eval_array(&xs.into()).to_list()
+    fitted := Series::fit(basis, &xs.into(), &ys.into(), x.len() - 1).unwrap()
     let scale = 1.0
     for y in ys:
         scale = scale.max(y.abs())
@@ -143,7 +144,7 @@ it_prop_with("an n-point Gauss rule integrates P₀ … P₂ₙ₋₁ exactly", 
     for k in 0..2 * n:
         let mut c = [for _ in 0..k + 1 => 0.0]
         c[k] = 1.0
-        p := Series::new(basis, c)
+        p := Series::new(basis, c.into())
         let sum = 0.0
         for i in 0..n:
             sum += w[i] * p.eval(x[i])
@@ -163,11 +164,64 @@ it_prop_with("an n-point Gauss rule integrates P₀ … P₂ₙ₋₁ exactly", 
         assert(x[i] > x[i - 1], reason="ascending nodes")
 )
 
+fn grid_input(c: &mut Choices) -> (Basis, List[f64], (f64, f64), usize, usize, List[f64]):
+    lo := c.float(-5.0..=5.0)
+    rows := c.int(1usize..=6)
+    cols := c.int(1usize..=6)
+    (
+        c.choose(BASES),
+        coefs(c, 7),
+        (lo, lo + c.float(0.5..=10.0)),
+        rows,
+        cols,
+        [for _ in 0..rows * cols => c.float(-6.0..=16.0)],
+    )
+
+it_prop_with("eval_array keeps a 2-D x's shape and matches eval element by element", gen=grid_input, cases=200, prop=fn!(
+    input: (Basis, List[f64], (f64, f64), usize, usize, List[f64]),
+):
+    let (basis, x, domain, rows, cols, values) = input
+    s := Series::with_domain(basis, x.into(), domain, basis.default_window())
+    grid := Array::from_list(values, [rows, cols])
+    got := s.eval_array(&grid)
+    assert_equal(got.shape(), [rows, cols])
+    for i in 0..rows:
+        for j in 0..cols:
+            assert(got[(i, j)].to_bits() == s.eval(grid[(i, j)]).to_bits(), reason="at ($i, $j)")
+    v := vander(basis, &grid, x.len() - 1)
+    assert_equal(v.shape(), [rows, cols, x.len()])
+    assert(
+        v.to_list() == vander(basis, &values.into(), x.len() - 1).to_list(),
+        reason="vander row by row",
+    )
+)
+
+it_prop_with("a transposed x gives the numbers of its contiguous copy", gen=grid_input, cases=200, prop=fn!(
+    input: (Basis, List[f64], (f64, f64), usize, usize, List[f64]),
+):
+    let (basis, x, domain, rows, cols, values) = input
+    s := Series::with_domain(basis, x.into(), domain, basis.default_window())
+    strided := Array::from_list(values, [rows, cols]).transpose()
+    contiguous := strided.to_standard()
+    got := s.eval_array(&strided)
+    want := s.eval_array(&contiguous)
+    assert_equal(got.shape(), [cols, rows])
+    assert_equal(got.shape(), want.shape())
+    assert(
+        [for v in got.to_list() => v.to_bits()] == [for v in want.to_list() => v.to_bits()],
+        reason="strided and contiguous agree",
+    )
+    assert(
+        vander(basis, &strided, 2).to_list() == vander(basis, &contiguous, 2).to_list(),
+        reason="vander on a view",
+    )
+)
+
 it("f32 series agree with f64 to f32 precision"):
     x := [0.5, -1.25, 2.0, 0.125]
     for basis in BASES:
-        wide := Series::new(basis, x)
-        narrow := Series::new(basis, [for v in x => f32(v)])
+        wide := Series::new(basis, x.into())
+        narrow := Series::new(basis, [for v in x => f32(v)].into())
         product := narrow * narrow
         for t in [-0.75, 0.0, 0.3, 0.9]:
             want := wide.eval(t) * wide.eval(t)

@@ -24,93 +24,66 @@ pub struct Series[T < Real]:
     window: (T, T)
 
 impl[T < Real] Series[T]:
-    ## The series with the basis's default domain and window. No
+    ## The series with the basis's default domain and window. `coef` has
+    ## one axis (a scalar is one coefficient), low degree first; no
     ## coefficients means the zero polynomial.
-    pub fn new(basis: Basis, coef: List[T]) -> Series[T]:
+    pub fn new(basis: Basis, coef: Array[T]) -> Series[T]:
         w := default_window::[T](basis)
-        Series { basis, coef: nonempty(coef), domain: w, window: w }
+        Series { basis, coef: coefficients(&coef), domain: w, window: w }
 
     ## The series with its own domain and window.
-    pub fn with_domain(basis: Basis, coef: List[T], domain: (T, T), window: (T, T)) -> Series[T]:
+    pub fn with_domain(basis: Basis, coef: Array[T], domain: (T, T), window: (T, T)) -> Series[T]:
         require("the domain and window have nonzero length"):
             domain._0 != domain._1 && window._0 != window._1
-        Series { basis, coef: nonempty(coef), domain, window }
+        Series { basis, coef: coefficients(&coef), domain, window }
 
     ## The monic series with these real roots, `Π (x − rᵢ)`, in `basis`
-    ## (NumPy's `fromroots` with the default domain).
-    pub fn from_roots(basis: Basis, roots: &List[T]) -> Series[T]:
+    ## (NumPy's `fromroots` with the default domain). `roots` has one
+    ## axis.
+    pub fn from_roots(basis: Basis, roots: &Array[T]) -> Series[T]:
+        require("the roots have one axis"):
+            roots.ndim() <= 1
         let mut acc: List[T] = [T::one()]
-        x := mulx(basis, &[T::one()])
-        for r in roots:
+        x := mulx_list(basis, &[T::one()])
+        for r in roots.to_list():
             let mut factor = x
             factor[0] = factor[0] - r
             acc = multiply(basis, &acc, &factor)
-        Series::new(basis, acc)
+        Series::new(basis, Array::vector(acc))
 
     ## The least-squares fit of degree `deg` to the points `(x, y)`, on the
     ## domain [min x, max x] mapped to the default window: NumPy's
-    ## `fit`. Rank-deficient fits get the least-norm coefficients.
+    ## `fit`. `x` and `y` have one axis and one length. Rank-deficient
+    ## fits get the least-norm coefficients.
     pub fn fit(
         basis: Basis,
-        x: &List[T],
-        y: &List[T],
+        x: &Array[T],
+        y: &Array[T],
         deg: usize,
     ) -> Result[Series[T], LinalgError]:
-        weights := [for _ in x => T::one()]
-        Series::fit_weighted(basis, x, y, deg, &weights)
+        require("x and y have one axis"):
+            x.ndim() == 1 && y.ndim() == 1
+        weights := [for _ in 0..x.len() => T::one()]
+        fit_list(basis, &x.to_list(), &y.to_list(), deg, &weights)
 
     ## `fit`, minimizing `Σ (wᵢ·(p(xᵢ) − yᵢ))²`.
     pub fn fit_weighted(
         basis: Basis,
-        x: &List[T],
-        y: &List[T],
+        x: &Array[T],
+        y: &Array[T],
         deg: usize,
-        w: &List[T],
+        w: &Array[T],
     ) -> Result[Series[T], LinalgError]:
-        n := x.len()
-        require("x, y and w have the same nonzero length"):
-            n > 0 && y.len() == n && w.len() == n
-        let lo = x[0]
-        let hi = x[0]
-        for v in x:
-            if v < lo:
-                lo = v
-            if v > hi:
-                hi = v
-        window := default_window::[T](basis)
-        # One distinct x leaves no interval to map; NumPy divides by zero.
-        domain := if lo == hi: window else: (lo, hi)
-        let (off, scl) = mapparms(domain, window)
-        mapped := [for v in x => off + scl * v]
-        van := vander(basis, &mapped, deg)
-        cols := deg + 1
-        # Scale each column to unit norm, as NumPy does, for conditioning.
-        let mut data = van.to_list()
-        for i in 0..n:
-            for j in 0..cols:
-                data[i * cols + j] = data[i * cols + j] * w[i]
-        let mut norms = [for _ in 0..cols => T::zero()]
-        for i in 0..n:
-            for j in 0..cols:
-                norms[j] = norms[j] + data[i * cols + j] * data[i * cols + j]
-        for j in 0..cols:
-            norms[j] = if norms[j] == T::zero(): T::one() else: norms[j].sqrt()
-        for i in 0..n:
-            for j in 0..cols:
-                data[i * cols + j] = data[i * cols + j] / norms[j]
-        rhs := [for i in 0..n => y[i] * w[i]]
-        solution := lstsq(&Array::from_list(data, [n, cols]), &Array::vector(rhs))?
-            .solution
-            .to_list()
-        coef := [for j in 0..cols => solution[j] / norms[j]]
-        .Ok(Series { basis, coef, domain, window })
+        require("x, y and w have one axis"):
+            x.ndim() == 1 && y.ndim() == 1 && w.ndim() == 1
+        fit_list(basis, &x.to_list(), &y.to_list(), deg, &w.to_list())
 
     pub fn basis(&self) -> Basis:
         self.basis
 
-    ## The coefficients, low degree first.
-    pub fn coef(&self) -> List[T]:
-        self.coef
+    ## The coefficients, low degree first, as a one-axis array.
+    pub fn coef(&self) -> Array[T]:
+        Array::vector(self.coef)
 
     pub fn domain(&self) -> (T, T):
         self.domain
@@ -133,9 +106,13 @@ impl[T < Real] Series[T]:
         let (off, scl) = self.mapparms()
         clenshaw(self.basis, &self.coef, off + scl * x)
 
-    pub fn eval_list(&self, xs: &List[T]) -> List[T]:
+    ## The value at each element of `x`, in an array of `x`'s shape:
+    ## NumPy's `p(x)`. Any shape and layout; each element is `eval` of
+    ## the matching element of `x`.
+    pub fn eval_array(&self, x: &Array[T]) -> Array[T]:
         let (off, scl) = self.mapparms()
-        [for x in xs => clenshaw(self.basis, &self.coef, off + scl * x)]
+        out := [for v in x.to_list() => clenshaw(self.basis, &self.coef, off + scl * v)]
+        Array::from_list(out, x.shape())
 
     ## The value at a complex point.
     pub fn eval_complex(&self, z: Complex[T]) -> Complex[T]:
@@ -176,12 +153,15 @@ impl[T < Real] Series[T]:
     ## The `m`-th integral, with constant `k[i]` for the i-th integration
     ## (0 past the end of `k`) fixed so the integral is that constant at
     ## `lbnd` (NumPy's `integ`).
-    pub fn integ(&self, m: usize, k: &List[T], lbnd: T) -> Series[T]:
+    pub fn integ(&self, m: usize, k: &Array[T], lbnd: T) -> Series[T]:
+        require("the constants have one axis"):
+            k.ndim() <= 1
+        constants := k.to_list()
         let (off, scl) = self.mapparms()
         at := off + scl * lbnd
         let mut c = self.coef
         for i in 0..m:
-            constant := if i < k.len(): k[i] else: T::zero()
+            constant := if i < constants.len(): constants[i] else: T::zero()
             c = integral(self.basis, &c, constant, at, T::one() / scl)
         Series { basis: self.basis, coef: c, domain: self.domain, window: self.window }
 
@@ -201,11 +181,11 @@ impl[T < Real] Series[T]:
     ## The roots, as eigenvalues of the basis's companion matrix, mapped
     ## back to the domain and sorted by real then imaginary part (NumPy's
     ## `roots`). Trailing zero coefficients are dropped first.
-    pub fn roots(&self) -> Result[List[Complex[T]], LinalgError]:
+    pub fn roots(&self) -> Result[Array[Complex[T]], LinalgError]:
         c := trimmed(&self.coef)
         n := c.len() - 1
         if n == 0:
-            return .Ok([])
+            return .Ok(Array::vector([]))
         let mut found: List[Complex[T]] = []
         if n == 1:
             let (a, b, _) = rec::[T](self.basis, 0)
@@ -215,7 +195,7 @@ impl[T < Real] Series[T]:
         let (off, scl) = mapparms(self.window, self.domain)
         let mut out = [for z in found => Complex::new(off + scl * z.re, scl * z.im)]
         sort_complex(&mut out)
-        .Ok(out)
+        .Ok(Array::vector(out))
 
     ## Trailing coefficients with `|c| ≤ tol` removed, keeping at least
     ## one (NumPy's `trim`).
@@ -271,20 +251,30 @@ impl[T < Real] Neg for Series[T]:
 
 ## The coefficients, low degree first, of the monic `Π (x − rᵢ)` in the
 ## power basis, for complex roots (NumPy's `poly` reversed). Conjugate
-## pairs give real coefficients up to rounding.
-pub fn from_complex_roots[T < Real](roots: &List[Complex[T]]) -> List[Complex[T]]:
+## pairs give real coefficients up to rounding. `roots` has one axis.
+pub fn from_complex_roots[T < Real](roots: &Array[Complex[T]]) -> Array[Complex[T]]:
+    require("the roots have one axis"):
+        roots.ndim() <= 1
     let mut acc: List[Complex[T]] = [Complex::one()]
-    for r in roots:
+    for r in roots.to_list():
         let mut next: List[Complex[T]] = [for _ in 0..acc.len() + 1 => Complex::zero()]
         for k in 0..acc.len():
             next[k + 1] = next[k + 1] + acc[k]
             next[k] = next[k] - acc[k] * r
         acc = next
-    acc
+    Array::vector(acc)
 
-## The pseudo-Vandermonde matrix, `len(x) × (deg + 1)`: row i holds
-## `P₀(xᵢ), …, P_deg(xᵢ)` (NumPy's `polyvander`, `chebvander`, …).
-pub fn vander[T < Real](basis: Basis, x: &List[T], deg: usize) -> Array[T]:
+## The pseudo-Vandermonde array, of shape `x.shape() + [deg + 1]`: the
+## last axis holds `P₀(x), …, P_deg(x)` for each element of `x` (NumPy's
+## `polyvander`, `chebvander`, …). A one-axis `x` gives the
+## `len(x) × (deg + 1)` matrix.
+pub fn vander[T < Real](basis: Basis, x: &Array[T], deg: usize) -> Array[T]:
+    let mut shape = x.shape()
+    shape.push(deg + 1)
+    Array::from_list(vander_list(basis, &x.to_list(), deg), shape)
+
+# Row i holds P₀(xᵢ), …, P_deg(xᵢ), rows concatenated.
+fn vander_list[T < Real](basis: Basis, x: &List[T], deg: usize) -> List[T]:
     cols := deg + 1
     let mut data: List[T] = []
     data.reserve(x.len() * cols)
@@ -298,7 +288,7 @@ pub fn vander[T < Real](basis: Basis, x: &List[T], deg: usize) -> Array[T]:
             prev = here
             here = next
             data.push(here)
-    Array::from_list(data, [x.len(), cols])
+    data
 
 ## `(off, scl)` with `off + scl·x` mapping `old` onto `new`, computed as
 ## NumPy's `mapparms` does.
@@ -307,8 +297,14 @@ pub fn mapparms[T < Real](old: (T, T), new: (T, T)) -> (T, T):
     new_len := new._1 - new._0
     ((old._1 * new._0 - old._0 * new._1) / old_len, new_len / old_len)
 
-## `x·Σ cₖPₖ` in the same basis: `x·Pₖ = (P₍ₖ₊₁₎ − βₖPₖ + γₖPₖ₋₁)/αₖ`.
-pub fn mulx[T < Real](basis: Basis, c: &List[T]) -> List[T]:
+## `x·Σ cₖPₖ` in the same basis: `x·Pₖ = (P₍ₖ₊₁₎ − βₖPₖ + γₖPₖ₋₁)/αₖ`
+## (NumPy's `polymulx`, `chebmulx`, …). `c` has one axis.
+pub fn mulx[T < Real](basis: Basis, c: &Array[T]) -> Array[T]:
+    require("the coefficients have one axis"):
+        c.ndim() <= 1
+    Array::vector(mulx_list(basis, &c.to_list()))
+
+fn mulx_list[T < Real](basis: Basis, c: &List[T]) -> List[T]:
     n := c.len()
     let mut out = [for _ in 0..n + 1 => T::zero()]
     for k in 0..n:
@@ -327,6 +323,55 @@ fn rec[T < Real](basis: Basis, k: usize) -> (T, T, T):
 fn default_window[T < Real](basis: Basis) -> (T, T):
     let (lo, hi) = basis.default_window()
     (T::from_f64(lo), T::from_f64(hi))
+
+# NumPy's `fit` on lists: see `Series::fit_weighted`.
+fn fit_list[T < Real](
+    basis: Basis,
+    x: &List[T],
+    y: &List[T],
+    deg: usize,
+    w: &List[T],
+) -> Result[Series[T], LinalgError]:
+    n := x.len()
+    require("x, y and w have the same nonzero length"):
+        n > 0 && y.len() == n && w.len() == n
+    let lo = x[0]
+    let hi = x[0]
+    for v in x:
+        if v < lo:
+            lo = v
+        if v > hi:
+            hi = v
+    window := default_window::[T](basis)
+    # One distinct x leaves no interval to map; NumPy divides by zero.
+    domain := if lo == hi: window else: (lo, hi)
+    let (off, scl) = mapparms(domain, window)
+    mapped := [for v in x => off + scl * v]
+    cols := deg + 1
+    # Scale each column to unit norm, as NumPy does, for conditioning.
+    let mut data = vander_list(basis, &mapped, deg)
+    for i in 0..n:
+        for j in 0..cols:
+            data[i * cols + j] = data[i * cols + j] * w[i]
+    let mut norms = [for _ in 0..cols => T::zero()]
+    for i in 0..n:
+        for j in 0..cols:
+            norms[j] = norms[j] + data[i * cols + j] * data[i * cols + j]
+    for j in 0..cols:
+        norms[j] = if norms[j] == T::zero(): T::one() else: norms[j].sqrt()
+    for i in 0..n:
+        for j in 0..cols:
+            data[i * cols + j] = data[i * cols + j] / norms[j]
+    rhs := [for i in 0..n => y[i] * w[i]]
+    solution := lstsq(&Array::from_list(data, [n, cols]), &Array::vector(rhs))?.solution.to_list()
+    coef := [for j in 0..cols => solution[j] / norms[j]]
+    .Ok(Series { basis, coef, domain, window })
+
+# The coefficient list of a one-axis (or scalar) array, never empty.
+fn coefficients[T < Real](coef: &Array[T]) -> List[T]:
+    require("the coefficients have one axis"):
+        coef.ndim() <= 1
+    nonempty(coef.to_list())
 
 fn nonempty[T < Real](coef: List[T]) -> List[T]:
     if coef.len() == 0: [T::zero()] else: coef
@@ -383,7 +428,7 @@ fn compose[T < Real](
         let mut t: List[T] = []
         accumulate(&mut t, c[k], seed)
         accumulate(&mut t, a * off + b, &b1)
-        accumulate(&mut t, a * scl, &mulx(to, &b1))
+        accumulate(&mut t, a * scl, &mulx_list(to, &b1))
         accumulate(&mut t, -g, &b2)
         b2 = b1
         b1 = t
