@@ -1162,4 +1162,8 @@ fn spread[X < ArrayLike[f64]](x: &X, size: &List[usize]) -> List[f64]:
     x := x.to_array()
     require("the parameter broadcasts to size"):
         broadcasts_to(&x.shape(), size)
+    # A number (the common case) fills the list without a broadcast view.
+    if x.len() == 1:
+        v := x.to_list()[0]
+        return [for _ in 0..count(size) => v]
     x.broadcast_to(size).to_list()
