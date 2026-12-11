@@ -587,6 +587,30 @@ tests["skewtest"] = [[alt, *res(stats.skewtest(samples["skewed200"], alternative
 tests["kurtosistest"] = [[alt, *res(stats.kurtosistest(samples["skewed200"], alternative=alt))] for alt in ALTS]
 tests["normaltest"] = [res(stats.normaltest(samples["skewed200"])), res(stats.normaltest(samples["normal50"]))]
 
+# NumPy's reductions along an axis, on 2-D and 3-D arrays whose lanes are
+# long enough (9 to 17) for NumPy's order of addition to matter: pairwise
+# along the last axis, whole rows in order along the others. Each array
+# also appears transposed. Own generator, so the cases above don't move.
+axis_rng = np.random.default_rng(20261213)
+
+
+def axes_case(shape, transposed):
+    base = axis_rng.normal(3.0, 10.0, size=shape)
+    x = base.T if transposed else base
+    rows = []
+    for axis in range(x.ndim):
+        rows.append({
+            "axis": axis,
+            "mean": encl(np.mean(x, axis=axis).ravel()),
+            "var0": encl(np.var(x, axis=axis).ravel()),
+            "var1": encl(np.var(x, axis=axis, ddof=1).ravel()),
+            "std0": encl(np.std(x, axis=axis).ravel()),
+        })
+    return {"shape": list(shape), "data": encl(base.ravel()), "transposed": transposed, "axes": rows}
+
+
+axes = [axes_case(s, t) for s in [(13, 4), (4, 13), (3, 11, 9), (2, 3, 17)] for t in (False, True)]
+
 data = {
     "scipy": scipy.__version__,
     "numpy": np.__version__,
@@ -597,6 +621,7 @@ data = {
     "samples": {"a": encl(a), "b": encl(b), "c": encl(c), "paired": encl(paired), "tied_x": encl(tied_x),
                 "tied_y": encl(tied_y), "small_x": encl(small_x), "small_y": encl(small_y)},
     "tests": tests,
+    "axes": axes,
 }
 out = pathlib.Path(__file__).resolve().parent.parent / "stats" / "tests" / "data" / "scipy.json"
 out.parent.mkdir(parents=True, exist_ok=True)

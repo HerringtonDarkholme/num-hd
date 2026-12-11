@@ -4,6 +4,7 @@
 # |got − want| ≤ rtol·|want| + atol; non-finite values must match
 # exactly.
 
+use dep.ndarray.{Array, IntoArray}
 use pkg.{
     Alternative,
     Bernoulli,
@@ -55,6 +56,7 @@ use pkg.{
     linregress,
     mannwhitneyu,
     mean,
+    mean_axis,
     median,
     mode,
     moment,
@@ -71,7 +73,9 @@ use pkg.{
     ttest_1samp,
     ttest_ind,
     ttest_rel,
+    std_axis,
     var,
+    var_axis,
     variation,
     wilcoxon,
     zscore,
@@ -106,6 +110,9 @@ fn list(j: Json) -> List[Json]:
 
 fn floats(j: Json) -> List[f64]:
     [for v in list(j) => number(v)]
+
+fn array(j: Json) -> Array[f64]:
+    Array::vector(floats(j))
 
 fn field(j: &Json, name: string) -> Json:
     j.get(name).expect("fixture field $name")
@@ -282,7 +289,7 @@ fn rank_method(s: string) -> RankMethod:
 it("sums, means and variances equal NumPy's bit for bit"):
     for case in list(field(&fixtures!(), "describe")):
         name := text(field(&case, "name"))
-        x := floats(field(&case, "x"))
+        x := array(field(&case, "x"))
         assert_equal(sum(&x), number(field(&case, "sum")), reason="$name sum")
         assert_equal(mean(&x), number(field(&case, "mean")), reason="$name mean")
         assert_equal(var(&x), number(field(&case, "var0")), reason="$name var")
@@ -291,10 +298,10 @@ it("sums, means and variances equal NumPy's bit for bit"):
 
 it("quantiles, ranks, modes and moments match NumPy and SciPy"):
     all := fixtures!()
-    qs := floats(field(&all, "quantile_qs"))
+    qs := array(field(&all, "quantile_qs"))
     for case in list(field(&all, "describe")):
         name := text(field(&case, "name"))
-        x := floats(field(&case, "x"))
+        x := array(field(&case, "x"))
         close(median(&x), number(field(&case, "median")), 0.0, 0.0, "$name median")
         qcase := field(&case, "quantiles")
         for m in [
@@ -315,7 +322,7 @@ it("quantiles, ranks, modes and moments match NumPy and SciPy"):
         rcase := field(&case, "ranks")
         for m in ["average", "min", "max", "dense", "ordinal"]:
             assert_equal(
-                rankdata(&x, rank_method(m)),
+                rankdata(&x, rank_method(m)).to_list(),
                 floats(field(&rcase, m)),
                 reason="$name ranks $m",
             )
@@ -392,8 +399,8 @@ it("quantiles, ranks, modes and moments match NumPy and SciPy"):
 
 # ---- tests ----
 
-fn sample(all: &Json, name: string) -> List[f64]:
-    floats(field(&field(all, "samples"), name))
+fn sample(all: &Json, name: string) -> Array[f64]:
+    array(field(&field(all, "samples"), name))
 
 it("t tests, correlations and regression match SciPy"):
     all := fixtures!()
@@ -470,8 +477,8 @@ it("t tests, correlations and regression match SciPy"):
 
 it("count tests match SciPy"):
     cases := field(&fixtures!(), "tests")
-    obs := [16.0, 18.0, 16.0, 14.0, 12.0, 12.0]
-    expected := [16.0, 16.0, 16.0, 16.0, 16.0, 8.0]
+    let obs: Array[f64] = [16.0, 18.0, 16.0, 14.0, 12.0, 12.0].into()
+    let expected: Array[f64] = [16.0, 16.0, 16.0, 16.0, 16.0, 8.0].into()
     cs := list(field(&cases, "chisquare"))
     results := [chisquare(&obs), chisquare(&obs, 1), chisquare_expected(&obs, &expected)]
     for i in 0..3:
@@ -480,7 +487,12 @@ it("count tests match SciPy"):
         close(results[i].pvalue, w[1], 1.0e-12, 0.0, "chisquare $i pvalue")
     for row in list(field(&cases, "chi2_contingency")):
         r := list(row)
-        table := [for line in list(r[0]) => floats(line)]
+        lines := [for line in list(r[0]) => floats(line)]
+        let mut cells: List[f64] = []
+        for line in lines:
+            for v in line:
+                cells.push(v)
+        table := Array::from_list(cells, [lines.len(), lines[0].len()])
         corr := r[1].as_bool().unwrap()
         c := chi2_contingency(&table, corr)
         close(
@@ -488,14 +500,15 @@ it("count tests match SciPy"):
             number(r[2]),
             1.0e-13,
             0.0,
-            "chi2_contingency ${debug(table)} $corr statistic",
+            "chi2_contingency ${debug(lines)} $corr statistic",
         )
-        close(c.pvalue, number(r[3]), 1.0e-12, 0.0, "chi2_contingency ${debug(table)} $corr pvalue")
+        close(c.pvalue, number(r[3]), 1.0e-12, 0.0, "chi2_contingency ${debug(lines)} $corr pvalue")
         assert_equal(c.dof, usize(number(r[4])))
         e := [for line in list(r[5]) => floats(line)]
+        assert_equal(c.expected.shape(), [e.len(), e[0].len()])
         for i in 0..e.len():
             for j in 0..e[i].len():
-                close(c.expected[i][j], e[i][j], 1.0e-15, 0.0, "chi2_contingency expected")
+                close(c.expected[(i, j)], e[i][j], 1.0e-15, 0.0, "chi2_contingency expected")
     for row in list(field(&cases, "fisher_exact")):
         r := list(row)
         t := floats(r[0])
@@ -522,9 +535,9 @@ it("rank tests match SciPy"):
     ty := sample(&all, "tied_y")
     sx := sample(&all, "small_x")
     sy := sample(&all, "small_y")
-    sy7 := [for i in 0..7 => sy[i]]
-    tx20 := [for i in 0..20 => tx[i]]
-    ty25 := [for i in 0..25 => ty[i]]
+    sy7 := sy.slice_axis(0, 0..7)
+    tx20 := tx.slice_axis(0, 0..20)
+    ty25 := ty.slice_axis(0, 0..25)
     for row in list(field(&cases, "mannwhitneyu")):
         r := list(row)
         data := text(r[0])
@@ -548,7 +561,7 @@ it("rank tests match SciPy"):
         corr := r[2].as_bool().unwrap()
         alt := text(r[3])
         m := text(r[4])
-        d := floats(field(&wdata, data))
+        d := array(field(&wdata, data))
         t := wilcoxon(&d, zm, corr, alternative(alt), method(m))
         what := "wilcoxon $data ${text(r[1])} $corr $alt $m"
         close(t.statistic, number(r[5]), 1.0e-15, 0.0, "$what statistic")
@@ -563,7 +576,7 @@ it("ANOVA, variance and normality tests match SciPy"):
     tx := sample(&all, "tied_x")
     ty := sample(&all, "tied_y")
     groups := [a, b, c]
-    tied := [[for i in 0..12 => tx[i]], [for i in 12..30 => tx[i]], [for i in 0..15 => ty[i]]]
+    tied := [tx.slice_axis(0, 0..12), tx.slice_axis(0, 12..30), ty.slice_axis(0, 0..15)]
     kw := list(field(&cases, "kruskal"))
     fo := list(field(&cases, "f_oneway"))
     sets := [groups, tied]
@@ -587,8 +600,8 @@ it("ANOVA, variance and normality tests match SciPy"):
     bb := bartlett(&groups)
     close(bb.statistic, bt[0], 1.0e-13, 0.0, "bartlett statistic")
     close(bb.pvalue, bt[1], 1.0e-12, 0.0, "bartlett pvalue")
-    skewed := floats(field(&list(field(&all, "describe"))[1], "x"))
-    normal := floats(field(&list(field(&all, "describe"))[0], "x"))
+    skewed := array(field(&list(field(&all, "describe"))[1], "x"))
+    normal := array(field(&list(field(&all, "describe"))[0], "x"))
     for row in list(field(&cases, "skewtest")):
         r := list(row)
         alt := text(r[0])
@@ -608,3 +621,31 @@ it("ANOVA, variance and normality tests match SciPy"):
     close(n0.pvalue, number(list(nt[0])[1]), 1.0e-12, 1.0e-300, "normaltest skewed pvalue")
     close(n1.statistic, number(list(nt[1])[0]), 1.0e-13, 0.0, "normaltest normal statistic")
     close(n1.pvalue, number(list(nt[1])[1]), 1.0e-12, 0.0, "normaltest normal pvalue")
+
+it("mean_axis, var_axis and std_axis equal NumPy's bit for bit, transposed views too"):
+    let checked = 0
+    for case in list(field(&fixtures!(), "axes")):
+        shape := [for d in list(field(&case, "shape")) => usize(number(d))]
+        base := Array::from_list(floats(field(&case, "data")), shape)
+        transposed := field(&case, "transposed").as_bool().unwrap()
+        x := if transposed: base.transpose() else: base
+        for row in list(field(&case, "axes")):
+            axis := usize(number(field(&row, "axis")))
+            what := "shape ${debug(shape)} transposed $transposed axis $axis"
+            bits(mean_axis(&x, axis).to_list(), floats(field(&row, "mean")), "mean, $what")
+            bits(var_axis(&x, axis).to_list(), floats(field(&row, "var0")), "var, $what")
+            bits(var_axis(&x, axis, 1).to_list(), floats(field(&row, "var1")), "var ddof 1, $what")
+            bits(std_axis(&x, axis).to_list(), floats(field(&row, "std0")), "std, $what")
+            checked += 1
+    assert_equal(checked, 20)
+
+fn bits(got: List[f64], want: List[f64], what: string) -> void:
+    assert_equal(got.len(), want.len())
+    let differ = 0
+    for i in 0..want.len():
+        if got[i].to_bits() != want[i].to_bits():
+            differ += 1
+    assert(
+        differ == 0,
+        reason="$what: $differ of ${want.len()} differ from NumPy, first ${debug(got)} vs ${debug(want)}",
+    )

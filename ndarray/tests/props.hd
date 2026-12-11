@@ -485,3 +485,25 @@ it_prop_with("matmul equals the sum-of-products definition, and a vector is a ro
     assert(matmul(&a, &col).to_list() == got.index_axis(1, 0).to_standard().to_list())
     assert_equal(inner(&row, &col), got.get(&[0, 0]))
 )
+
+fn grid3(c: &mut Choices) -> (usize, usize, usize, u64):
+    (c.int(1..=4), c.int(1..=12), c.int(1..=12), c.int(0..=1000000))
+
+it_prop_with("a transposed array reduces in memory order, as NumPy's iterator does", gen=grid3, cases=200, prop=fn!(
+    input: (usize, usize, usize, u64),
+):
+    let (a, b, c, seed) = input
+    base := Array::from_list(
+        [for i in 0..a * b * c => f64((seed + u64(i) * 7919) % 1009) / 7.0 - 70.0],
+        [a, b, c],
+    )
+    t := base.transpose()
+    # Size-1 axes tie in stride, so only the walk order of the others is fixed.
+    if b > 1 && c > 1:
+        assert_equal(t.memory_axes(), [2usize, 1, 0])
+    assert(t.to_memory_list() == base.to_list())
+    assert_equal(t.sum().to_bits(), base.sum().to_bits())
+    for k in 0..3:
+        # Axis k of the transpose is axis 2 − k of the buffer.
+        assert(t.sum_axis(k).to_list() == base.sum_axis(2 - k).transpose().to_standard().to_list())
+)

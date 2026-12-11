@@ -1,24 +1,25 @@
 ## Hypothesis tests, SciPy's statistics and p-values.
 ##
-## Each test takes 1-d samples and returns a result value. `alternative`
+## Each test takes one-axis samples as `Array`s, and several groups as a
+## list of them (SciPy's `*samples`), and returns a result value. `alternative`
 ## picks the tail. For the rank tests, `method` picks the null
 ## distribution; `Auto` follows SciPy's rules, which each test's comment
 ## states, and a requested method is binding. The result says which
 ## method ran. NaN in the data propagates.
 
+use dep.ndarray.{Array}
 use dep.special.{betainc, ndtr}
 use pkg.continuous.{ChiSquared, FisherF, StudentT}
 use pkg.describe.{
     compare,
-    kurtosis,
-    mean,
-    median,
+    kurtosis_list,
+    mean_list,
+    median_list,
     rank_with_ties,
-    rankdata,
-    skew,
-    sum,
-    trim_mean,
-    var,
+    skew_list,
+    sum_list,
+    trim_mean_list,
+    var_list,
 }
 use pkg.discrete.{Binomial, Hypergeometric}
 use pkg.dist.{Continuous, Discrete}
@@ -97,43 +98,57 @@ fn normal_p(z: f64, alternative: Alternative) -> f64:
         .Greater => ndtr(-z)
         .TwoSided => 2.0 * ndtr(-z.abs())
 
+# The values of a sample, which has one axis: SciPy would test an n-d
+# array along an axis, not flattened.
+fn sample_list(x: &Array[f64]) -> List[f64]:
+    require("a sample has one axis"):
+        x.ndim() == 1
+    x.to_list()
+
 # ---- t tests ----
 
 ## One-sample t test: is the mean of `x` `popmean`? SciPy's
 ## `ttest_1samp`.
 pub fn ttest_1samp(
-    x: &List[f64],
+    x: &Array[f64],
     popmean: f64,
     alternative: Alternative = Alternative.TwoSided,
 ) -> TtestResult:
+    ttest_1samp_list(&sample_list(x), popmean, alternative)
+
+fn ttest_1samp_list(x: &List[f64], popmean: f64, alternative: Alternative) -> TtestResult:
     n := f64(x.len())
-    se := (var(x, 1) / n).sqrt()
-    estimate := mean(x)
+    se := (var_list(x, 1) / n).sqrt()
+    estimate := mean_list(x)
     t_finish(estimate - popmean, se, n - 1.0, estimate, alternative)
 
 ## Paired t test on `a[i] − b[i]`: SciPy's `ttest_rel`.
 pub fn ttest_rel(
-    a: &List[f64],
-    b: &List[f64],
+    a: &Array[f64],
+    b: &Array[f64],
     alternative: Alternative = Alternative.TwoSided,
 ) -> TtestResult:
+    a := sample_list(a)
+    b := sample_list(b)
     require("paired samples have the same length"):
         a.len() == b.len()
     d := [for i in 0..a.len() => a[i] - b[i]]
-    ttest_1samp(&d, 0.0, alternative)
+    ttest_1samp_list(&d, 0.0, alternative)
 
 ## Two-sample t test of mean(a) − mean(b): pooled variance, or Welch's
 ## test when `equal_var` is false. SciPy's `ttest_ind`.
 pub fn ttest_ind(
-    a: &List[f64],
-    b: &List[f64],
+    a: &Array[f64],
+    b: &Array[f64],
     equal_var: bool = true,
     alternative: Alternative = Alternative.TwoSided,
 ) -> TtestResult:
+    a := sample_list(a)
+    b := sample_list(b)
     n1 := f64(a.len())
     n2 := f64(b.len())
-    v1 := var(a, 1)
-    v2 := var(b, 1)
+    v1 := var_list(&a, 1)
+    v2 := var_list(&b, 1)
     let df = 0.0
     let se = 0.0
     if equal_var:
@@ -145,7 +160,7 @@ pub fn ttest_ind(
         vn2 := v2 / n2
         df = (vn1 + vn2) * (vn1 + vn2) / (vn1 * vn1 / (n1 - 1.0) + vn2 * vn2 / (n2 - 1.0))
         se = (vn1 + vn2).sqrt()
-    d := mean(a) - mean(b)
+    d := mean_list(&a) - mean_list(&b)
     t_finish(d, se, df, d, alternative)
 
 fn t_finish(diff: f64, se: f64, df: f64, estimate: f64, alternative: Alternative) -> TtestResult:
@@ -158,15 +173,17 @@ fn t_finish(diff: f64, se: f64, df: f64, estimate: f64, alternative: Alternative
 ## Pearson's r, with the exact p-value for normal data (r's null
 ## distribution is a beta on [−1, 1]). SciPy's `pearsonr`.
 pub fn pearsonr(
-    x: &List[f64],
-    y: &List[f64],
+    x: &Array[f64],
+    y: &Array[f64],
     alternative: Alternative = Alternative.TwoSided,
 ) -> TestResult:
+    x := sample_list(x)
+    y := sample_list(y)
     require("x and y have the same length, at least 2"):
         x.len() == y.len() && x.len() >= 2
     n := x.len()
-    mx := mean(x)
-    my := mean(y)
+    mx := mean_list(&x)
+    my := mean_list(&y)
     let xm = [for v in x => v - mx]
     let ym = [for v in y => v - my]
     # Scale by the largest deviation first, as SciPy, so the norms
@@ -200,14 +217,16 @@ fn r_pvalue(r: f64, n: f64, alternative: Alternative) -> f64:
 ## Spearman's rank correlation, with SciPy's t approximation for the
 ## p-value (n − 2 degrees of freedom). SciPy's `spearmanr`.
 pub fn spearmanr(
-    x: &List[f64],
-    y: &List[f64],
+    x: &Array[f64],
+    y: &Array[f64],
     alternative: Alternative = Alternative.TwoSided,
 ) -> TestResult:
+    x := sample_list(x)
+    y := sample_list(y)
     require("x and y have the same length, at least 2"):
         x.len() == y.len() && x.len() >= 2
-    rx := rankdata(x)
-    ry := rankdata(y)
+    let (rx, _) = rank_with_ties(&x)
+    let (ry, _) = rank_with_ties(&y)
     rs := corrcoef(&rx, &ry)
     dof := f64(x.len()) - 2.0
     t := rs * (dof / ((rs + 1.0) * (1.0 - rs))).max(0.0).sqrt()
@@ -217,8 +236,8 @@ pub fn spearmanr(
 
 # NumPy's corrcoef of two vectors: cov/√(var·var), clipped.
 fn corrcoef(x: &List[f64], y: &List[f64]) -> f64:
-    mx := mean(x)
-    my := mean(y)
+    mx := mean_list(x)
+    my := mean_list(y)
     let sxy = 0.0
     let sxx = 0.0
     let syy = 0.0
@@ -234,11 +253,13 @@ fn corrcoef(x: &List[f64], y: &List[f64]) -> f64:
 ## are no ties and n ≤ 33 (or nearly every pair agrees), else asymptotic
 ## with the tie-corrected variance. SciPy's `kendalltau`.
 pub fn kendalltau(
-    x: &List[f64],
-    y: &List[f64],
+    x: &Array[f64],
+    y: &Array[f64],
     method: Method = Method.Auto,
     alternative: Alternative = Alternative.TwoSided,
 ) -> RankTestResult:
+    x := sample_list(x)
+    y := sample_list(y)
     require("x and y have the same length"):
         x.len() == y.len()
     require("kendalltau has no permutation method"):
@@ -458,15 +479,17 @@ pub struct Regression:
     pub intercept_stderr: f64
 
 pub fn linregress(
-    x: &List[f64],
-    y: &List[f64],
+    x: &Array[f64],
+    y: &Array[f64],
     alternative: Alternative = Alternative.TwoSided,
 ) -> Regression:
+    x := sample_list(x)
+    y := sample_list(y)
     require("x and y have the same length, at least 2"):
         x.len() == y.len() && x.len() >= 2
     n := f64(x.len())
-    xmean := mean(x)
-    ymean := mean(y)
+    xmean := mean_list(&x)
+    ymean := mean_list(&y)
     let ssxm = 0.0
     let ssym = 0.0
     let ssxym = 0.0
@@ -526,79 +549,96 @@ fn dot(a: &List[f64], b: &List[f64]) -> f64:
 
 ## Pearson's χ² goodness of fit against equal expected counts, with
 ## k − 1 − ddof degrees of freedom. SciPy's `chisquare`.
-pub fn chisquare(observed: &List[f64], ddof: usize = 0) -> TestResult:
-    m := mean(observed)
+pub fn chisquare(observed: &Array[f64], ddof: usize = 0) -> TestResult:
+    observed := sample_list(observed)
+    m := mean_list(&observed)
     expected := [for _ in observed => m]
-    chisquare_expected(observed, &expected, ddof)
+    chisquare_list(&observed, &expected, ddof)
 
 ## Pearson's χ² against `expected` counts, which must have the same total
 ## (to a relative 1.5e-8, as SciPy checks).
 pub fn chisquare_expected(
-    observed: &List[f64],
-    expected: &List[f64],
+    observed: &Array[f64],
+    expected: &Array[f64],
     ddof: usize = 0,
 ) -> TestResult:
+    chisquare_list(&sample_list(observed), &sample_list(expected), ddof)
+
+fn chisquare_list(observed: &List[f64], expected: &List[f64], ddof: usize) -> TestResult:
     require("observed and expected have the same length"):
         observed.len() == expected.len()
-    so := sum(observed)
-    se := sum(expected)
+    so := sum_list(observed)
+    se := sum_list(expected)
     require("observed and expected have the same total"):
         (so - se).abs() <= 1.4901161193847656e-8 * so.abs().max(se.abs())
     terms := [for i in 0..observed.len() => (observed[i] - expected[i]) * (
         observed[i]
         - expected[i]
     ) / expected[i]]
-    stat := sum(&terms)
+    stat := sum_list(&terms)
     k := observed.len()
     require("k − 1 − ddof ≥ 1"):
         k > 1 + ddof
     TestResult { statistic: stat, pvalue: ChiSquared::new(f64(k - 1 - ddof)).sf(stat) }
 
 ## A contingency table's χ² test of independence: the statistic, its
-## p-value, the degrees of freedom and the expected counts.
+## p-value, the degrees of freedom and the expected counts, shaped like
+## the table.
 pub struct Contingency:
     pub statistic: f64
     pub pvalue: f64
     pub dof: usize
-    pub expected: List[List[f64]]
+    pub expected: Array[f64]
 
 ## χ² test of independence of a table's rows and columns, with Yates'
 ## correction when there is one degree of freedom and `correction` is
-## set. SciPy's `chi2_contingency`.
-pub fn chi2_contingency(table: &List[List[f64]], correction: bool = true) -> Contingency:
-    rows := table.len()
+## set. SciPy's `chi2_contingency` of a table with two axes.
+pub fn chi2_contingency(table: &Array[f64], correction: bool = true) -> Contingency:
+    require("the table has two axes"):
+        table.ndim() == 2
+    shape := table.shape()
+    rows := shape[0]
+    cols := shape[1]
     require("the table has rows"):
         rows > 0
-    cols := table[0].len()
+    counts := table.to_list()
     let mut row_sums = [for _ in 0..rows => 0.0]
     let mut col_sums = [for _ in 0..cols => 0.0]
     let total = 0.0
     for i in 0..rows:
-        require("every row has the same length"):
-            table[i].len() == cols
         for j in 0..cols:
-            v := table[i][j]
+            v := counts[i * cols + j]
             require("counts are non-negative"):
                 v >= 0.0
             row_sums[i] += v
             col_sums[j] += v
             total += v
-    expected := [for i in 0..rows => [for j in 0..cols => row_sums[i] * col_sums[j] / total]]
+    expected := [for i in 0..rows * cols => row_sums[i / cols] * col_sums[i % cols] / total]
     dof := (rows - 1) * (cols - 1)
     if dof == 0:
-        return Contingency { statistic: 0.0, pvalue: 1.0, dof, expected }
+        return Contingency {
+            statistic: 0.0,
+            pvalue: 1.0,
+            dof,
+            expected: Array::from_list(expected, shape),
+        }
     let stat = 0.0
     for i in 0..rows:
         for j in 0..cols:
-            let o = table[i][j]
-            e := expected[i][j]
+            let o = counts[i * cols + j]
+            e := expected[i * cols + j]
             if dof == 1 && correction:
                 # Yates: move each count half a unit toward its expectation,
                 # never past it.
                 diff := e - o
                 o = o + diff.abs().min(0.5) * diff.signum()
             stat += (o - e) * (o - e) / e
-    Contingency { statistic: stat, pvalue: ChiSquared::new(f64(dof)).sf(stat), dof, expected }
+    Contingency {
+        statistic: stat,
+        pvalue: ChiSquared::new(f64(dof)).sf(stat),
+        dof,
+        expected: Array::from_list(expected, shape),
+    }
 
 ## Fisher's exact test of the 2 × 2 table [[a, b], [c, d]]. The statistic
 ## is the sample odds ratio ad/(bc). Two-sided, the p-value sums the
@@ -706,12 +746,14 @@ fn binom_two_sided(b: &Binomial, k: i64, n: i64, p: f64) -> f64:
 ## with the tie correction and, when `use_continuity`, a ½ continuity
 ## correction. SciPy's `mannwhitneyu`.
 pub fn mannwhitneyu(
-    x: &List[f64],
-    y: &List[f64],
+    x: &Array[f64],
+    y: &Array[f64],
     use_continuity: bool = true,
     alternative: Alternative = Alternative.TwoSided,
     method: Method = Method.Auto,
 ) -> RankTestResult:
+    x := sample_list(x)
+    y := sample_list(y)
     require("mannwhitneyu has no permutation method"):
         !is_permutation(method)
     n1 := x.len()
@@ -799,14 +841,15 @@ pub enum ZeroMethod:
 ## and is asymptotic above. SciPy's `wilcoxon`, whose default has no
 ## continuity correction.
 pub fn wilcoxon(
-    d: &List[f64],
+    d: &Array[f64],
     zero_method: ZeroMethod = ZeroMethod.Wilcox,
     correction: bool = false,
     alternative: Alternative = Alternative.TwoSided,
     method: Method = Method.Auto,
 ) -> RankTestResult:
-    st := signed_rank(d, zero_method)
-    n_zero := count_zeros(d)
+    d := sample_list(d)
+    st := signed_rank(&d, zero_method)
+    n_zero := count_zeros(&d)
     let chosen = method
     if is_auto(method):
         if !st.has_ties && n_zero == 0:
@@ -832,7 +875,7 @@ pub fn wilcoxon(
                 .Less => lo
                 .Greater => hi
                 .TwoSided => (2.0 * lo.min(hi)).min(1.0)
-        _ => p = sign_flip_p(d, zero_method, st.r_plus, alternative)
+        _ => p = sign_flip_p(&d, zero_method, st.r_plus, alternative)
     statistic := if is_two_sided(alternative): st.r_plus.min(st.r_minus) else: st.r_plus
     RankTestResult { statistic, pvalue: p.max(0.0).min(1.0), method: chosen }
 
@@ -965,9 +1008,10 @@ fn sign_flip_p(
 ## The Kruskal–Wallis H test that the groups come from one distribution,
 ## with the tie correction; χ² with k − 1 degrees of freedom. SciPy's
 ## `kruskal`.
-pub fn kruskal(groups: &List[List[f64]]) -> TestResult:
+pub fn kruskal(groups: &List[Array[f64]]) -> TestResult:
     require("at least two groups"):
         groups.len() >= 2
+    groups := [for g in groups => sample_list(&g)]
     let mut all: List[f64] = []
     for g in groups:
         for v in g:
@@ -995,24 +1039,25 @@ pub fn kruskal(groups: &List[List[f64]]) -> TestResult:
 
 ## One-way ANOVA: the F test that the groups have one mean. SciPy's
 ## `f_oneway`.
-pub fn f_oneway(groups: &List[List[f64]]) -> TestResult:
+pub fn f_oneway(groups: &List[Array[f64]]) -> TestResult:
     require("at least two groups"):
         groups.len() >= 2
+    groups := [for g in groups => sample_list(&g)]
     let mut all: List[f64] = []
     for g in groups:
         for v in g:
             all.push(v)
     bign := f64(all.len())
-    offset := mean(&all)
+    offset := mean_list(&all)
     shifted := [for v in all => v - offset]
-    total := sum(&shifted)
+    total := sum_list(&shifted)
     normalized := total * total / bign
     squares := [for v in shifted => v * v]
-    sstot := sum(&squares) - normalized
+    sstot := sum_list(&squares) - normalized
     let ssbn = 0.0
     for g in groups:
         sg := [for v in g => v - offset]
-        s := sum(&sg)
+        s := sum_list(&sg)
         ssbn += s * s / f64(g.len())
     ssbn = ssbn - normalized
     sswn := sstot - ssbn
@@ -1030,21 +1075,22 @@ pub enum Center:
     Trimmed
 
 ## Levene's test that the groups have equal variances. SciPy's `levene`.
-pub fn levene(groups: &List[List[f64]], center: Center = Center.Median) -> TestResult:
+pub fn levene(groups: &List[Array[f64]], center: Center = Center.Median) -> TestResult:
     k := groups.len()
     require("at least two groups"):
         k >= 2
+    groups := [for g in groups => sample_list(&g)]
     let ntot = 0.0
     let zbar = 0.0
     let mut deviations: List[List[f64]] = []
     let mut zbars: List[f64] = []
     for g in groups:
         c := match center:
-            .Median => median(&g)
-            .Mean => mean(&g)
-            .Trimmed => trim_mean(&g, 0.05)
+            .Median => median_list(&g)
+            .Mean => mean_list(&g)
+            .Trimmed => trim_mean_list(&g, 0.05)
         z := [for v in g => (v - c).abs()]
-        zm := mean(&z)
+        zm := mean_list(&z)
         zbars.push(zm)
         zbar += zm * f64(g.len())
         ntot += f64(g.len())
@@ -1055,23 +1101,24 @@ pub fn levene(groups: &List[List[f64]], center: Center = Center.Median) -> TestR
     for i in 0..k:
         numer += f64(groups[i].len()) * (zbars[i] - zbar) * (zbars[i] - zbar)
         sq := [for v in deviations[i] => (v - zbars[i]) * (v - zbars[i])]
-        dvar += sum(&sq)
+        dvar += sum_list(&sq)
     w := (ntot - f64(k)) * numer / ((f64(k) - 1.0) * dvar)
     TestResult { statistic: w, pvalue: FisherF::new(f64(k) - 1.0, ntot - f64(k)).sf(w) }
 
 ## Bartlett's test that normal groups have equal variances. SciPy's
 ## `bartlett`.
-pub fn bartlett(groups: &List[List[f64]]) -> TestResult:
+pub fn bartlett(groups: &List[Array[f64]]) -> TestResult:
     k := f64(groups.len())
     require("at least two groups"):
         groups.len() >= 2
+    groups := [for g in groups => sample_list(&g)]
     let ntot = 0.0
     let pooled = 0.0
     let log_sum = 0.0
     let inv_sum = 0.0
     for g in groups:
         ni := f64(g.len())
-        v := var(&g, 1)
+        v := var_list(&g, 1)
         ntot += ni
         pooled += (ni - 1.0) * v
         log_sum += (ni - 1.0) * v.ln()
@@ -1086,11 +1133,14 @@ pub fn bartlett(groups: &List[List[f64]]) -> TestResult:
 
 ## D'Agostino's test that the skewness is that of a normal sample
 ## (n ≥ 8). SciPy's `skewtest`.
-pub fn skewtest(x: &List[f64], alternative: Alternative = Alternative.TwoSided) -> TestResult:
+pub fn skewtest(x: &Array[f64], alternative: Alternative = Alternative.TwoSided) -> TestResult:
+    skewtest_list(&sample_list(x), alternative)
+
+fn skewtest_list(x: &List[f64], alternative: Alternative) -> TestResult:
     n := f64(x.len())
     if n < 8.0:
         return TestResult { statistic: NAN, pvalue: NAN }
-    b2 := skew(x)
+    b2 := skew_list(x)
     let y = b2 * ((n + 1.0) * (n + 3.0) / (6.0 * (n - 2.0))).sqrt()
     beta2 := (
         3.0
@@ -1110,11 +1160,14 @@ pub fn skewtest(x: &List[f64], alternative: Alternative = Alternative.TwoSided) 
 
 ## Anscombe and Glynn's test that the kurtosis is that of a normal
 ## sample (n ≥ 5). SciPy's `kurtosistest`.
-pub fn kurtosistest(x: &List[f64], alternative: Alternative = Alternative.TwoSided) -> TestResult:
+pub fn kurtosistest(x: &Array[f64], alternative: Alternative = Alternative.TwoSided) -> TestResult:
+    kurtosistest_list(&sample_list(x), alternative)
+
+fn kurtosistest_list(x: &List[f64], alternative: Alternative) -> TestResult:
     n := f64(x.len())
     if n < 5.0:
         return TestResult { statistic: NAN, pvalue: NAN }
-    b2 := kurtosis(x, false)
+    b2 := kurtosis_list(x, false)
     e := 3.0 * (n - 1.0) / (n + 1.0)
     varb2 := 24.0 * n * (n - 2.0) * (n - 3.0) / ((n + 1.0) * (n + 1.0) * (n + 3.0) * (n + 5.0))
     xs := (b2 - e) / varb2.sqrt()
@@ -1136,8 +1189,9 @@ pub fn kurtosistest(x: &List[f64], alternative: Alternative = Alternative.TwoSid
 ## D'Agostino and Pearson's omnibus test of normality: the sum of the
 ## squared skewness and kurtosis z-scores, χ² with 2 degrees of freedom.
 ## SciPy's `normaltest`.
-pub fn normaltest(x: &List[f64]) -> TestResult:
-    s := skewtest(x).statistic
-    k := kurtosistest(x).statistic
+pub fn normaltest(x: &Array[f64]) -> TestResult:
+    x := sample_list(x)
+    s := skewtest_list(&x, Alternative.TwoSided).statistic
+    k := kurtosistest_list(&x, Alternative.TwoSided).statistic
     stat := s * s + k * k
     TestResult { statistic: stat, pvalue: ChiSquared::new(2.0).sf(stat) }

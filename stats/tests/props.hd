@@ -1,9 +1,11 @@
 # Properties: every distribution's tails add to one and its quantiles
 # invert its cdf; discrete quantiles are the smallest k that reach p;
 # sample means sit within five standard errors of the true mean; the
-# exact rank-test nulls equal brute-force enumeration; and p-values
-# behave.
+# exact rank-test nulls equal brute-force enumeration; p-values behave;
+# a strided view reduces as its contiguous copy does; and the axis
+# reductions equal the reduction of each lane.
 
+use dep.ndarray.{Array}
 use dep.random.default_rng
 use pkg.{
     Alternative,
@@ -33,18 +35,39 @@ use pkg.{
     Uniform,
     Weibull,
     ZeroMethod,
+    describe,
+    gmean,
+    iqr,
     kendalltau,
+    kurtosis,
     mannwhitneyu,
     mean,
+    mean_axis,
+    median,
+    median_axis,
+    mode,
+    moment,
     quantile,
+    quantile_axis,
     quantile_sorted,
-    sorted,
     rankdata,
+    sem,
+    skew,
+    sorted,
+    std,
+    std_axis,
+    sum,
+    trim_mean,
     ttest_ind,
     var,
+    var_axis,
     wilcoxon,
+    zscore,
 }
 use std.testing.{Choices, it_prop_with}
+
+fn arr(values: &List[f64]) -> Array[f64]:
+    Array::vector(*values)
 
 fn unit(c: &mut Choices) -> (usize, f64, u64):
     k := c.int(0usize..=15)
@@ -97,7 +120,7 @@ fn sample_mean[D < Continuous](d: &D, seed: u64, what: string) -> void:
         return
     let mut g = default_rng(seed)
     n := 4000
-    xs := [for _ in 0..n => d.sample(&mut g)]
+    xs := arr(&[for _ in 0..n => d.sample(&mut g)])
     se := (v / f64(n)).sqrt()
     assert(
         (mean(&xs) - d.mean()).abs() < 5.0 * se + 1.0e-12,
@@ -169,7 +192,7 @@ fn discrete_identities[D < Discrete](d: &D, p: f64, seed: u64, what: string) -> 
         assert((d.pmf(t) - step).abs() <= 1.0e-13 * d.pmf(t) + 4.0e-16, reason="$what pmf($t)")
     let mut g = default_rng(seed)
     n := 4000
-    xs := [for _ in 0..n => f64(d.sample(&mut g))]
+    xs := arr(&[for _ in 0..n => f64(d.sample(&mut g))])
     se := (d.var() / f64(n)).sqrt()
     assert(
         (mean(&xs) - d.mean()).abs() < 5.0 * se + 1.0e-12,
@@ -235,7 +258,7 @@ it_prop_with("exact Mann–Whitney p-values equal enumeration", gen=small_sample
     input: (List[f64], List[f64], usize),
 ):
     let (x, y, k) = input
-    r := mannwhitneyu(&x, &y, true, alt(k), Method.Exact)
+    r := mannwhitneyu(&arr(&x), &arr(&y), true, alt(k), Method.Exact)
     m := x.len()
     n := y.len()
     u1 := r.statistic
@@ -258,8 +281,8 @@ it_prop_with("exact Wilcoxon equals the sign-flip permutation without ties", gen
     let mut d = x
     for v in y:
         d.push(v + 0.0625)
-    exact := wilcoxon(&d, ZeroMethod.Wilcox, false, alt(k), Method.Exact)
-    perm := wilcoxon(&d, ZeroMethod.Wilcox, false, alt(k), Method.Permutation)
+    exact := wilcoxon(&arr(&d), ZeroMethod.Wilcox, false, alt(k), Method.Exact)
+    perm := wilcoxon(&arr(&d), ZeroMethod.Wilcox, false, alt(k), Method.Permutation)
     assert_equal(exact.statistic, perm.statistic)
     assert(
         (exact.pvalue - perm.pvalue).abs() < 1.0e-14,
@@ -323,7 +346,7 @@ it_prop_with("exact Kendall p-values equal enumeration", gen=shuffled, cases=200
 ):
     let (y, k) = input
     x := [for i in 0..y.len() => f64(i)]
-    r := kendalltau(&x, &y, Method.Exact, alt(k))
+    r := kendalltau(&arr(&x), &arr(&y), Method.Exact, alt(k))
     let (le, ge, _) = kendall_counts(y.len(), r.statistic)
     want := match alt(k):
         .Less => le
@@ -343,7 +366,9 @@ fn two_samples(c: &mut Choices) -> (List[f64], List[f64]):
 it_prop_with("one-sided p-values add to one; two-sided is twice the smaller", gen=two_samples, cases=200, prop=fn!(
     input: (List[f64], List[f64]),
 ):
-    let (a, b) = input
+    let (al, bl) = input
+    a := arr(&al)
+    b := arr(&bl)
     for ev in [true, false]:
         less := ttest_ind(&a, &b, ev, Alternative.Less).pvalue
         greater := ttest_ind(&a, &b, ev, Alternative.Greater).pvalue
@@ -353,14 +378,14 @@ it_prop_with("one-sided p-values add to one; two-sided is twice the smaller", ge
     u := mannwhitneyu(&a, &b)
     assert(u.pvalue >= 0.0 && u.pvalue <= 1.0)
     # Ranks always add to n(n + 1)/2, ties or not.
-    all := [for v in a => (v * 4.0).round()]
+    all := a.map(fn(v: f64) -> f64: (v * 4.0).round())
     let s = 0.0
-    for r in rankdata(&all):
+    for r in rankdata(&all).to_list():
         s += r
     nf := f64(all.len())
     assert_equal(s, nf * (nf + 1.0) / 2.0)
     # Shifting moves the mean and leaves the variance.
-    shifted := [for v in a => v + 1000.0]
+    shifted := a.map(fn(v: f64) -> f64: v + 1000.0)
     assert((mean(&shifted) - mean(&a) - 1000.0).abs() < 1.0e-9)
     assert((var(&shifted) - var(&a)).abs() < 1.0e-9 * var(&a).max(1.0e-3))
     # Quantiles are monotone in q.
@@ -384,7 +409,8 @@ fn quantile_case(c: &mut Choices) -> (List[f64], f64, usize):
 it_prop_with("selecting a quantile equals reading it from the sorted data", gen=quantile_case, cases=400, prop=fn!(
     input: (List[f64], f64, usize),
 ):
-    let (x, q, m) = input
+    let (xl, q, m) = input
+    x := arr(&xl)
     method := match m:
         0 => QuantileMethod.InvertedCdf
         1 => QuantileMethod.AveragedInvertedCdf
@@ -396,4 +422,97 @@ it_prop_with("selecting a quantile equals reading it from the sorted data", gen=
         7 => QuantileMethod.MedianUnbiased
         _ => QuantileMethod.NormalUnbiased
     assert_equal(quantile(&x, q, method), quantile_sorted(&sorted(&x), q, method))
+)
+
+# ---- layouts and axes ----
+
+# Values with ties (for medians and modes), positive (for `gmean`).
+fn tied_value(c: &mut Choices) -> f64:
+    f64(c.int(1i64..=12)) * 0.75 + c.choose([0.0, 0.0, c.float(0.0..1.0)])
+
+fn matrix(c: &mut Choices) -> (List[f64], usize, usize):
+    m := c.int(1usize..=12)
+    n := c.int(1usize..=12)
+    ([for _ in 0..m * n => tied_value(c)], m, n)
+
+# Equal, NaN equal to NaN.
+fn same(a: f64, b: f64, what: string) -> void:
+    assert(a == b || (a.is_nan() && b.is_nan()), reason="$what: $a vs $b")
+
+it_prop_with("a transposed view sums in memory order, as NumPy does; order-free results equal its copy's", gen=matrix, cases=300, prop=fn!(
+    input: (List[f64], usize, usize),
+):
+    let (data, m, n) = input
+    base := Array::from_list(data, [m, n])
+    view := base.transpose()
+    copy := view.to_standard()
+    # NumPy adds a transposed array's elements in memory order, so its sum
+    # is the untransposed array's, bit for bit (and may differ from the
+    # sum of its row-major copy in the last bit).
+    same(sum(&view), sum(&base), "sum")
+    same(mean(&view), mean(&base), "mean")
+    same(var(&view, 1), var(&base, 1), "var")
+    same(std(&view), std(&base), "std")
+    same(sem(&view), sem(&base), "sem")
+    same(moment(&view, 3), moment(&base, 3), "moment")
+    same(skew(&view), skew(&base), "skew")
+    same(kurtosis(&view), kurtosis(&base), "kurtosis")
+    same(gmean(&view), gmean(&base), "gmean")
+    same(median(&view), median(&copy), "median")
+    same(
+        quantile(&view, 0.3, QuantileMethod.Hazen),
+        quantile(&copy, 0.3, QuantileMethod.Hazen),
+        "quantile",
+    )
+    same(iqr(&view), iqr(&copy), "iqr")
+    same(trim_mean(&view, 0.2), trim_mean(&copy, 0.2), "trim_mean")
+    assert_equal(mode(&view), mode(&copy))
+    d := describe(&view)
+    e := describe(&copy)
+    b := describe(&base)
+    same(d.variance, b.variance, "describe variance")
+    same(d.kurtosis, b.kurtosis, "describe kurtosis")
+    assert_equal((d.n, d.min, d.max), (e.n, e.min, e.max))
+    # Element-wise results keep the shape; ranks and sorts flatten, as
+    # SciPy's and NumPy's do with axis=None.
+    z := zscore(&view, 1)
+    assert_equal(z.shape(), [n, m])
+    zs := z.to_list()
+    zc := zscore(&copy, 1).to_list()
+    for i in 0..zs.len():
+        same(zs[i], zc[i], "zscore[$i]")
+    assert_equal(rankdata(&view).to_list(), rankdata(&copy).to_list())
+    assert_equal(rankdata(&view).shape(), [m * n])
+    assert_equal(sorted(&view).to_list(), sorted(&copy).to_list())
+)
+
+fn cube(c: &mut Choices) -> (List[f64], List[usize], usize, bool):
+    shape := [for _ in 0..3 => c.int(1usize..=5)]
+    count := shape[0] * shape[1] * shape[2]
+    ([for _ in 0..count => tied_value(c)], shape, c.int(0usize..=2), c.bool())
+
+it_prop_with("axis reductions equal the reduction of each lane", gen=cube, cases=300, prop=fn!(
+    input: (List[f64], List[usize], usize, bool),
+):
+    let (data, shape, axis, transposed) = input
+    built := Array::from_list(data, shape)
+    # A transposed view has strides in reverse order.
+    x := if transposed: built.transpose() else: built
+    dims := x.shape()
+    others := [for k in 0..3 if k != axis => k]
+    means := mean_axis(&x, axis)
+    vars := var_axis(&x, axis, 1)
+    stds := std_axis(&x, axis)
+    medians := median_axis(&x, axis)
+    q3 := quantile_axis(&x, 0.75, axis, QuantileMethod.Weibull)
+    assert_equal(means.shape(), [dims[others[0]], dims[others[1]]])
+    for i in 0..dims[others[0]]:
+        for j in 0..dims[others[1]]:
+            # Drop the later axis first, so the earlier keeps its number.
+            lane := x.index_axis(others[1], j).index_axis(others[0], i)
+            same(means[(i, j)], mean(&lane), "mean ($i, $j)")
+            same(vars[(i, j)], var(&lane, 1), "var ($i, $j)")
+            same(stds[(i, j)], std(&lane), "std ($i, $j)")
+            same(medians[(i, j)], median(&lane), "median ($i, $j)")
+            same(q3[(i, j)], quantile(&lane, 0.75, QuantileMethod.Weibull), "quantile ($i, $j)")
 )

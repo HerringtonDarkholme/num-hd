@@ -9,15 +9,21 @@
 ##   scale)`. Each has `pdf`, `logpdf`, `cdf`, `sf`, `logcdf`, `logsf`,
 ##   `ppf`, `isf`, moments and `sample`, which draws through `random`.
 ##   Upper tails are computed as upper tails, never as `1 - cdf`.
-## - **Descriptive statistics** take a 1-d sample: `mean` and `var` are
-##   NumPy's pairwise sums, bit for bit; `quantile` has NumPy's nine
-##   methods.
-## - **Tests** return the statistic and p-value. `Alternative` picks the
-##   tail; for rank tests, `Method` picks exact or asymptotic, with
-##   SciPy's `auto` rules.
+## - **Descriptive statistics** take an `Array` of any shape and layout
+##   and reduce every element (SciPy's `axis=None`); `mean_axis`,
+##   `var_axis`, `std_axis`, `median_axis` and `quantile_axis` reduce
+##   along one axis. `mean` and `var` are NumPy's pairwise sums, bit for
+##   bit; `quantile` has NumPy's nine methods.
+## - **Tests** take one-axis `Array`s (a list of them for `kruskal`,
+##   `f_oneway`, `levene` and `bartlett`) and return the statistic and
+##   p-value. `Alternative` picks the tail; for rank tests, `Method`
+##   picks exact or asymptotic, with SciPy's `auto` rules.
+## - Distributions' methods take one number; apply them to an array with
+##   `x.map(...)`.
 ##
 ## ```hd
-## use pkg.{Alternative, Continuous, Normal, StudentT, mean, ttest_1samp}
+## use dep.ndarray.{Array, IntoArray}
+## use pkg.{Alternative, Continuous, Normal, StudentT, mean, mean_axis, median, ttest_1samp}
 ##
 ## # The 97.5% point of the standard normal, and a tail far out.
 ## z := Normal::standard().ppf(0.975)
@@ -26,12 +32,19 @@
 ## # Past where the tail underflows, its log stays finite.
 ## assert((Normal::standard().logsf(100.0) + 5005.524208).abs() < 1.0e-6)
 ##
-## x := [5.1, 4.9, 5.6, 5.8, 6.0, 5.4, 5.2]
+## let x: Array[f64] = [5.1, 4.9, 5.6, 5.8, 6.0, 5.4, 5.2].into()
 ## r := ttest_1samp(&x, 5.0, Alternative.Greater)
 ## assert(r.pvalue < 0.05)
 ## let (lo, hi) = r.confidence_interval(0.95)
 ## assert(lo < mean(&x) && hi > 1.0e300)
 ## assert_equal(StudentT::new(6.0).sf(r.statistic), r.pvalue)
+##
+## # A 2 × 3 table: reductions take every element, or one axis.
+## t := Array::from_list([1.0, 2.0, 3.0, 4.0, 5.0, 9.0], [2, 3])
+## assert_equal(median(&t), 3.5)
+## assert_equal(mean_axis(&t, 1).to_list(), [2.0, 6.0])
+## # A distribution's cdf, element by element.
+## assert_equal(x.map(fn(v: f64) -> f64: Normal::standard().cdf(v - 5.4))[5], 0.5)
 ## ```
 
 pub use self.continuous.{
@@ -63,10 +76,13 @@ pub use self.describe.{
     iqr,
     kurtosis,
     mean,
+    mean_axis,
     median,
+    median_axis,
     mode,
     moment,
     quantile,
+    quantile_axis,
     quantile_sorted,
     quantiles,
     rankdata,
@@ -74,9 +90,11 @@ pub use self.describe.{
     skew,
     sorted,
     std,
+    std_axis,
     sum,
     trim_mean,
     var,
+    var_axis,
     variation,
     zscore,
 }

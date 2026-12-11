@@ -1,177 +1,102 @@
-## Descriptive statistics of a 1-d sample, NumPy's and SciPy's formulas.
+## Descriptive statistics, NumPy's and SciPy's formulas.
 ##
-## Sums are NumPy's pairwise sums, so `mean` and `var` equal NumPy's to
-## the last bit; the moments follow `scipy.stats`. A NaN anywhere gives
-## NaN. For n-d data, run these along an axis with `ndarray`'s lane
-## kernels.
+## Each reduction takes an array of any shape and layout and reduces
+## every element, in row-major order: SciPy's `axis=None`. `mean_axis`,
+## `var_axis`, `std_axis`, `median_axis` and `quantile_axis` reduce
+## along one axis and drop it. Sums are NumPy's pairwise sums, so `mean`
+## and `var` equal NumPy's to the last bit; the moments follow
+## `scipy.stats`. A NaN anywhere gives NaN.
 
+use dep.ndarray.{Array}
 use std.cmp.{Ordering, max, min}
 use std.contract.require
+use std.ops.FnMut
 
 NAN := 0.0 / 0.0
 EPS := 2.220446049250313e-16
 
-## The sum, by NumPy's pairwise summation: blocks of 128 summed with
-## eight accumulators, halves added recursively.
-pub fn sum(x: &List[f64]) -> f64:
-    pairwise(x, 0, x.len())
-
-fn pairwise(x: &List[f64], start: usize, n: usize) -> f64:
-    if n < 8:
-        let s = -0.0
-        for i in start..start + n:
-            s += x[i]
-        return s
-    if n <= 128:
-        let r0 = x[start]
-        let r1 = x[start + 1]
-        let r2 = x[start + 2]
-        let r3 = x[start + 3]
-        let r4 = x[start + 4]
-        let r5 = x[start + 5]
-        let r6 = x[start + 6]
-        let r7 = x[start + 7]
-        let i = 8
-        while i < n - n % 8:
-            r0 += x[start + i]
-            r1 += x[start + i + 1]
-            r2 += x[start + i + 2]
-            r3 += x[start + i + 3]
-            r4 += x[start + i + 4]
-            r5 += x[start + i + 5]
-            r6 += x[start + i + 6]
-            r7 += x[start + i + 7]
-            i += 8
-        let s = ((r0 + r1) + (r2 + r3)) + ((r4 + r5) + (r6 + r7))
-        while i < n:
-            s += x[start + i]
-            i += 1
-        return s
-    let half = n / 2
-    half -= half % 8
-    pairwise(x, start, half) + pairwise(x, start + half, n - half)
+## The sum of every element, NumPy's pairwise summation (`ndarray`'s
+## `Array.sum`): blocks of 128 summed with eight accumulators, halves
+## added recursively.
+pub fn sum(x: &Array[f64]) -> f64:
+    x.sum()
 
 ## The arithmetic mean (NaN when empty).
-pub fn mean(x: &List[f64]) -> f64:
-    sum(x) / f64(x.len())
+pub fn mean(x: &Array[f64]) -> f64:
+    mean_list(&x.to_memory_list())
 
 ## The variance with `ddof` delta degrees of freedom: Σ(x − x̄)²/(n −
 ## ddof). `ddof = 1` is the unbiased sample variance.
-pub fn var(x: &List[f64], ddof: usize = 0) -> f64:
-    m := mean(x)
-    sq := [for v in x => (v - m) * (v - m)]
-    sum(&sq) / f64(x.len() - min(ddof, x.len()))
+pub fn var(x: &Array[f64], ddof: usize = 0) -> f64:
+    var_list(&x.to_memory_list(), ddof)
 
 ## The standard deviation, √var.
-pub fn std(x: &List[f64], ddof: usize = 0) -> f64:
+pub fn std(x: &Array[f64], ddof: usize = 0) -> f64:
     var(x, ddof).sqrt()
 
 ## The standard error of the mean: std(ddof)/√n.
-pub fn sem(x: &List[f64], ddof: usize = 1) -> f64:
+pub fn sem(x: &Array[f64], ddof: usize = 1) -> f64:
     std(x, ddof) / f64(x.len()).sqrt()
 
 ## The `order`-th central moment, Σ(x − x̄)ᵏ/n.
-pub fn moment(x: &List[f64], order: u32) -> f64:
+pub fn moment(x: &Array[f64], order: u32) -> f64:
     if order == 0:
         return 1.0
     if order == 1:
         return 0.0
-    m := mean(x)
-    central_moment(x, order, m)
-
-# SciPy's `_moment`: (x − m)ᵏ by repeated squaring, then the mean.
-fn central_moment(x: &List[f64], order: u32, m: f64) -> f64:
-    let mut steps: List[u32] = [order]
-    let k = order
-    while k > 2:
-        k = if k % 2 == 1: (k - 1) / 2 else: k / 2
-        steps.push(k)
-    terms := [for v in x => power_term(v - m, &steps)]
-    mean(&terms)
-
-fn power_term(d: f64, steps: &List[u32]) -> f64:
-    let s = if steps[steps.len() - 1] == 1: d else: d * d
-    let i = steps.len() - 1
-    while i > 0:
-        i -= 1
-        s = s * s
-        if steps[i] % 2 == 1:
-            s = s * d
-    s
+    x := x.to_memory_list()
+    central_moment(&x, order, mean_list(&x))
 
 ## The sample skewness m₃/m₂^1.5; with `bias = false`, the adjusted
 ## Fisher–Pearson coefficient. NaN for (nearly) constant data.
-pub fn skew(x: &List[f64], bias: bool = true) -> f64:
-    m := mean(x)
-    m2 := central_moment(x, 2, m)
-    m3 := central_moment(x, 3, m)
-    if m2 <= (EPS * m) * (EPS * m):
-        return NAN
-    n := f64(x.len())
-    if !bias && n > 2.0:
-        return ((n - 1.0) * n).sqrt() / (n - 2.0) * m3 / m2.powf(1.5)
-    m3 / m2.powf(1.5)
+pub fn skew(x: &Array[f64], bias: bool = true) -> f64:
+    skew_list(&x.to_memory_list(), bias)
 
 ## The kurtosis m₄/m₂², less 3 when `fisher` (so a normal sample is near
 ## 0); with `bias = false`, the unbiased estimator. NaN for constant data.
-pub fn kurtosis(x: &List[f64], fisher: bool = true, bias: bool = true) -> f64:
-    m := mean(x)
-    m2 := central_moment(x, 2, m)
-    m4 := central_moment(x, 4, m)
-    if m2 <= (EPS * m) * (EPS * m):
-        return NAN
-    n := f64(x.len())
-    let k = m4 / m2.powf(2.0)
-    if !bias && n > 3.0:
-        k = (
-            1.0 / (n - 2.0) / (n - 3.0) * (
-                (n * n - 1.0) * m4 / m2.powf(2.0)
-                - 3.0 * (n - 1.0).powf(2.0)
-            )
-            + 3.0
-        )
-    if fisher: k - 3.0 else: k
+pub fn kurtosis(x: &Array[f64], fisher: bool = true, bias: bool = true) -> f64:
+    kurtosis_list(&x.to_memory_list(), fisher, bias)
 
 ## The geometric mean, exp(mean(ln x)).
-pub fn gmean(x: &List[f64]) -> f64:
-    logs := [for v in x => v.ln()]
-    mean(&logs).exp()
+pub fn gmean(x: &Array[f64]) -> f64:
+    logs := [for v in x.to_memory_list() => v.ln()]
+    mean_list(&logs).exp()
 
 ## The harmonic mean, n/Σ(1/x), for x ≥ 0 (0 if any value is 0).
-pub fn hmean(x: &List[f64]) -> f64:
+pub fn hmean(x: &Array[f64]) -> f64:
+    x := x.to_memory_list()
     for v in x:
         require("hmean needs non-negative values"):
             !(v < 0.0)
         if v == 0.0:
             return 0.0
     inverses := [for v in x => 1.0 / v]
-    f64(x.len()) / sum(&inverses)
+    f64(x.len()) / sum_list(&inverses)
 
 ## The coefficient of variation, std(ddof)/mean.
-pub fn variation(x: &List[f64], ddof: usize = 0) -> f64:
-    std(x, ddof) / mean(x)
+pub fn variation(x: &Array[f64], ddof: usize = 0) -> f64:
+    x := x.to_memory_list()
+    var_list(&x, ddof).sqrt() / mean_list(&x)
 
-## Standard scores (x − x̄)/std(ddof).
-pub fn zscore(x: &List[f64], ddof: usize = 0) -> List[f64]:
-    m := mean(x)
-    s := std(x, ddof)
-    [for v in x => (v - m) / s]
+## Standard scores (x − x̄)/std(ddof), in an array of x's shape: SciPy's
+## `zscore(x, axis=None)`.
+pub fn zscore(x: &Array[f64], ddof: usize = 0) -> Array[f64]:
+    values := x.to_list()
+    m := mean_list(&values)
+    s := var_list(&values, ddof).sqrt()
+    Array::from_list([for v in values => (v - m) / s], x.shape())
 
 ## The mean after cutting `proportion` of the values from each end:
 ## SciPy's `trim_mean`, which cuts ⌊proportion·n⌋ from each side.
-pub fn trim_mean(x: &List[f64], proportion: f64) -> f64:
-    require("0 ≤ proportion < 1/2"):
-        proportion >= 0.0 && proportion < 0.5
-    s := sorted(x)
-    cut := usize(proportion * f64(s.len()))
-    kept := [for i in cut..s.len() - cut => s[i]]
-    mean(&kept)
+pub fn trim_mean(x: &Array[f64], proportion: f64) -> f64:
+    trim_mean_list(&x.to_list(), proportion)
 
 ## The most common value and its count; the smallest among ties, as SciPy
 ## returns. As in SciPy, NaN counts as one more value, above all the
 ## others. Empty input gives (NaN, 0).
-pub fn mode(x: &List[f64]) -> (f64, usize):
-    s := sorted(&[for v in x if !v.is_nan() => v])
+pub fn mode(x: &Array[f64]) -> (f64, usize):
+    x := x.to_list()
+    s := sorted_list(&[for v in x if !v.is_nan() => v])
     nans := x.len() - s.len()
     let best = NAN
     let best_count: usize = 0
@@ -188,8 +113,168 @@ pub fn mode(x: &List[f64]) -> (f64, usize):
         return (NAN, nans)
     (best, best_count)
 
-## A copy sorted ascending, NaNs last.
-pub fn sorted(x: &List[f64]) -> List[f64]:
+## Every element, sorted ascending with NaNs last, in one axis: NumPy's
+## `sort(x, axis=None)`.
+pub fn sorted(x: &Array[f64]) -> Array[f64]:
+    Array::vector(sorted_list(&x.to_list()))
+
+# ---- along an axis ----
+
+## Means along `axis`, which the result drops: NumPy's `mean(x, axis=k)`,
+## bit for bit. The sums are ndarray's `sum_axis`, in NumPy's order:
+## pairwise along the last axis, whole rows in order along the others.
+## So a lane's mean can differ in the last bit from `mean` of that lane
+## alone, exactly as in NumPy. An empty axis gives NaN.
+pub fn mean_axis(x: &Array[f64], axis: usize) -> Array[f64]:
+    require("the axis exists"):
+        axis < x.ndim()
+    n := f64(x.shape()[axis])
+    x.sum_axis(axis).map(fn(s: f64) -> f64: s / n)
+
+## Variances along `axis`, with `ddof`, computed as NumPy's `var(x,
+## axis=k, ddof)` does: the mean along the axis, kept as a length-1 axis,
+## is subtracted, the squares are summed along the axis (ndarray's
+## `sum_axis`, NumPy's order), and the sums are divided by `n − ddof`
+## (by 0 when `ddof ≥ n`, giving ∞ or NaN as NumPy does).
+pub fn var_axis(x: &Array[f64], axis: usize, ddof: usize = 0) -> Array[f64]:
+    require("the axis exists"):
+        axis < x.ndim()
+    # NumPy keeps `x − mean` in x's memory layout and sums it in memory
+    # order; working on the axes in memory order does the same.
+    order := x.memory_axes()
+    base := x.permute_axes(&order)
+    k := axis_position(&order, axis)
+    n := base.shape()[k]
+    m := mean_axis(&base, k).expand_dims(k)
+    squares := base.zip_with(&m, fn(v: f64, c: f64) -> f64: square(v - c))
+    denom := f64(n - min(ddof, n))
+    v := squares.sum_axis(k).map(fn(s: f64) -> f64: s / denom)
+    kept := [for a in order if a != axis => a]
+    back := [for a in 0..x.ndim() if a != axis => axis_position(&kept, a)]
+    v.permute_axes(&back).to_standard()
+
+## Standard deviations along `axis`, with `ddof`: √`var_axis`, as NumPy's
+## `std`.
+pub fn std_axis(x: &Array[f64], axis: usize, ddof: usize = 0) -> Array[f64]:
+    var_axis(x, axis, ddof).map(fn(v: f64) -> f64: v.sqrt())
+
+fn axis_position(xs: &List[usize], v: usize) -> usize:
+    for k in 0..xs.len():
+        if xs[k] == v:
+            return k
+    xs.len()
+
+fn square(v: f64) -> f64:
+    v * v
+
+## Medians along `axis`.
+pub fn median_axis(x: &Array[f64], axis: usize) -> Array[f64]:
+    reduce_axis(
+        x,
+        axis,
+        fn(lane: &List[f64]) -> f64: quantile_list(lane, 0.5, QuantileMethod.Linear)
+    )
+
+## The `q`-quantile along `axis`, by `method`.
+pub fn quantile_axis(
+    x: &Array[f64],
+    q: f64,
+    axis: usize,
+    method: QuantileMethod = QuantileMethod.Linear,
+) -> Array[f64]:
+    require("0 ≤ q ≤ 1"):
+        q >= 0.0 && q <= 1.0
+    reduce_axis(x, axis, fn(lane: &List[f64]) -> f64: quantile_list(lane, q, method))
+
+# `reduce` of each lane along `axis`; the axis is dropped.
+fn reduce_axis[F < ?Copy & FnMut(&List[f64]) -> f64](
+    x: &Array[f64],
+    axis: usize,
+    mut reduce: F,
+) -> Array[f64]:
+    require("the axis exists"):
+        axis < x.ndim()
+    shape := x.shape()
+    rest := [for k in 0..shape.len() if k != axis => shape[k]]
+    lanes := x.map_lanes(axis, fn(lane: &List[f64]) -> List[f64]: [reduce(lane)])
+    if lanes.shape()[axis] != 1:
+        # There were no lanes (another axis is empty): `map_lanes` leaves
+        # the axis's length as it was.
+        return Array::from_list([], rest)
+    lanes.index_axis(axis, 0).to_standard()
+
+# ---- list kernels, which `hypothesis` shares ----
+
+pub fn sum_list(x: &List[f64]) -> f64:
+    Array::vector(*x).sum()
+
+pub fn mean_list(x: &List[f64]) -> f64:
+    sum_list(x) / f64(x.len())
+
+pub fn var_list(x: &List[f64], ddof: usize = 0) -> f64:
+    m := mean_list(x)
+    sq := [for v in x => (v - m) * (v - m)]
+    sum_list(&sq) / f64(x.len() - min(ddof, x.len()))
+
+# SciPy's `_moment`: (x − m)ᵏ by repeated squaring, then the mean.
+fn central_moment(x: &List[f64], order: u32, m: f64) -> f64:
+    let mut steps: List[u32] = [order]
+    let k = order
+    while k > 2:
+        k = if k % 2 == 1: (k - 1) / 2 else: k / 2
+        steps.push(k)
+    terms := [for v in x => power_term(v - m, &steps)]
+    mean_list(&terms)
+
+fn power_term(d: f64, steps: &List[u32]) -> f64:
+    let s = if steps[steps.len() - 1] == 1: d else: d * d
+    let i = steps.len() - 1
+    while i > 0:
+        i -= 1
+        s = s * s
+        if steps[i] % 2 == 1:
+            s = s * d
+    s
+
+pub fn skew_list(x: &List[f64], bias: bool = true) -> f64:
+    m := mean_list(x)
+    m2 := central_moment(x, 2, m)
+    m3 := central_moment(x, 3, m)
+    if m2 <= (EPS * m) * (EPS * m):
+        return NAN
+    n := f64(x.len())
+    if !bias && n > 2.0:
+        return ((n - 1.0) * n).sqrt() / (n - 2.0) * m3 / m2.powf(1.5)
+    m3 / m2.powf(1.5)
+
+pub fn kurtosis_list(x: &List[f64], fisher: bool = true, bias: bool = true) -> f64:
+    m := mean_list(x)
+    m2 := central_moment(x, 2, m)
+    m4 := central_moment(x, 4, m)
+    if m2 <= (EPS * m) * (EPS * m):
+        return NAN
+    n := f64(x.len())
+    let k = m4 / m2.powf(2.0)
+    if !bias && n > 3.0:
+        k = (
+            1.0 / (n - 2.0) / (n - 3.0) * (
+                (n * n - 1.0) * m4 / m2.powf(2.0)
+                - 3.0 * (n - 1.0).powf(2.0)
+            )
+            + 3.0
+        )
+    if fisher: k - 3.0 else: k
+
+pub fn trim_mean_list(x: &List[f64], proportion: f64) -> f64:
+    require("0 ≤ proportion < 1/2"):
+        proportion >= 0.0 && proportion < 0.5
+    s := sorted_list(x)
+    cut := usize(proportion * f64(s.len()))
+    kept := [for i in cut..s.len() - cut => s[i]]
+    mean_list(&kept)
+
+# A copy sorted ascending, NaNs last.
+fn sorted_list(x: &List[f64]) -> List[f64]:
     let mut s = *x
     s.sort_by(fn(a: &f64, b: &f64) -> Ordering: a.total_cmp(*b))
     s
@@ -229,9 +314,43 @@ pub enum QuantileMethod:
     ## (9) Unbiased for normal data.
     NormalUnbiased
 
-## The `q`-quantile of `x`, 0 ≤ q ≤ 1, as `numpy.quantile`. It selects
-## rather than sorts: O(n), as NumPy's partition.
-pub fn quantile(x: &List[f64], q: f64, method: QuantileMethod = QuantileMethod.Linear) -> f64:
+## The `q`-quantile of every element of `x`, 0 ≤ q ≤ 1, as
+## `numpy.quantile`. It selects rather than sorts: O(n), as NumPy's
+## partition.
+pub fn quantile(x: &Array[f64], q: f64, method: QuantileMethod = QuantileMethod.Linear) -> f64:
+    quantile_list(&x.to_list(), q, method)
+
+## The quantiles at each of `qs`, sorting once; the result has `qs`'s
+## shape.
+pub fn quantiles(
+    x: &Array[f64],
+    qs: &Array[f64],
+    method: QuantileMethod = QuantileMethod.Linear,
+) -> Array[f64]:
+    s := sorted_list(&x.to_list())
+    qs.map(fn(q: f64) -> f64: quantile_sorted_list(&s, q, method))
+
+## The median (NaN when empty).
+pub fn median(x: &Array[f64]) -> f64:
+    median_list(&x.to_list())
+
+## The interquartile range, q(0.75) − q(0.25).
+pub fn iqr(x: &Array[f64], method: QuantileMethod = QuantileMethod.Linear) -> f64:
+    s := sorted_list(&x.to_list())
+    quantile_sorted_list(&s, 0.75, method) - quantile_sorted_list(&s, 0.25, method)
+
+## The quantile of already sorted data, read in row-major order.
+pub fn quantile_sorted(
+    s: &Array[f64],
+    q: f64,
+    method: QuantileMethod = QuantileMethod.Linear,
+) -> f64:
+    quantile_sorted_list(&s.to_list(), q, method)
+
+pub fn median_list(x: &List[f64]) -> f64:
+    quantile_list(x, 0.5, QuantileMethod.Linear)
+
+fn quantile_list(x: &List[f64], q: f64, method: QuantileMethod) -> f64:
     require("0 ≤ q ≤ 1"):
         q >= 0.0 && q <= 1.0
     n := x.len()
@@ -250,30 +369,7 @@ pub fn quantile(x: &List[f64], q: f64, method: QuantileMethod = QuantileMethod.L
             b = v[k]
     lerp(a, b, g)
 
-## Several quantiles, sorting once.
-pub fn quantiles(
-    x: &List[f64],
-    qs: &List[f64],
-    method: QuantileMethod = QuantileMethod.Linear,
-) -> List[f64]:
-    s := sorted(x)
-    [for q in qs => quantile_sorted(&s, q, method)]
-
-## The median (NaN when empty).
-pub fn median(x: &List[f64]) -> f64:
-    quantile(x, 0.5)
-
-## The interquartile range, q(0.75) − q(0.25).
-pub fn iqr(x: &List[f64], method: QuantileMethod = QuantileMethod.Linear) -> f64:
-    s := sorted(x)
-    quantile_sorted(&s, 0.75, method) - quantile_sorted(&s, 0.25, method)
-
-## The quantile of already sorted data.
-pub fn quantile_sorted(
-    s: &List[f64],
-    q: f64,
-    method: QuantileMethod = QuantileMethod.Linear,
-) -> f64:
+fn quantile_sorted_list(s: &List[f64], q: f64, method: QuantileMethod) -> f64:
     require("0 ≤ q ≤ 1"):
         q >= 0.0 && q <= 1.0
     n := s.len()
@@ -400,14 +496,14 @@ pub enum RankMethod:
     ## Distinct ranks in order of appearance.
     Ordinal
 
-## Ranks 1..n of the values, SciPy's `rankdata`. Any NaN makes every
-## rank NaN.
-pub fn rankdata(x: &List[f64], method: RankMethod = RankMethod.Average) -> List[f64]:
-    let (ranks, _) = rank_with_ties(x, method)
-    ranks
+## Ranks 1..n of every element, in one axis: SciPy's `rankdata(x,
+## axis=None)`, which flattens. Any NaN makes every rank NaN.
+pub fn rankdata(x: &Array[f64], method: RankMethod = RankMethod.Average) -> Array[f64]:
+    let (ranks, _) = rank_with_ties(&x.to_list(), method)
+    Array::vector(ranks)
 
-## The ranks and the sizes of the groups of tied values (only groups
-## larger than one), from one sort: what the rank tests need.
+# The ranks and the sizes of the groups of tied values (only groups
+# larger than one), from one sort: what the rank tests need.
 pub fn rank_with_ties(
     x: &List[f64],
     method: RankMethod = RankMethod.Average,
@@ -453,28 +549,32 @@ pub struct Description:
     pub skewness: f64
     pub kurtosis: f64
 
-pub fn describe(x: &List[f64]) -> Description:
+pub fn describe(x: &Array[f64]) -> Description:
+    x := x.to_memory_list()
     let lo = NAN
     let hi = NAN
-    if x.len() > 0 && !has_nan(x):
-        s := sorted(x)
+    if x.len() > 0 && !has_nan(&x):
+        s := sorted_list(&x)
         lo = s[0]
         hi = s[s.len() - 1]
     Description {
         n: x.len(),
         min: lo,
         max: hi,
-        mean: mean(x),
-        variance: var(x, 1),
-        skewness: skew(x),
-        kurtosis: kurtosis(x),
+        mean: mean_list(&x),
+        variance: var_list(&x, 1),
+        skewness: skew_list(&x),
+        kurtosis: kurtosis_list(&x),
     }
 
-## The sample covariance of paired data, with `ddof` (1 by default).
-pub fn cov(x: &List[f64], y: &List[f64], ddof: usize = 1) -> f64:
+## The sample covariance of paired data, with `ddof` (1 by default):
+## the off-diagonal of NumPy's `cov(x, y)`.
+pub fn cov(x: &Array[f64], y: &Array[f64], ddof: usize = 1) -> f64:
     require("x and y have the same length"):
         x.len() == y.len()
-    mx := mean(x)
-    my := mean(y)
+    x := x.to_list()
+    y := y.to_list()
+    mx := mean_list(&x)
+    my := mean_list(&y)
     products := [for i in 0..x.len() => (x[i] - mx) * (y[i] - my)]
-    sum(&products) / f64(x.len() - min(ddof, x.len()))
+    sum_list(&products) / f64(x.len() - min(ddof, x.len()))

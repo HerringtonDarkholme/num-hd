@@ -1,0 +1,48 @@
+## `ArrayLike`: what NumPy calls *array_like*. A function that takes
+## `&X` with `X < ArrayLike[T]` accepts an `Array[T]`, a `List[T]` (one
+## axis) or a single number (a 0-d array), and calls `to_array()` once on
+## entry, as NumPy calls `asarray`. Results are always `Array`.
+
+use dep.complex.{Complex, Real}
+use pkg.array.{Array}
+
+pub trait ArrayLike[T]:
+    ## The value as an array. An `Array` is returned as it is (its buffer
+    ## is shared, not copied); a list becomes one axis; a number, 0-d.
+    fn to_array(&self) -> Array[T]
+
+impl[T] ArrayLike[T] for Array[T]:
+    fn to_array(&self) -> Array[T]:
+        *self
+
+impl[T] ArrayLike[T] for List[T]:
+    fn to_array(&self) -> Array[T]:
+        Array::vector(*self)
+
+impl ArrayLike[f64] for f64:
+    fn to_array(&self) -> Array[f64]:
+        Array::scalar(*self)
+
+impl ArrayLike[f32] for f32:
+    fn to_array(&self) -> Array[f32]:
+        Array::scalar(*self)
+
+impl ArrayLike[i64] for i64:
+    fn to_array(&self) -> Array[i64]:
+        Array::scalar(*self)
+
+impl ArrayLike[i32] for i32:
+    fn to_array(&self) -> Array[i32]:
+        Array::scalar(*self)
+
+impl ArrayLike[usize] for usize:
+    fn to_array(&self) -> Array[usize]:
+        Array::scalar(*self)
+
+impl ArrayLike[bool] for bool:
+    fn to_array(&self) -> Array[bool]:
+        Array::scalar(*self)
+
+impl[T < Real] ArrayLike[Complex[T]] for Complex[T]:
+    fn to_array(&self) -> Array[Complex[T]]:
+        Array::scalar(*self)

@@ -170,6 +170,33 @@ impl[T] Array[T]:
         self.permute_axes(&[for k in 0..rank => rank - 1 - k])
 
     ## Axis `k` of the result is axis `axes[k]` of this array.
+    ## The axes from the largest stride to the smallest (by size; ties
+    ## keep axis order): the order NumPy's iterator walks memory in. For
+    ## a standard-layout array it is `0, 1, …`; for a transpose, reversed.
+    pub fn memory_axes(&self) -> List[usize]:
+        let mut axes = [for k in 0..self.dims.len() => k]
+        for i in 1..axes.len():
+            let j = i
+            while j > 0 && self.steps[axes[j - 1]].abs() < self.steps[axes[j]].abs():
+                t := axes[j]
+                axes[j] = axes[j - 1]
+                axes[j - 1] = t
+                j -= 1
+        axes
+
+    ## The elements in memory order: NumPy's `ravel(order='K')`, the order
+    ## NumPy's reductions add in. The same as `to_list()` for a
+    ## standard-layout array (and as free); a transpose gives its buffer as
+    ## it lies.
+    pub fn to_memory_list(&self) -> List[T]:
+        self.in_memory_order().to_list()
+
+    # This array with its axes in memory order (a view; no copy).
+    fn in_memory_order(&self) -> Array[T]:
+        if self.is_standard_layout():
+            return *self
+        self.permute_axes(&self.memory_axes())
+
     pub fn permute_axes(&self, axes: &List[usize]) -> Array[T]:
         rank := self.dims.len()
         require("one entry per axis"):
@@ -604,7 +631,10 @@ impl[T < Num] Array[T]:
     ## The sum of the elements; 0 when there are none. Pairwise in blocks,
     ## as NumPy sums, so the rounding error grows like log n.
     pub fn sum(&self) -> T:
-        pairwise_sum(&self.to_list(), 0, self.len())
+        # NumPy sums in memory order: a transposed array's buffer as it
+        # lies, not its row-major copy.
+        v := self.in_memory_order()
+        pairwise_sum(&v.to_list(), 0, v.len())
 
     ## Sums along `axis`. Along the last axis each lane is summed pairwise;
     ## along another axis of a standard-layout array, whole rows are added
@@ -613,6 +643,36 @@ impl[T < Num] Array[T]:
         rank := self.dims.len()
         require("the axis exists"):
             axis < rank
+        let ones = 0
+        for k in 0..rank:
+            if k != axis && self.dims[k] == 1:
+                ones += 1
+        if ones > 0:
+            # NumPy's iterator drops length-1 axes before it chooses how to
+            # add (an axis followed only by length-1 axes is summed
+            # pairwise, as the last); do the same, then restore them.
+            let mut kept = *self
+            let mut at = axis
+            let k = rank
+            while k > 0:
+                k -= 1
+                if k != axis && self.dims[k] == 1:
+                    kept = kept.index_axis(k, 0)
+                    if k < axis:
+                        at -= 1
+            rest := [for j in 0..rank if j != axis => self.dims[j]]
+            return kept.sum_axis(at).reshape(rest)
+        if !self.is_standard_layout():
+            # A permuted contiguous array (a transpose, say) is reduced in
+            # memory order, as NumPy's iterator does: put its axes in
+            # memory order, reduce there, and put the rest back.
+            order := self.memory_axes()
+            view := self.permute_axes(&order)
+            if view.is_standard_layout():
+                r := view.sum_axis(position(&order, axis))
+                kept := [for a in order if a != axis => a]
+                back := [for a in 0..rank if a != axis => position(&kept, a)]
+                return r.permute_axes(&back).to_standard()
         if axis + 1 < rank && self.is_standard_layout():
             return self.add_rows(axis)
         if self.steps[axis] == 1 && axis + 1 == rank:
@@ -919,6 +979,12 @@ fn sign_of[T < Real](x: T) -> T:
 fn clip_one[T < PartialOrd](x: T, lo: T, hi: T) -> T:
     m := if x != x || x >= lo: x else: lo
     if m != m || m <= hi: m else: hi
+
+fn position(xs: &List[usize], v: usize) -> usize:
+    for k in 0..xs.len():
+        if xs[k] == v:
+            return k
+    xs.len()
 
 fn running_sum[T < Num](lane: &mut List[T]) -> void:
     for i in 1..lane.len():

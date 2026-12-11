@@ -2,6 +2,7 @@
 name = "stats"
 
 [dependencies]
+ndarray = { path = "../ndarray", version = "0.0.1" }
 special = { path = "../special", version = "0.0.1" }
 random = { path = "../random", version = "0.0.1" }
 

@@ -1,6 +1,7 @@
 # Edges, each with SciPy 1.18's answer: NaN, signed zeros, tiny samples,
 # degenerate tables, and quantiles at 0 and 1.
 
+use dep.ndarray.{Array, IntoArray}
 use pkg.{
     Beta,
     Binomial,
@@ -17,7 +18,9 @@ use pkg.{
     kendalltau,
     linregress,
     mean,
+    mean_axis,
     median,
+    median_axis,
     mode,
     pearsonr,
     quantile,
@@ -29,48 +32,64 @@ use pkg.{
 NAN := 0.0 / 0.0
 INF := 1.0 / 0.0
 
+fn a(values: List[f64]) -> Array[f64]:
+    values.into()
+
 it("NaN propagates through means, quantiles and ranks"):
-    x := [1.0, NAN, 2.0]
+    x := a([1.0, NAN, 2.0])
     assert(mean(&x).is_nan() && var(&x).is_nan() && median(&x).is_nan())
     # A NaN with its sign bit set sorts first, not last; still NaN.
-    y := [1.0, -NAN, 2.0]
+    y := a([1.0, -NAN, 2.0])
     assert(median(&y).is_nan())
     assert(quantile(&y, 0.0).is_nan())
-    for r in rankdata(&x):
+    for r in rankdata(&x).to_list():
         assert(r.is_nan())
 
+it("axis reductions of empty arrays"):
+    # An empty lane gives NaN, as NumPy's mean of an empty axis does.
+    rows := mean_axis(&Array::from_list([], [3, 0]), 1)
+    assert_equal(rows.shape(), [3usize])
+    for v in rows.to_list():
+        assert(v.is_nan())
+    # No lanes at all: the axis goes, nothing is left.
+    assert_equal(median_axis(&Array::from_list([], [0, 3]), 1).shape(), [0usize])
+    assert_equal(mean_axis(&Array::from_list([], [0, 0]), 0).shape(), [0usize])
+    assert_equal(mean_axis(&Array::from_list([], [2, 0, 4]), 0).shape(), [0usize, 4])
+
 it("mode counts NaN as a value above the rest"):
-    let (v, c) = mode(&[1.0, NAN, 1.0])
+    let (v, c) = mode(&a([1.0, NAN, 1.0]))
     assert_equal((v, c), (1.0, 2usize))
-    let (v2, c2) = mode(&[NAN, NAN, 1.0])
+    let (v2, c2) = mode(&a([NAN, NAN, 1.0]))
     assert(v2.is_nan() && c2 == 2)
-    let (v3, c3) = mode(&[NAN, 1.0])
+    let (v3, c3) = mode(&a([NAN, 1.0]))
     assert_equal((v3, c3), (1.0, 1usize))
-    let (v4, c4) = mode(&[])
+    let (v4, c4) = mode(&a([]))
     assert(v4.is_nan() && c4 == 0)
 
 it("−0 ties +0 in ranks"):
-    assert_equal(rankdata(&[0.0, -0.0, 0.0], RankMethod.Ordinal), [1.0, 2.0, 3.0])
-    assert_equal(rankdata(&[0.0, -0.0, 0.0]), [2.0, 2.0, 2.0])
+    x := a([0.0, -0.0, 0.0])
+    assert_equal(rankdata(&x, RankMethod.Ordinal).to_list(), [1.0, 2.0, 3.0])
+    assert_equal(rankdata(&x).to_list(), [2.0, 2.0, 2.0])
 
 it("kendalltau: −0 ties +0 within a group"):
     # Ordering x by `total_cmp` once split this tie into two halves and
     # counted pairs inside it as discordant.
-    r := kendalltau(&[0.0, -0.0, 0.0, 1.0, -0.0, 2.0], &[1.0, 2.0, 0.5, 3.0, 0.0, 2.5])
+    r := kendalltau(&a([0.0, -0.0, 0.0, 1.0, -0.0, 2.0]), &a([1.0, 2.0, 0.5, 3.0, 0.0, 2.5]))
     assert((r.statistic - 0.6024640760767093).abs() < 1.0e-15)
     assert((r.pvalue - 0.11446073756370401).abs() < 1.0e-14)
 
 it("two-point correlation and regression"):
-    r := pearsonr(&[1.0, 2.0], &[3.0, 1.0])
+    r := pearsonr(&a([1.0, 2.0]), &a([3.0, 1.0]))
     assert_equal((r.statistic, r.pvalue), (-1.0, 1.0))
-    l := linregress(&[1.0, 2.0], &[3.0, 1.0])
+    l := linregress(&a([1.0, 2.0]), &a([3.0, 1.0]))
     assert_equal((l.slope, l.intercept, l.rvalue), (-2.0, 5.0, -1.0))
     assert(l.pvalue.is_nan() && l.stderr.is_nan() && l.intercept_stderr.is_nan())
 
 it("constant samples in a t test"):
-    same := ttest_1samp(&[2.0, 2.0, 2.0], 2.0)
+    twos := a([2.0, 2.0, 2.0])
+    same := ttest_1samp(&twos, 2.0)
     assert(same.statistic.is_nan() && same.pvalue.is_nan())
-    off := ttest_1samp(&[2.0, 2.0, 2.0], 1.0)
+    off := ttest_1samp(&twos, 1.0)
     assert_equal((off.statistic, off.pvalue), (INF, 0.0))
 
 it("degenerate tables and extreme counts"):
@@ -79,9 +98,10 @@ it("degenerate tables and extreme counts"):
     g := fisher_exact(5, 0, 2, 4)
     assert_equal(g.statistic, INF)
     assert((g.pvalue - 0.0606060606060606).abs() < 1.0e-15)
-    c := chi2_contingency(&[[3.0, 4.0]])
+    c := chi2_contingency(&Array::from_list([3.0, 4.0], [1, 2]))
     assert_equal((c.statistic, c.pvalue, c.dof), (0.0, 1.0, 0usize))
-    assert_equal(c.expected, [[3.0, 4.0]])
+    assert_equal(c.expected.shape(), [1usize, 2])
+    assert_equal(c.expected.to_list(), [3.0, 4.0])
     b0 := binomtest(0, 10, 0.3)
     assert((b0.pvalue - 0.0388396033).abs() < 1.0e-10)
     bn := binomtest(10, 10, 0.3)
