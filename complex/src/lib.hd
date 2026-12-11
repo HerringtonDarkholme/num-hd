@@ -26,6 +26,11 @@ pub trait Real < Float:
         Self::from_f64(self.to_f64().ln())
     fn tan(self) -> Self:
         Self::from_f64(self.to_f64().tan())
+    fn tanh(self) -> Self:
+        Self::from_f64(self.to_f64().tanh())
+    ## The nearest integer, ties to even (C's `rint`).
+    fn rint(self) -> Self:
+        Self::from_f64(self.to_f64().round_ties_even())
 
 impl Real for f64:
     fn from_f64(x: f64) -> f64:
@@ -48,6 +53,10 @@ impl Real for f64:
         f64.ln(self)
     fn tan(self) -> f64:
         f64.tan(self)
+    fn tanh(self) -> f64:
+        f64.tanh(self)
+    fn rint(self) -> f64:
+        f64.round_ties_even(self)
 
 impl Real for f32:
     fn from_f64(x: f64) -> f32:
@@ -70,6 +79,10 @@ impl Real for f32:
         f32.ln(self)
     fn tan(self) -> f32:
         f32.tan(self)
+    fn tanh(self) -> f32:
+        f32.tanh(self)
+    fn rint(self) -> f32:
+        f32.round_ties_even(self)
 
 ## `re + im·i`.
 @derive(Eq, Debug)

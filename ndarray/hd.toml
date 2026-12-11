@@ -1,6 +1,9 @@
 [package]
 name = "ndarray"
 
+[dependencies]
+complex = { path = "../complex", version = "0.0.1" }
+
 # NumPy fixtures under tests/data, written by reference/ndarray_fixtures.py.
 [dev-capabilities]
 FsRead = ["tests/data"]

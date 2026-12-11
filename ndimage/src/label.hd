@@ -1,0 +1,133 @@
+## `label`: connected components of an n-D boolean array, numbered as
+## `scipy.ndimage.label` numbers them.
+
+use dep.ndarray.{Array}
+use std.contract.require
+
+## The 3×3×… neighbourhood SciPy's `generate_binary_structure` makes: an
+## element is a neighbour when at most `connectivity` of its coordinates
+## differ from the centre's. Connectivity 1 is the cross (faces only);
+## `rank` or more is the full cube.
+pub fn generate_binary_structure(rank: usize, connectivity: usize) -> Array[bool]:
+    let mut cells: List[bool] = []
+    for flat in 0..power_of_three(rank):
+        let rest = flat
+        let off_centre: usize = 0
+        for _ in 0..rank:
+            if rest % 3 != 1:
+                off_centre += 1
+            rest /= 3
+        cells.push(off_centre <= connectivity)
+    Array::from_list(cells, [for _ in 0..rank => 3usize])
+
+fn power_of_three(n: usize) -> usize:
+    let p: usize = 1
+    for _ in 0..n:
+        p *= 3
+    p
+
+## The connected components of the true elements of `input`, and how many
+## there are. Two true elements touch when one sits at a true cell of
+## `structure` centred on the other; the default is the cross (faces
+## only), and `generate_binary_structure(rank, rank)` gives full
+## connectivity. `structure` must be 3 wide along each of `input`'s axes
+## and symmetric about its centre; its centre is ignored.
+##
+## Components are numbered 1, 2, … in the order their first element comes
+## in row-major order, as SciPy numbers them; false elements are 0.
+pub fn label(input: &Array[bool], structure: Array[bool]? = .None) -> (Array[i32], usize):
+    dims := input.shape()
+    rank := dims.len()
+    s := structure.unwrap_or(generate_binary_structure(rank, 1))
+    require("structure has input's rank"):
+        s.shape().len() == rank
+    require("structure is 3 wide along every axis"):
+        s.shape().iter().all(fn(d: &usize) -> bool: *d == 3)
+    cells := s.to_list()
+    require("structure is symmetric about its centre"):
+        cells == cells.iter().rev().collect::[List[bool]]()
+    mask := input.to_list()
+    n := mask.len()
+    require("fewer than 2³¹ elements, so labels fit in i32"):
+        n < 2147483648
+    # Only neighbours before the centre in row-major order: the structure is
+    # symmetric, so these see every touching pair once.
+    let mut offsets: List[List[i64]] = []
+    for flat in 0..cells.len() / 2:
+        if cells[flat]:
+            let rest = flat
+            let mut delta = [for _ in 0..rank => 0i64]
+            for k in 0..rank:
+                delta[rank - 1 - k] = i64(rest % 3) - 1
+                rest /= 3
+            offsets.push(delta)
+    let mut strides = [for _ in 0..rank => 1i64]
+    for k in 0..rank:
+        if k > 0:
+            strides[rank - 1 - k] = strides[rank - k] * i64(dims[rank - k])
+    steps := [for d in &offsets => dot(d, &strides)]
+    let mut parent = [for i in 0..n => i]
+    let mut at = [for _ in 0..rank => 0i64]
+    for p in 0..n:
+        if mask[p]:
+            for j in 0..offsets.len():
+                if inside(&at, &offsets[j], &dims):
+                    q := usize(i64(p) + steps[j])
+                    if mask[q]:
+                        join(&mut parent, p, q)
+        step_index(&mut at, &dims)
+    let mut out = [for _ in 0..n => 0i32]
+    let count: usize = 0
+    for p in 0..n:
+        if mask[p]:
+            root := find(&mut parent, p)
+            if root == p:
+                count += 1
+                out[p] = i32(count)
+            else:
+                out[p] = out[root]
+    (Array::from_list(out, dims), count)
+
+fn dot(a: &List[i64], b: &List[i64]) -> i64:
+    let total: i64 = 0
+    for k in 0..a.len():
+        total += a[k] * b[k]
+    total
+
+fn inside(at: &List[i64], delta: &List[i64], dims: &List[usize]) -> bool:
+    for k in 0..at.len():
+        c := at[k] + delta[k]
+        if c < 0 || c >= i64(dims[k]):
+            return false
+    true
+
+# Advances a row-major multi-index by one element.
+fn step_index(at: &mut List[i64], dims: &List[usize]) -> void:
+    let k = at.len()
+    while k > 0:
+        k -= 1
+        at[k] += 1
+        if at[k] < i64(dims[k]):
+            return
+        at[k] = 0
+
+# Union-find whose root is always the component's earliest element, so the
+# root is where the component's number is first given out.
+fn find(parent: &mut List[usize], i: usize) -> usize:
+    let root = i
+    while parent[root] != root:
+        root = parent[root]
+    let at = i
+    while parent[at] != root:
+        next := parent[at]
+        parent[at] = root
+        at = next
+    root
+
+fn join(parent: &mut List[usize], a: usize, b: usize) -> void:
+    ra := find(parent, a)
+    rb := find(parent, b)
+    if ra < rb:
+        parent[rb] = ra
+    else if rb < ra:
+        parent[ra] = rb

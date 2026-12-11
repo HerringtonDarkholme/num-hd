@@ -5,3 +5,7 @@ name = "ndimage"
 ndarray = { path = "../ndarray", version = "0.0.1" }
 fft = { path = "../fft", version = "0.0.1" }
 linalg = { path = "../linalg", version = "0.0.1" }
+
+# SciPy fixtures under tests/data, written by reference/ndimage_fixtures.py.
+[dev-capabilities]
+FsRead = ["tests/data"]

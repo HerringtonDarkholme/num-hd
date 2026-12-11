@@ -1,5 +1,30 @@
-## N-dimensional image processing: filters, morphology, labelling and measurements, geometric transforms. Works on `ndarray`; the media libraries' `imageproc` covers 2-D images with color.
+## N-dimensional image processing on `ndarray`. Built so far: labelling
+## connected components (`label`, `generate_binary_structure`) and
+## statistics over the labelled regions (`count`, `sum`, `mean`,
+## `minimum`, `maximum`), with SciPy's numbering and results.
 ##
-## Counterpart: `scipy.ndimage`.
+## Counterpart: `scipy.ndimage`. Not started: filters (convolution,
+## Gaussian, median, rank, Sobel...), morphology (erosion, dilation,
+## opening, closing, distance transforms), geometric transforms (shift,
+## zoom, rotate, affine, map_coordinates), and the other measurements
+## (variance, center of mass, find_objects, histogram...). The plan is in
+## docs/DESIGN.md at the repository root. The media libraries'
+## `imageproc` covers 2-D images with color.
 ##
-## Not started. The plan is in docs/DESIGN.md at the repository root.
+## ```hd
+## use pkg.{Regions, generate_binary_structure, label, mean}
+## use dep.ndarray.{Array}
+##
+## image := Array::from_list([true, false, true, false, true, false], [2, 3])
+## let (cross, n) = label(&image)
+## assert(n == 3 && cross.to_list() == [1, 0, 2, 0, 3, 0])
+## # Diagonal neighbours join with full connectivity.
+## let (full, m) = label(&image, structure=.Some(generate_binary_structure(2, 2)))
+## assert(m == 1 && full.to_list() == [1, 0, 1, 0, 1, 0])
+## values := Array::from_list([1.0, 9.0, 3.0, 9.0, 5.0, 9.0], [2, 3])
+## assert(mean(&values, &cross, &.Labels([3, 1, 7])).len() == 3)
+## assert(mean(&values, &full, &.All) == [3.0])
+## ```
+
+pub use self.label.{generate_binary_structure, label}
+pub use self.measure.{Regions, count, maximum, mean, minimum, sum}

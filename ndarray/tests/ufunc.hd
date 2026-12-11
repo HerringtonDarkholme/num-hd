@@ -1,0 +1,143 @@
+# Element-wise functions and running sums against NumPy 2.5.5:
+# tests/data/ufunc.json, written by reference/ndarray_fixtures.py.
+#
+# abs, sign, round, clip, cumsum and cumprod must equal NumPy's bits
+# (NaN matches any NaN). sin, cos, exp, log and tanh must equal NumPy's
+# bits wherever the result is NaN, infinite or zero; a finite nonzero
+# result must be within 1 ulp of the correctly rounded value and 2 ulp of
+# NumPy, with the same sign. NumPy's last bit there comes from the
+# platform's C library and differs between systems.
+
+use pkg.{Array}
+use std.encoding.json.{Json, parse}
+use std.fs.{FsRead, read_text}
+use std.path.Path
+
+fn fixtures!() -> Json $ FsRead:
+    text := read_text!(Path("tests/data/ufunc.json"))
+        .expect("reference/ndarray_fixtures.py writes tests/data/ufunc.json")
+    parse(text).expect("the fixture file parses")
+
+fn list(j: Json) -> List[Json]:
+    let mut out: List[Json] = []
+    let i = 0
+    while true:
+        match j.at(i):
+            .Some(v) => out.push(v)
+            .None => break
+        i += 1
+    out
+
+fn field(j: &Json, name: string) -> Json:
+    j.get(name).expect("fixture field $name")
+
+fn float(j: &Json) -> f64:
+    f64::from_bits(j.as_text().unwrap().parse::[u64]().unwrap())
+
+fn floats(j: Json) -> List[f64]:
+    [for v in list(j) => float(&v)]
+
+fn sizes(j: Json) -> List[usize]:
+    [for v in list(j) => usize(v.as_i64().unwrap())]
+
+fn same(a: f64, b: f64) -> bool:
+    (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
+
+# Units in the last place between two finite floats of one sign.
+fn ulps(a: f64, b: f64) -> u64:
+    x := a.to_bits()
+    y := b.to_bits()
+    if x > y: x - y else: y - x
+
+fn exact_list(got: &List[f64], want: &List[f64], inputs: &List[f64], what: string) -> void:
+    assert(got.len() == want.len(), reason="$what: ${got.len()} values, want ${want.len()}")
+    for i in 0..want.len():
+        assert(same(got[i], want[i]), reason="$what(${inputs[i]}) = ${got[i]}, NumPy ${want[i]}")
+
+it("sin, cos, exp, log and tanh: NumPy's special values, 1 ulp of exact"):
+    data := fixtures!()
+    x := floats(field(&data, "inputs"))
+    a := Array::vector(x)
+    cases := field(&data, "transcendental")
+    for name in ["sin", "cos", "exp", "log", "tanh"]:
+        got := match name:
+            "sin" => a.sin()
+            "cos" => a.cos()
+            "exp" => a.exp()
+            "log" => a.log()
+            _ => a.tanh()
+        values := got.to_list()
+        case := field(&cases, name)
+        numpy := floats(field(&case, "numpy"))
+        exact := floats(field(&case, "exact"))
+        for i in 0..x.len():
+            g := values[i]
+            n := numpy[i]
+            e := exact[i]
+            what := "$name(${x[i]}) = $g"
+            if !n.is_finite() || n == 0.0 || !e.is_finite() || e == 0.0:
+                assert(same(g, n), reason="$what, NumPy $n")
+                continue
+            assert(g.is_finite() && (g < 0.0) == (e < 0.0), reason="$what, exact $e")
+            assert(ulps(g, e) <= 1, reason="$what is ${ulps(g, e)} ulp from exact $e")
+            assert(ulps(g, n) <= 2, reason="$what is ${ulps(g, n)} ulp from NumPy $n")
+
+it("abs, sign, round and clip equal NumPy bit for bit"):
+    data := fixtures!()
+    x := floats(field(&data, "inputs"))
+    a := Array::vector(x)
+    ops := field(&data, "exact")
+    exact_list(&a.abs().to_list(), &floats(field(&ops, "abs")), &x, "abs")
+    exact_list(&a.sign().to_list(), &floats(field(&ops, "sign")), &x, "sign")
+    for case in list(field(&data, "round")):
+        d := field(&case, "decimals").as_i64().unwrap()
+        exact_list(&a.round(d).to_list(), &floats(field(&case, "out")), &x, "round(_, $d)")
+    for case in list(field(&data, "clip")):
+        lo := float(&field(&case, "lo"))
+        hi := float(&field(&case, "hi"))
+        exact_list(&a.clip(lo, hi).to_list(), &floats(field(&case, "out")), &x, "clip(_, $lo, $hi)")
+
+it("cumsum and cumprod along every axis equal NumPy bit for bit"):
+    data := fixtures!()
+    for case in list(field(&data, "running")):
+        name := field(&case, "name").as_text().unwrap()
+        let a = Array::from_list(floats(field(&case, "values")), sizes(field(&case, "shape")))
+        if field(&case, "transpose").as_bool().unwrap():
+            a = a.transpose()
+        axis := field(&case, "axis").as_i64().unwrap()
+        product := field(&case, "op").as_text().unwrap() == "cumprod"
+        got := if axis < 0:
+            (if product: a.cumprod() else: a.cumsum())
+        else:
+            (if product: a.cumprod_axis(usize(axis)) else: a.cumsum_axis(usize(axis)))
+        assert(
+            got.shape() == sizes(field(&case, "out_shape")),
+            reason="$name: shape ${debug(got.shape())}",
+        )
+        want := floats(field(&case, "out"))
+        values := got.to_list()
+        for i in 0..want.len():
+            assert(same(values[i], want[i]), reason="$name [$i]: ${values[i]}, NumPy ${want[i]}")
+    a := Array::from_list(
+        [for v in list(field(&data, "int_values")) => v.as_i64().unwrap()],
+        sizes(field(&data, "int_shape")),
+    )
+    for case in list(field(&data, "int_running")):
+        axis := field(&case, "axis").as_i64().unwrap()
+        product := field(&case, "op").as_text().unwrap() == "cumprod"
+        got := if axis < 0:
+            (if product: a.cumprod() else: a.cumsum())
+        else:
+            (if product: a.cumprod_axis(usize(axis)) else: a.cumsum_axis(usize(axis)))
+        want := [for v in list(field(&case, "out")) => v.as_i64().unwrap()]
+        assert(got.to_list() == want, reason="i64 ${debug(field(&case, "op"))} axis $axis")
+
+it("f32 follows the same rules"):
+    a := Array::vector([-0.0f32, 2.5, -2.5, 0.0f32 / 0.0, 1.0f32 / 0.0, 0.0])
+    s := a.sign().to_list()
+    assert(s[0].to_bits() == 0 && s[1] == 1.0 && s[2] == -1.0 && s[3].is_nan() && s[4] == 1.0)
+    assert(a.round().to_list()[1] == 2.0 && a.round().to_list()[2] == -2.0)
+    assert(a.abs().to_list()[0].to_bits() == 0)
+    l := a.log().to_list()
+    assert(l[0] == -1.0f32 / 0.0 && l[2].is_nan() && l[4] == 1.0f32 / 0.0)
+    assert(a.clip(-1.0, 1.0).to_list()[1] == 1.0 && a.clip(-1.0, 1.0).to_list()[3].is_nan())

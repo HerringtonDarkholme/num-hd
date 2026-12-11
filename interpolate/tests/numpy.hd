@@ -1,0 +1,66 @@
+# `interp` against numpy.interp 2.5.5: tests/data/numpy.json, written by
+# reference/interpolate_fixtures.py. Every result must be NumPy's bits
+# (any NaN matches any NaN): clamping at both ends, given `left` and
+# `right`, repeated and infinite `xp`, infinite and NaN `fp`, and
+# `period`.
+
+use pkg.{interp, remainder}
+use std.encoding.json.{Json, parse}
+use std.fs.{FsRead, read_text}
+use std.path.Path
+
+fn fixtures!() -> Json $ FsRead:
+    text := read_text!(Path("tests/data/numpy.json"))
+        .expect("reference/interpolate_fixtures.py writes tests/data/numpy.json")
+    parse(text).expect("the fixture file parses")
+
+fn list(j: Json) -> List[Json]:
+    let mut out: List[Json] = []
+    let i = 0
+    while true:
+        match j.at(i):
+            .Some(v) => out.push(v)
+            .None => break
+        i += 1
+    out
+
+fn field(j: &Json, name: string) -> Json:
+    j.get(name).expect("fixture field $name")
+
+fn float(j: &Json) -> f64:
+    f64::from_bits(j.as_text().unwrap().parse::[u64]().unwrap())
+
+fn floats(j: Json) -> List[f64]:
+    [for v in list(j) => float(&v)]
+
+fn option(j: Json) -> f64?:
+    if j.is_null(): .None else: .Some(float(&j))
+
+it("interp equals numpy.interp bit for bit"):
+    for case in list(field(&fixtures!(), "cases")):
+        name := field(&case, "name").as_text().unwrap()
+        x := floats(field(&case, "x"))
+        got := interp(
+            &x,
+            &floats(field(&case, "xp")),
+            &floats(field(&case, "fp")),
+            left=option(field(&case, "left")),
+            right=option(field(&case, "right")),
+            period=option(field(&case, "period")),
+        )
+        want := floats(field(&case, "out"))
+        assert(got.len() == want.len(), reason="$name: ${got.len()} values")
+        for i in 0..want.len():
+            g := got[i]
+            w := want[i]
+            assert(
+                (g.is_nan() && w.is_nan()) || g.to_bits() == w.to_bits(),
+                reason="$name: x = ${x[i]} gives $g, NumPy $w",
+            )
+
+it("remainder is NumPy's floor modulo"):
+    assert(remainder(-7.5, 360.0) == 352.5)
+    assert(remainder(7.5, -360.0) == -352.5)
+    assert(remainder(-720.0, 360.0).to_bits() == 0)
+    assert(remainder(720.0, -360.0).to_bits() == (-0.0).to_bits())
+    assert(remainder(1.0, 0.0).is_nan() && remainder(1.0 / 0.0, 3.0).is_nan())

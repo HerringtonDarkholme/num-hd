@@ -1,0 +1,112 @@
+# `label` and the measurements against SciPy 1.18.1:
+# tests/data/scipy.json, written by reference/ndimage_fixtures.py.
+# Labels and counts must be SciPy's numbers; every measurement must be
+# SciPy's bits (any NaN matches any NaN).
+
+use dep.ndarray.{Array}
+use pkg.{Regions, count, generate_binary_structure, label, maximum, mean, minimum, sum}
+use std.encoding.json.{Json, parse}
+use std.fs.{FsRead, read_text}
+use std.path.Path
+
+fn fixtures!() -> Json $ FsRead:
+    text := read_text!(Path("tests/data/scipy.json"))
+        .expect("reference/ndimage_fixtures.py writes tests/data/scipy.json")
+    parse(text).expect("the fixture file parses")
+
+fn list(j: Json) -> List[Json]:
+    let mut out: List[Json] = []
+    let i = 0
+    while true:
+        match j.at(i):
+            .Some(v) => out.push(v)
+            .None => break
+        i += 1
+    out
+
+fn field(j: &Json, name: string) -> Json:
+    j.get(name).expect("fixture field $name")
+
+fn float(j: &Json) -> f64:
+    f64::from_bits(j.as_text().unwrap().parse::[u64]().unwrap())
+
+fn floats(j: Json) -> List[f64]:
+    [for v in list(j) => float(&v)]
+
+fn ints(j: Json) -> List[i64]:
+    [for v in list(j) => v.as_i64().unwrap()]
+
+fn sizes(j: Json) -> List[usize]:
+    [for v in ints(j) => usize(v)]
+
+fn bools(j: Json) -> List[bool]:
+    [for v in list(j) => v.as_bool().unwrap()]
+
+fn same(got: &List[f64], want: &List[f64]) -> bool:
+    if got.len() != want.len():
+        return false
+    for i in 0..want.len():
+        if !((got[i].is_nan() && want[i].is_nan()) || got[i].to_bits() == want[i].to_bits()):
+            return false
+    true
+
+it("label numbers components as SciPy does"):
+    for case in list(field(&fixtures!(), "label")):
+        name := field(&case, "name").as_text().unwrap()
+        shape := sizes(field(&case, "shape"))
+        input := Array::from_list(bools(field(&case, "input")), shape)
+        s := field(&case, "structure")
+        let structure: Array[bool]? = if s.is_null():
+            .None
+        else:
+            .Some(Array::from_list(bools(s), [for _ in &shape => 3usize]))
+        let (got, n) = label(&input, structure=structure)
+        assert(n == usize(field(&case, "count").as_i64().unwrap()), reason="$name: $n components")
+        assert(got.shape() == shape, reason="$name: shape")
+        want := [for v in ints(field(&case, "labels")) => i32(v)]
+        assert(got.to_list() == want, reason="$name: labels differ")
+
+it("count, sum, mean, minimum and maximum equal SciPy's"):
+    for case in list(field(&fixtures!(), "measure")):
+        name := field(&case, "name").as_text().unwrap()
+        shape := sizes(field(&case, "shape"))
+        values := Array::from_list(floats(field(&case, "values")), shape)
+        labels := Array::from_list([for v in ints(field(&case, "labels")) => i32(v)], shape)
+        for q in list(field(&case, "queries")):
+            kind := field(&q, "kind").as_text().unwrap()
+            let index: Regions = match kind:
+                "all" => .All
+                "one" => .Label(i32(field(&q, "index").as_i64().unwrap()))
+                _ => .Labels([for v in ints(field(&q, "index")) => i32(v)])
+            what := "$name, index $kind ${debug(field(&q, "index"))}"
+            want_count := sizes(field(&q, "count"))
+            assert(count(&values, &labels, &index) == want_count, reason="$what: count")
+            assert(
+                same(&sum(&values, &labels, &index), &floats(field(&q, "sum"))),
+                reason="$what: sum ${debug(sum(&values, &labels, &index))}",
+            )
+            assert(
+                same(&mean(&values, &labels, &index), &floats(field(&q, "mean"))),
+                reason="$what: mean ${debug(mean(&values, &labels, &index))}",
+            )
+            # SciPy raises for the extremes of an empty region with a
+            # scalar index, and so does `require` here.
+            if !field(&q, "minimum").is_null():
+                assert(
+                    same(&minimum(&values, &labels, &index), &floats(field(&q, "minimum"))),
+                    reason="$what: minimum ${debug(minimum(&values, &labels, &index))}",
+                )
+                assert(
+                    same(&maximum(&values, &labels, &index), &floats(field(&q, "maximum"))),
+                    reason="$what: maximum ${debug(maximum(&values, &labels, &index))}",
+                )
+
+it("generate_binary_structure is SciPy's"):
+    assert(
+        generate_binary_structure(2, 1).to_list()
+        == [false, true, false, true, true, true, false, true, false],
+    )
+    assert(generate_binary_structure(2, 2).to_list() == [for _ in 0..9 => true])
+    s3 := generate_binary_structure(3, 2).to_list()
+    assert(s3.len() == 27 && !s3[0] && !s3[26] && s3[1] && s3[13])
+    assert(generate_binary_structure(1, 1).to_list() == [true, true, true])

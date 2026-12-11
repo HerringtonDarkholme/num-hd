@@ -1,0 +1,154 @@
+## `interp`: NumPy's one-dimensional piecewise-linear interpolation,
+## transcribed from NumPy 2.5's C loop (`arr_interp` in
+## `compiled_base.c`) so the results are its bits: those of NumPy's arm64
+## builds, which fuse the final multiply-add.
+
+use std.contract.require
+
+# How many points either side of the last answer the search tries before
+# bisecting, as in NumPy.
+LIKELY_IN_CACHE := 8usize
+
+## The piecewise-linear function through (`xp[k]`, `fp[k]`), at each `x`.
+##
+## `xp` must be increasing (repeats allowed); as in NumPy this is not
+## checked, and an unsorted `xp` gives meaningless results. Below `xp[0]`
+## the value is `left` (default `fp[0]`); above the last point it is
+## `right` (default the last `fp`). At a repeated `xp` the last of its
+## `fp` wins. A NaN `x` gives NaN.
+##
+## With `period`, `x` and `xp` are taken modulo `|period|` (NumPy's
+## floor modulo), `xp` is sorted, and one point is added at each end so
+## the function wraps around; `left` and `right` are then ignored.
+pub fn interp(
+    x: &List[f64],
+    xp: &List[f64],
+    fp: &List[f64],
+    left: f64? = .None,
+    right: f64? = .None,
+    period: f64? = .None,
+) -> List[f64]:
+    require("xp and fp have the same length"):
+        xp.len() == fp.len()
+    require("xp has at least one point"):
+        !xp.is_empty()
+    match period:
+        .Some(p) =>
+            require("the period is not zero"):
+                p != 0.0
+            q := p.abs()
+            let (wxp, wfp) = wrap(xp, fp, q)
+            interp_sorted(&[for v in x => remainder(v, q)], &wxp, &wfp, .None, .None)
+        .None => interp_sorted(x, xp, fp, left, right)
+
+# The periodic setup: xp modulo the period, sorted (stably) with fp, then
+# the last point copied one period below the start and the first one
+# period above the end.
+fn wrap(xp: &List[f64], fp: &List[f64], period: f64) -> (List[f64], List[f64]):
+    wrapped := [for v in xp => remainder(v, period)]
+    let mut order = [for i in 0..xp.len() => i]
+    order.sort_by(fn(a: &usize, b: &usize) -> Ordering: wrapped[*a].total_cmp(wrapped[*b]))
+    n := order.len()
+    let mut sx = [wrapped[order[n - 1]] - period]
+    let mut sf = [fp[order[n - 1]]]
+    for i in order:
+        sx.push(wrapped[i])
+        sf.push(fp[i])
+    sx.push(wrapped[order[0]] + period)
+    sf.push(fp[order[0]])
+    (sx, sf)
+
+## NumPy's `a % b` for floats: C's `fmod`, moved into the divisor's sign
+## when the two differ; a zero result takes the divisor's sign.
+pub fn remainder(a: f64, b: f64) -> f64:
+    m := a % b
+    if b == 0.0:
+        return m
+    if m != 0.0:
+        return if (b < 0.0) != (m < 0.0): m + b else: m
+    0.0.copysign(b)
+
+fn interp_sorted(
+    x: &List[f64],
+    xp: &List[f64],
+    fp: &List[f64],
+    left: f64?,
+    right: f64?,
+) -> List[f64]:
+    n := xp.len()
+    low := left.unwrap_or(fp[0])
+    high := right.unwrap_or(fp[n - 1])
+    if n == 1:
+        # The search needs three points; one point is a step.
+        return [for v in x => if v < xp[0]: low else if v > xp[0]: high else: fp[0]]
+    let mut out: List[f64] = List::with_capacity(x.len())
+    let j: i64 = 0
+    for v in x:
+        if v.is_nan():
+            out.push(v)
+            continue
+        j = search(v, xp, j)
+        if j < 0:
+            out.push(low)
+            continue
+        k := usize(j)
+        if k == n:
+            out.push(high)
+        else if k == n - 1 || xp[k] == v:
+            out.push(fp[k])
+        else:
+            slope := (fp[k + 1] - fp[k]) / (xp[k + 1] - xp[k])
+            # Fused, as NumPy's arm64 builds compile `slope*(x - xp) + fp`.
+            # x86-64 builds round the product first and differ from these
+            # bits in about 15% of results, by an ulp; both were measured
+            # with NumPy 2.5.5.
+            let y = slope.mul_add(v - xp[k], fp[k])
+            # NaN from one end (inf · 0, inf − inf): try the other end, then
+            # a flat step.
+            if y.is_nan():
+                y = slope.mul_add(v - xp[k + 1], fp[k + 1])
+                if y.is_nan() && fp[k] == fp[k + 1]:
+                    y = fp[k]
+            out.push(y)
+    out
+
+## NumPy's `binary_search_with_guess`: the index i with
+## `arr[i] <= key < arr[i + 1]`, −1 below `arr[0]`, `len − 1` at the last
+## point and `len` above it. It checks around `guess` (the last answer)
+## before bisecting.
+fn search(key: f64, arr: &List[f64], guess0: i64) -> i64:
+    len := arr.len()
+    if key > arr[len - 1]:
+        return i64(len)
+    if key < arr[0]:
+        return -1
+    if len <= 4:
+        let i: usize = 1
+        while i < len && key >= arr[i]:
+            i += 1
+        return i64(i) - 1
+    let guess = if guess0 > i64(len) - 3: len - 3 else if guess0 < 1: 1 else: usize(guess0)
+    let lo: usize = 0
+    let hi: usize = len
+    if key < arr[guess]:
+        if key < arr[guess - 1]:
+            hi = guess - 1
+            if guess > LIKELY_IN_CACHE && key >= arr[guess - LIKELY_IN_CACHE]:
+                lo = guess - LIKELY_IN_CACHE
+        else:
+            return i64(guess) - 1
+    else:
+        if key < arr[guess + 1]:
+            return i64(guess)
+        if key < arr[guess + 2]:
+            return i64(guess) + 1
+        lo = guess + 2
+        if guess + LIKELY_IN_CACHE + 1 < len && key < arr[guess + LIKELY_IN_CACHE]:
+            hi = guess + LIKELY_IN_CACHE
+    while lo < hi:
+        mid := lo + (hi - lo) / 2
+        if key >= arr[mid]:
+            lo = mid + 1
+        else:
+            hi = mid
+    i64(lo) - 1

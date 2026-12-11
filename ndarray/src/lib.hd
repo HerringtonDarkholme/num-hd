@@ -17,3 +17,4 @@
 pub use self.array.{Array, arange, eye, linspace, ones, zeros}
 pub use self.combine.{concatenate, stack}
 pub use self.layout.{broadcast_shape}
+pub use self.ufunc.{maximum, minimum}

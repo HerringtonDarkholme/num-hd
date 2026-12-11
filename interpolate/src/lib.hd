@@ -1,5 +1,19 @@
-## 1-D interpolation (linear, cubic, PCHIP, Akima), B-splines and smoothing splines, then scattered n-D interpolation.
+## One-dimensional interpolation. Built so far: `interp`, NumPy's
+## piecewise-linear interpolation, with its exact results.
 ##
-## Counterpart: `scipy.interpolate`.
+## Counterpart: `numpy.interp`, then `scipy.interpolate`. Not started:
+## splines (cubic, PCHIP, Akima, B-splines, smoothing splines) and
+## scattered n-D interpolation; the plan is in docs/DESIGN.md.
 ##
-## Not started. The plan is in docs/DESIGN.md at the repository root.
+## ```hd
+## use pkg.{interp}
+##
+## xp := [0.0, 1.0, 2.0]
+## fp := [10.0, 20.0, 0.0]
+## assert(interp(&[-1.0, 0.5, 1.5, 3.0], &xp, &fp) == [10.0, 15.0, 10.0, 0.0])
+## assert(interp(&[3.0], &xp, &fp, right=.Some(-1.0)) == [-1.0])
+## # Angles: 350° and 10° are 20° apart across the wrap.
+## assert(interp(&[0.0], &[350.0, 10.0], &[1.0, 3.0], period=.Some(360.0)) == [2.0])
+## ```
+
+pub use self.interp.{interp, remainder}

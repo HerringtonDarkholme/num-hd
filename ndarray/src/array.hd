@@ -10,6 +10,8 @@ use std.ops.{Add, Div, FnMut, Index, Mul, Neg, Range, Sub}
 use std.format.Display
 use pkg.format.nested
 use pkg.layout.{broadcast_shape, clip, product, row_major, row_shape, row_starts, walk_layout}
+use dep.complex.{Real}
+use pkg.ufunc.{maximum, minimum, power_of_ten}
 
 ## An n-dimensional array of `T`, read in row-major (C) order.
 ##
@@ -610,6 +612,76 @@ impl[T < Num] Array[T]:
             self.dims[axis] >= 1
         self.reduce_lanes(axis, fn(lane: &List[T]) -> T: lane[arg_extreme(lane, lowest)])
 
+impl[T < Num] Array[T]:
+    ## Each element limited to `lo..=hi`: NumPy's `clip`, that is
+    ## `minimum(maximum(x, lo), hi)`. A NaN element or bound gives NaN, and
+    ## when `lo > hi` every element becomes `hi`.
+    pub fn clip(&self, lo: T, hi: T) -> Array[T]:
+        self.map(fn(x: T) -> T: minimum(maximum(x, lo), hi))
+
+    ## The running sums of the elements in row-major order, as one axis.
+    pub fn cumsum(&self) -> Array[T]:
+        self.flatten().cumsum_axis(0)
+
+    ## The running sums along `axis`, added one element at a time as
+    ## NumPy's `cumsum` adds them (not pairwise).
+    pub fn cumsum_axis(&self, axis: usize) -> Array[T]:
+        let mut out = self.to_standard()
+        out.update_lanes(axis, running_sum)
+        out
+
+    ## The running products of the elements in row-major order, as one
+    ## axis.
+    pub fn cumprod(&self) -> Array[T]:
+        self.flatten().cumprod_axis(0)
+
+    ## The running products along `axis`.
+    pub fn cumprod_axis(&self, axis: usize) -> Array[T]:
+        let mut out = self.to_standard()
+        out.update_lanes(axis, running_product)
+        out
+
+impl[T < Real] Array[T]:
+    ## NumPy's float ufuncs. Each is the element type's own function:
+    ## faithfully rounded, so within 1 ulp of the exact value. NumPy calls
+    ## the platform's C library, whose last bit differs between systems.
+    pub fn sin(&self) -> Array[T]:
+        self.map(fn(x: T) -> T: x.sin())
+
+    pub fn cos(&self) -> Array[T]:
+        self.map(fn(x: T) -> T: x.cos())
+
+    pub fn exp(&self) -> Array[T]:
+        self.map(fn(x: T) -> T: x.exp())
+
+    ## The natural logarithm: −inf at ±0, NaN below 0.
+    pub fn log(&self) -> Array[T]:
+        self.map(fn(x: T) -> T: x.ln())
+
+    pub fn tanh(&self) -> Array[T]:
+        self.map(fn(x: T) -> T: x.tanh())
+
+    ## The magnitudes; |−0| is +0.
+    pub fn abs(&self) -> Array[T]:
+        self.map(fn(x: T) -> T: x.abs())
+
+    ## −1, +0 or 1 by the sign of each element, and NaN for NaN. Both
+    ## zeros give +0, as in NumPy.
+    pub fn sign(&self) -> Array[T]:
+        self.map(sign_of)
+
+    ## Each element rounded to `decimals` places (negative: to tens,
+    ## hundreds...), ties to even, by NumPy's arithmetic:
+    ## `rint(x · 10ᵈ) / 10ᵈ`, or `rint(x / 10⁻ᵈ) · 10⁻ᵈ` when d < 0. So
+    ## `round(1.005, 2)` is 1.0, because 1.005 · 100 is just below 100.5.
+    pub fn round(&self, decimals: i64 = 0) -> Array[T]:
+        if decimals == 0:
+            return self.map(fn(x: T) -> T: x.rint())
+        p := T::from_f64(power_of_ten(usize(decimals.abs())))
+        if decimals > 0:
+            return self.map(fn(x: T) -> T: (x * p).rint() / p)
+        self.map(fn(x: T) -> T: (x / p).rint() * p)
+
 impl[T < Float] Array[T]:
     ## The mean of the elements (at least one).
     pub fn mean(&self) -> T:
@@ -696,6 +768,22 @@ impl[T < Neg[Out = T]] Neg for Array[T]:
         self.map(fn(a: T) -> T: -a)
 
 ## An array of `shape` filled with zeros.
+fn sign_of[T < Real](x: T) -> T:
+    zero := T::from_f64(0.0)
+    if x > zero:
+        return T::from_f64(1.0)
+    if x < zero:
+        return T::from_f64(-1.0)
+    if x == zero: zero else: x
+
+fn running_sum[T < Num](lane: &mut List[T]) -> void:
+    for i in 1..lane.len():
+        lane[i] = lane[i - 1] + lane[i]
+
+fn running_product[T < Num](lane: &mut List[T]) -> void:
+    for i in 1..lane.len():
+        lane[i] = lane[i - 1] * lane[i]
+
 pub fn zeros[T < Num](shape: List[usize]) -> Array[T]:
     Array::full(shape, T::zero())
 

@@ -1,0 +1,147 @@
+## Statistics of the values in each labelled region: `count`, `sum`,
+## `mean`, `minimum` and `maximum`, as `scipy.ndimage` computes them.
+
+use dep.ndarray.{Array}
+use std.contract.require
+
+## Which regions a measurement covers, SciPy's `index` argument.
+pub enum Regions:
+    ## Every element whose label is above 0, as one region (`index=None`).
+    All
+    ## The elements with this label (a scalar `index`).
+    Label(i32)
+    ## One result per label, in this order (a sequence `index`). Labels
+    ## may repeat, and a label no element has gives an empty region.
+    Labels(List[i32])
+
+## How many elements each region has: the divisor of `mean`. SciPy has no
+## `count`; this is `sum_labels(ones_like(input), labels, index)`.
+pub fn count(input: &Array[f64], labels: &Array[i32], index: &Regions = &.All) -> List[usize]:
+    match index:
+        .Labels(wanted) => [for r in per_label(input, labels, &wanted) => r.count]
+        _ => [region(input, labels, index).len()]
+
+## The sum of each region (SciPy's `sum_labels`). An empty region sums to
+## 0. One label (or `.All`) is summed pairwise, as NumPy's `sum` does; a
+## list of labels is summed one element at a time in row-major order from
+## +0, as SciPy's `bincount` does, so the two can differ in the last
+## bits.
+pub fn sum(input: &Array[f64], labels: &Array[i32], index: &Regions = &.All) -> List[f64]:
+    match index:
+        .Labels(wanted) => [for r in per_label(input, labels, &wanted) => r.sum]
+        _ => [Array::vector(region(input, labels, index)).sum()]
+
+## The mean of each region: `sum / count`, so NaN for an empty region.
+pub fn mean(input: &Array[f64], labels: &Array[i32], index: &Regions = &.All) -> List[f64]:
+    match index:
+        .Labels(wanted) => [for r in per_label(input, labels, &wanted) => r.sum / f64(r.count)]
+        _ =>
+            values := region(input, labels, index)
+            [Array::vector(values).sum() / f64(values.len())]
+
+## The smallest value of each region. For a list of labels, NaN is the
+## largest value (SciPy sorts), so a region is NaN only when all of it is,
+## and an empty region gives 0. For one label or `.All`, any NaN gives NaN
+## and the region must not be empty.
+pub fn minimum(input: &Array[f64], labels: &Array[i32], index: &Regions = &.All) -> List[f64]:
+    match index:
+        .Labels(wanted) => [for r in per_label(input, labels, &wanted) => r.min]
+        _ => [extreme(&region(input, labels, index), true)]
+
+## The largest value of each region. Any NaN in a region gives NaN. For a
+## list of labels an empty region gives 0; for one label or `.All` the
+## region must not be empty.
+pub fn maximum(input: &Array[f64], labels: &Array[i32], index: &Regions = &.All) -> List[f64]:
+    match index:
+        .Labels(wanted) => [for r in per_label(input, labels, &wanted) => r.max]
+        _ => [extreme(&region(input, labels, index), false)]
+
+# The values of one region in row-major order: label above 0 for `.All`,
+# else the given label.
+fn region(input: &Array[f64], labels: &Array[i32], index: &Regions) -> List[f64]:
+    require("input and labels have one shape"):
+        input.shape() == labels.shape()
+    values := input.to_list()
+    marks := labels.to_list()
+    let mut out: List[f64] = []
+    for i in 0..values.len():
+        keep := match index:
+            .Label(l) => marks[i] == l
+            _ => marks[i] > 0
+        if keep:
+            out.push(values[i])
+    out
+
+# NumPy's `min` or `max` of a non-empty list: NaN if any element is NaN.
+fn extreme(values: &List[f64], smallest: bool) -> f64:
+    require("the region is not empty (SciPy raises ValueError)"):
+        !values.is_empty()
+    let best = values[0]
+    for v in values:
+        if v.is_nan():
+            return v
+        if (smallest && v < best) || (!smallest && v > best):
+            best = v
+    best
+
+struct Running:
+    count: usize
+    sum: f64
+    min: f64
+    max: f64
+
+# 1 + the label's position among the wanted labels, or 0 when unwanted.
+fn slot_of(slots: &Map[i32, usize], label: i32) -> usize:
+    match slots.get(label):
+        .Some(s) => s + 1
+        .None => 0
+
+# One pass over the elements in row-major order, accumulating each wanted
+# label's region as SciPy's sequence-index path does: the sum from +0 one
+# element at a time, the minimum and maximum in sorted order with NaN
+# last, 0 for an empty region.
+fn per_label(input: &Array[f64], labels: &Array[i32], wanted: &List[i32]) -> List[Running]:
+    require("input and labels have one shape"):
+        input.shape() == labels.shape()
+    values := input.to_list()
+    marks := labels.to_list()
+    let mut slots: Map[i32, usize] = {}
+    for l in wanted:
+        if slots.get(l).is_none():
+            _ := slots.insert(l, slots.len())
+    let mut acc = [for _ in 0..slots.len() => Running { count: 0, sum: 0.0, min: 0.0, max: 0.0 }]
+    # A dense table from label to slot when the labels span little more
+    # than the image, as they do from `label`; otherwise the map.
+    let lo = 0i64
+    let hi = -1i64
+    if !marks.is_empty():
+        lo = i64(marks[0])
+        hi = lo
+        for m in marks:
+            if i64(m) < lo:
+                lo = i64(m)
+            if i64(m) > hi:
+                hi = i64(m)
+    dense := hi - lo < i64(marks.len()) + 1024
+    let mut table: List[usize] = []
+    if dense:
+        table = [for k in lo..hi + 1 => slot_of(&slots, i32(k))]
+    for i in 0..values.len():
+        slot := if dense: table[usize(i64(marks[i]) - lo)] else: slot_of(&slots, marks[i])
+        if slot == 0:
+            continue
+        r := &mut acc[slot - 1]
+        v := values[i]
+        if r.count == 0:
+            r.min = v
+            r.max = v
+        else:
+            # NaN sorts last: it never replaces a number, and a number
+            # replaces NaN.
+            if r.min.is_nan() || v < r.min:
+                r.min = v
+            if !r.max.is_nan() && (v.is_nan() || v > r.max):
+                r.max = v
+        r.count += 1
+        r.sum += v
+    [for l in wanted => acc[slots.get(l).unwrap()]]

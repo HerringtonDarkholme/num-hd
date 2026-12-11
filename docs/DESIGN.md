@@ -32,7 +32,7 @@ package.
 | Tier | Package | Job | Python counterpart | Status |
 |---|---|---|---|---|
 | Foundation | `complex` | `Complex[T]`, `Real` | built-in `complex` | done; meant to move into std ([hd-lang#3013](https://github.com/HerringtonDarkholme/hd-lang/issues/3013)) |
-| Foundation | `ndarray` | n-d array: shape, strides, views, broadcasting, element-wise ops, reductions, apply a kernel along an axis | `numpy.ndarray` | done: views, broadcasting, operators, reductions, lane kernels; no fancy indexing yet |
+| Foundation | `ndarray` | n-d array: shape, strides, views, broadcasting, element-wise ops, reductions, apply a kernel along an axis | `numpy.ndarray` | done: views, broadcasting, operators, reductions, lane kernels, NumPy's float ufuncs, `clip`, `cumsum`/`cumprod`; no fancy indexing yet |
 | Foundation | `random` | seeded generators (PCG64), distribution sampling; state is a value | `numpy.random` | done: NumPy's streams exactly: `SeedSequence`, PCG64 and PCG64DXSM, 31 scalar distributions, multinomial, Dirichlet, multivariate normal, shuffle and `choice` |
 | Foundation | `special` | gamma, beta, erf, Bessel, incomplete gamma/beta, ... | `scipy.special` | done: gamma family, erf and inverses, incomplete gamma/beta, I₀ I₁ J₀ J₁, logistic; f64 only |
 | Foundation | `fft` | complex and real FFT, plans; later DCT/DST | `scipy.fft`, `numpy.fft` | done: plans, mixed radix 2/3/4/5, Bluestein, real FFT, norms; no SIMD path yet |
@@ -42,8 +42,8 @@ package.
 | Algorithms | `stats` | descriptive statistics, distributions, tests | `scipy.stats` | done |
 | Algorithms | `optimize` | roots, minimization, least squares, curve fitting | `scipy.optimize` | not started |
 | Algorithms | `integrate` | quadrature, ODE solvers, numerical differentiation | `scipy.integrate`, `scipy.differentiate` | not started |
-| Algorithms | `interpolate` | 1-D interpolation, splines, scattered n-D | `scipy.interpolate` | not started |
-| Algorithms | `ndimage` | n-d filters, morphology, labelling, transforms | `scipy.ndimage` | not started |
+| Algorithms | `interpolate` | 1-D interpolation, splines, scattered n-D | `numpy.interp`, `scipy.interpolate` | started: `interp`, bit-exact with `numpy.interp`; no splines or n-D yet |
+| Algorithms | `ndimage` | n-d filters, morphology, labelling, transforms | `scipy.ndimage` | started: `label` and count/sum/mean/minimum/maximum over labels, as SciPy numbers and computes them; no filters, morphology or transforms yet |
 | Algorithms | `spatial` | KD-tree, distances, rotations, hulls, Delaunay | `scipy.spatial` | not started |
 | Algorithms | `sparse` | sparse matrices, iterative solvers, graph algorithms | `scipy.sparse` | not started |
 | Algorithms | `cluster` | k-means, hierarchical clustering | `scipy.cluster` | not started |
@@ -63,7 +63,8 @@ Every member's `hd.toml` already declares these, so hd checks the graph
 has no cycles. Arrows point at what a package uses.
 
 ```
-complex   ndarray   special                   (no dependencies)
+complex   special                             (no dependencies)
+ndarray ─→ complex
 fft ─→ complex
 linalg ─→ complex
 random ─→ linalg
@@ -199,6 +200,8 @@ Array[T]: from_list(data, shape), vector, full, from_fn(shape, f)
           index_axis, flip, expand_dims, squeeze, broadcast_to, reshape, flatten
   math:   map, map_in_place, zip_with (broadcasting); + - * / with an array
           (broadcasting) or a scalar on the right; unary -
+          sin, cos, exp, log, tanh, abs, sign, round(decimals), clip(lo, hi)
+  running: cumsum, cumprod, each with an _axis form
   reduce: fold, fold_axis; sum, product, min, max, argmin, argmax, mean,
           each with an _axis form
   lanes:  map_lanes(axis, kernel), update_lanes(axis, kernel)
@@ -237,9 +240,26 @@ zeros, ones, arange, linspace, eye, concatenate, stack, broadcast_shape
   copy, then moved back by a second, because two copies cost less than
   gathering every lane across the buffer. `map_lanes` does the same for
   a kernel that returns a new list, of any fixed length.
+- **Element-wise functions.** `sin`, `cos`, `exp`, `log`, `tanh`, `abs`,
+  `sign` and `round` need `complex`'s `Real` (f32 or f64), which gained
+  `tanh` and `rint` for this. `clip` and the running sums need `Num`.
+  - `abs`, `sign`, `round`, `clip`, `cumsum` and `cumprod` equal NumPy
+    bit for bit, including NaN, ±inf and −0, which the fixtures check.
+    `round` uses NumPy's arithmetic, so `round(1.005, 2)` is 1.0.
+    `clip` uses NumPy's NaN-aware `maximum`/`minimum`, so a NaN bound
+    gives NaN and `lo > hi` gives `hi`. `cumsum` adds one element at a
+    time, as NumPy does.
+  - `sin`, `cos`, `exp`, `log` and `tanh` can't equal NumPy's bits
+    everywhere, because NumPy takes them from the platform's libm. hd
+    matches NumPy wherever the result is NaN, infinite or zero. Elsewhere
+    it stays within 1 ulp of the correctly rounded value and 2 ulp of
+    NumPy, and in the cases measured it was correctly rounded more often
+    than NumPy ([research](research/ndarray.md)).
 - **Not built:** index arrays and boolean masks ("fancy indexing"),
-  `assign` to a region, `matmul` (it belongs in `linalg`), sorting, and
-  printing with NumPy's line wrapping and `...` elision.
+  `assign` to a region, `matmul` (it belongs in `linalg`), sorting,
+  printing with NumPy's line wrapping and `...` elision. Of the ufuncs,
+  only the ones above: no `tan`, `arcsin`, `log10`, `expm1`, `power` or
+  `floor` yet, no `out=`/`where=`, and `clip` takes scalar bounds only.
 
 ### `special`: what was built
 
@@ -716,6 +736,76 @@ Not built:
 - Parquet and Arrow IPC;
 - `@derive` row mapping;
 - multithreading.
+
+### `interpolate`: what was built
+
+Research: [research/interpolate.md](research/interpolate.md). Signatures
+are in `interpolate/src/interp.hd`.
+
+```
+interp(x, xp, fp, left=.None, right=.None, period=.None) -> List[f64]
+remainder(a, b)                    NumPy's floor modulo, used by period
+```
+
+- **NumPy's loop, transcribed.** It uses the same search with a guess,
+  the same exact-hit and last-point shortcuts, the same retry from the
+  right end when the result is NaN, and the same `period` setup. So
+  clamping, `left`/`right`, repeated `xp` (the last `fp` wins), and
+  infinite `xp` or `fp` give NumPy's bits. 58 fixture cases (8,455
+  results) check them bit for bit.
+- **The bits are arm64 NumPy's.** NumPy's arm64 wheels fuse the final
+  `slope·(x − xp) + fp` into one `fma`; the x86-64 wheels don't, and
+  differ from arm64 in about 15% of results, by 1 ulp. hd uses
+  `mul_add`, so it matches arm64. The unfused version matched x86-64
+  NumPy (under Rosetta) on all 8,455.
+- **Plain lists, f64.** `interp` takes `&List[f64]`, like the other
+  kernels, so it needs no `ndarray`. NumPy computes in float64 too.
+- **Not built:** everything in `scipy.interpolate`: `interp1d` and its
+  kinds, cubic splines, PCHIP, Akima, B-splines (`make_interp_spline`,
+  `splrep`), smoothing splines, `RegularGridInterpolator`, scattered n-D
+  (`griddata`, RBF). Complex `fp` is also missing.
+
+### `ndimage`: what was built
+
+Research: [research/ndimage.md](research/ndimage.md). Signatures are in
+`ndimage/src/label.hd` and `ndimage/src/measure.hd`.
+
+```
+label(input: &Array[bool], structure=.None) -> (Array[i32], usize)
+generate_binary_structure(rank, connectivity) -> Array[bool]
+Regions: All | Label(i32) | Labels(List[i32])        SciPy's index argument
+count, sum, mean, minimum, maximum(input: &Array[f64], labels: &Array[i32],
+                                   index=&.All) -> List[...]
+```
+
+- **SciPy's numbers.** Components are numbered in the order of their
+  first element in row-major order, which is how SciPy's numbers come
+  out. `structure` must be 3 wide along each axis and symmetric, as in
+  SciPy. Union-find keeps each component's first element as its root.
+  157 fixture cases check the labels: ranks 1 to 4, every connectivity,
+  other structures, and empty arrays.
+- **`index` changes the arithmetic, as in SciPy.** A list of labels sums
+  one element at a time from +0 (SciPy's `bincount`). A single label or
+  `.All` sums pairwise (NumPy's `sum`). An absent label gives 0 for
+  `sum`, `minimum` and `maximum` and NaN for `mean`. For a list, NaN
+  sorts last, so `minimum` is NaN only when a whole region is NaN. With
+  one label, any NaN gives NaN, and an empty region is a `require`
+  failure where SciPy raises. The fixtures check every measurement bit
+  for bit.
+- **`count`** is not in SciPy. It is the divisor of `mean`, equal to
+  `sum_labels(ones_like(input), labels, index)`.
+- **`Regions`, not `Index`.** An imported `Index` resolves to std's
+  `Index` trait without an error
+  ([hd-lang#3046](https://github.com/HerringtonDarkholme/hd-lang/issues/3046)).
+- **Not built:** filters (convolve, correlate, Gaussian, uniform, median,
+  rank, Sobel, Laplace), morphology (binary and grey erosion, dilation,
+  opening, closing, fill holes, distance transforms), geometric
+  transforms (shift, zoom, rotate, affine, `map_coordinates`, spline
+  filters), and the other measurements: variance, standard deviation,
+  median, extrema positions, center of mass, `find_objects`,
+  `histogram`, `labeled_comprehension`, watershed. Also missing: labels
+  of other integer types, `labels` broadcasting against `input`, and an
+  `output` argument.
 
 ## Principles
 
