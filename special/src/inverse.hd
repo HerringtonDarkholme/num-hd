@@ -1,0 +1,215 @@
+## Inverses of the regularized incomplete gamma and beta functions:
+## SciPy's `gammaincinv`, `gammainccinv`, `betaincinv`, `betainccinv`.
+##
+## Each starts from the approximations of Numerical Recipes §6.2 and
+## §6.4 (after DiDonato and Morris, and Abramowitz and Stegun 26.2.22
+## and 26.5.22) and polishes with Halley's method. Each solves on the
+## smaller tail, so a quantile of 1e-300 or of 1 − 1e-17 is as accurate
+## as one of 0.3.
+
+use pkg.gamma.{ln_beta, ln_gamma}
+use pkg.incomplete.{betainc, gamma_front, gammainc, gammaincc}
+use std.cmp.{max}
+
+NAN := 0.0 / 0.0
+INF := 1.0 / 0.0
+EPS := 1.0e-15
+STEPS := 100
+
+## The x with P(a, x) = p: the inverse of `gammainc` in x, for a > 0 and
+## 0 ≤ p ≤ 1.
+pub fn gammaincinv(a: f64, p: f64) -> f64:
+    if a.is_nan() || p.is_nan() || a <= 0.0 || p < 0.0 || p > 1.0:
+        return NAN
+    if p == 0.0:
+        return 0.0
+    if p == 1.0:
+        return INF
+    gamma_inverse(a, p, 1.0 - p)
+
+## The x with Q(a, x) = q: the inverse of `gammaincc` in x.
+pub fn gammainccinv(a: f64, q: f64) -> f64:
+    if a.is_nan() || q.is_nan() || a <= 0.0 || q < 0.0 || q > 1.0:
+        return NAN
+    if q == 0.0:
+        return INF
+    if q == 1.0:
+        return 0.0
+    gamma_inverse(a, 1.0 - q, q)
+
+## The x with I_x(a, b) = p: the inverse of `betainc` in x, for a, b > 0
+## and 0 ≤ p ≤ 1.
+pub fn betaincinv(a: f64, b: f64, p: f64) -> f64:
+    if a.is_nan() || b.is_nan() || p.is_nan() || a <= 0.0 || b <= 0.0 || p < 0.0 || p > 1.0:
+        return NAN
+    if p == 0.0:
+        return 0.0
+    if p == 1.0:
+        return 1.0
+    beta_inverse(a, b, p, 1.0 - p)
+
+## The x with 1 − I_x(a, b) = q: the inverse of SciPy's `betaincc`.
+pub fn betainccinv(a: f64, b: f64, q: f64) -> f64:
+    if a.is_nan() || b.is_nan() || q.is_nan() || a <= 0.0 || b <= 0.0 || q < 0.0 || q > 1.0:
+        return NAN
+    if q == 0.0:
+        return 1.0
+    if q == 1.0:
+        return 0.0
+    beta_inverse(a, b, 1.0 - q, q)
+
+# P(a, x) = p and Q(a, x) = q with p + q = 1; works on the smaller one.
+# Far in a tail (below 1e-8) Newton runs on ln P or ln Q, which is close
+# to linear in x there, where P or Q itself is exponential and Newton on
+# it overshoots into underflow.
+fn gamma_inverse(a: f64, p: f64, q: f64) -> f64:
+    lower := p <= q
+    tail := if lower: p else: q
+    let x = 0.0
+    if a > 1.0:
+        t := (-2.0 * tail.ln()).sqrt()
+        let z = (2.30753 + t * 0.27061) / (1.0 + t * (0.99229 + t * 0.04481)) - t
+        if lower:
+            z = -z
+        c := 1.0 - 1.0 / (9.0 * a) - z / (3.0 * a.sqrt())
+        x = (a * c * c * c).max(1.0e-3)
+    else:
+        t := 1.0 - a * (0.253 + a * 0.12)
+        x = if p < t: (p / t).powf(1.0 / a) else: 1.0 - (q / (1.0 - t)).ln()
+    if lower:
+        # Far below the mode P(a, x) ≈ xᵃ/Γ(a + 1), whose root is a lower
+        # bound that Newton climbs from; the Wilson–Hilferty guess above
+        # is clamped and useless out there.
+        small := ((p.ln() + ln_gamma(a + 1.0)) / a).exp()
+        if small < 0.1 * (a + 1.0):
+            x = small
+    else if q < 1.0e-8 && a > 1.0:
+        # Far above the mode Q(a, x) ≈ x^(a−1) e^(−x)/Γ(a), which is below
+        # Q for a > 1, so its root undershoots: a safe start for Newton.
+        # The fixed point contracts for x > a − 1.
+        # Only a converged root is below the answer; for large a the
+        # contraction is slow near x = a and the iterate is skipped.
+        let big = x.max(2.0 * (a + 1.0))
+        let converged = false
+        for _ in 0..50:
+            next := -q.ln() - ln_gamma(a) + (a - 1.0) * big.ln()
+            converged = (next - big).abs() <= 1.0e-12 * big
+            big = next
+            if converged || !(big > a + 1.0):
+                break
+        if converged && big > a + 1.0:
+            x = big
+    log_space := tail < 1.0e-8
+    # The largest x seen where the far tail had not underflowed.
+    let good = 0.0
+    ln_tail := tail.ln()
+    for _ in 0..STEPS:
+        if x <= 0.0:
+            return 0.0
+        density := gamma_front(a, x) / x
+        if density == 0.0 || !density.is_finite():
+            break
+        let step = 0.0
+        if log_space:
+            # Newton on ln P − ln p (or ln q − ln Q): both grow with x.
+            value := if lower: gammainc(a, x) else: gammaincc(a, x)
+            if value == 0.0:
+                # Overshot into underflow: back off halfway.
+                if x == good:
+                    break
+                x = 0.5 * (x + good)
+                continue
+            good = x
+            gap := if lower: value.ln() - ln_tail else: ln_tail - value.ln()
+            step = gap * value / density
+        else:
+            # Both errors grow with x, so the same Halley step fits both.
+            err := if lower: gammainc(a, x) - p else: q - gammaincc(a, x)
+            if err == 0.0:
+                break
+            u := err / density
+            step = u / (1.0 - 0.5 * (u * ((a - 1.0) / x - 1.0)).min(1.0))
+        let next = x - step
+        if next <= 0.0:
+            next = 0.5 * x
+        x = next
+        if step.abs() <= EPS * x:
+            break
+    x
+
+# I_x(a, b) = p and 1 − I_x(a, b) = q with p + q = 1, each as given:
+# solve on the smaller of the two. When that is q, solve for y = 1 − x,
+# unless y comes out close to 1, where x itself is the better unknown.
+fn beta_inverse(a: f64, b: f64, p: f64, q: f64) -> f64:
+    if p <= q:
+        return beta_root(a, b, p)
+    # 1 − y keeps x to an ulp of 1, enough unless x is tiny; then x is
+    # far below the median of a distribution piled near 0, where solving
+    # on p directly is well conditioned.
+    y := beta_root(b, a, q)
+    if y <= 0.999:
+        return 1.0 - y
+    beta_root(a, b, p)
+
+# The x with I_x(a, b) = p.
+fn beta_root(a: f64, b: f64, p: f64) -> f64:
+    a1 := a - 1.0
+    b1 := b - 1.0
+    let x = 0.0
+    if a >= 1.0 && b >= 1.0:
+        pp := if p < 0.5: p else: 1.0 - p
+        t := (-2.0 * pp.ln()).sqrt()
+        let z = (2.30753 + t * 0.27061) / (1.0 + t * (0.99229 + t * 0.04481)) - t
+        if p < 0.5:
+            z = -z
+        al := (z * z - 3.0) / 6.0
+        h := 2.0 / (1.0 / (2.0 * a - 1.0) + 1.0 / (2.0 * b - 1.0))
+        w := (
+            z * (al + h).sqrt() / h
+            - (1.0 / (2.0 * b - 1.0) - 1.0 / (2.0 * a - 1.0)) * (al + 5.0 / 6.0 - 2.0 / (3.0 * h))
+        )
+        x = a / (a + b * (2.0 * w).exp())
+    else:
+        lna := (a / (a + b)).ln()
+        lnb := (b / (a + b)).ln()
+        t := (a * lna).exp() / a
+        u := (b * lnb).exp() / b
+        w := t + u
+        x = if p < t / w: (a * w * p).powf(1.0 / a) else: 1.0 - (b * w * (1.0 - p)).powf(1.0 / b)
+    if !(x > 0.0) || x >= 1.0:
+        x = if x >= 1.0: 1.0 - 1.0e-16 else: 1.0e-300
+    lb := ln_beta(a, b)
+    # Near 0, I_x(a, b) ≈ xᵃ/(a B(a, b)), whose root undershoots for
+    # b ≥ 1. Far down the tail the guess above can land where the density
+    # underflows (beta(30, 3) at p = 1e-300) and Halley cannot move.
+    small := ((p.ln() + a.ln() + lb) / a).exp()
+    if p < 1.0e-8 && small < 0.1 * a / (a + b):
+        x = small
+    # Far in the tail I_x is exponential in x and Halley on it crawls or
+    # overshoots (betaincinv(5000, ½, 2e-300) stopped 5e-6 short); there
+    # Newton runs on ln I − ln p, nearly linear, as the gamma inverse does.
+    log_space := p < 1.0e-8
+    ln_p := p.ln()
+    for _ in 0..STEPS:
+        value := betainc(a, b, x)
+        err := value - p
+        if err == 0.0:
+            break
+        density := (a1 * x.ln() + b1 * (-x).ln_1p() - lb).exp()
+        if density == 0.0 || !density.is_finite():
+            break
+        let step = 0.0
+        if log_space && value > 0.0:
+            step = (value.ln() - ln_p) * value / density
+        else:
+            u := err / density
+            step = u / (1.0 - 0.5 * (u * (a1 / x - b1 / (1.0 - x))).min(1.0))
+        let next = x - step
+        if next <= 0.0:
+            next = 0.5 * x
+        if next >= 1.0:
+            next = 0.5 * (x + 1.0)
+        x = next
+        if step.abs() <= EPS * x:
+            break
+    x

@@ -1,0 +1,117 @@
+## Loader's saddle-point terms ("Fast and accurate computation of
+## binomial probabilities", 2000), as R's nmath writes them: binomial and
+## Poisson terms that keep full relative accuracy for large counts, where
+## differences of ln Γ lose digits. `betainc` uses them for large
+## parameters, and `stats` builds its densities on them.
+
+use pkg.gamma.{ln_gamma}
+
+LN_2PI := 1.8378770664093453
+LN_SQRT_2PI := 0.9189385332046728
+DBL_MIN := 2.2250738585072014e-308
+NEG_INF := -1.0 / 0.0
+
+# ln Γ(n + 1) − (n + ½) ln n + n − ln √(2π) at n = 0, ½, 1, …, 15.
+HALVES := [
+    0.0,
+    0.15342640972002736,
+    0.08106146679532726,
+    0.05481412105191765,
+    0.0413406959554093,
+    0.03316287351993629,
+    0.02767792568499834,
+    0.023746163656297496,
+    0.020790672103765093,
+    0.018488450532673187,
+    0.016644691189821193,
+    0.015134973221917378,
+    0.013876128823070748,
+    0.012810465242920227,
+    0.01189670994589177,
+    0.011104559758206917,
+    0.010411265261972096,
+    0.009799416126158804,
+    0.009255462182712733,
+    0.008768700134139386,
+    0.00833056343336287,
+    0.00793411456431402,
+    0.007573675487951841,
+    0.007244554301320383,
+    0.00694284010720953,
+    0.006665247032707682,
+    0.006408994188004207,
+    0.006171712263039458,
+    0.0059513701127588475,
+    0.0057462165130101155,
+    0.005554733551962801,
+]
+
+## The error of Stirling's formula: ln Γ(n + 1) − (n + ½) ln n + n − ln √(2π).
+pub fn stirlerr(n: f64) -> f64:
+    if n <= 15.0:
+        twice := n + n
+        if twice == twice.floor():
+            return HALVES[usize(twice)]
+        return ln_gamma(n + 1.0) - (n + 0.5) * n.ln() + n - LN_SQRT_2PI
+    nn := n * n
+    s0 := 1.0 / 12.0
+    s1 := 1.0 / 360.0
+    s2 := 1.0 / 1260.0
+    s3 := 1.0 / 1680.0
+    s4 := 1.0 / 1188.0
+    if n > 500.0:
+        return (s0 - s1 / nn) / n
+    if n > 80.0:
+        return (s0 - (s1 - s2 / nn) / nn) / n
+    if n > 35.0:
+        return (s0 - (s1 - (s2 - s3 / nn) / nn) / nn) / n
+    (s0 - (s1 - (s2 - (s3 - s4 / nn) / nn) / nn) / nn) / n
+
+## x ln(x/m) + m − x, the deviance term, without cancellation near x = m.
+pub fn bd0(x: f64, m: f64) -> f64:
+    if (x - m).abs() < 0.1 * (x + m):
+        let v = (x - m) / (x + m)
+        let s = (x - m) * v
+        if s.abs() < DBL_MIN:
+            return s
+        let ej = 2.0 * x * v
+        v = v * v
+        for j in 1..1000:
+            ej = ej * v
+            s1 := s + ej / f64(2 * j + 1)
+            if s1 == s:
+                return s1
+            s = s1
+    x * (x / m).ln() + m - x
+
+## ln of the binomial term C(n, x) pᵡ qⁿ⁻ˣ, for real x and n, q = 1 − p.
+pub fn ln_binom_raw(x: f64, n: f64, p: f64, q: f64) -> f64:
+    if p == 0.0:
+        return if x == 0.0: 0.0 else: NEG_INF
+    if q == 0.0:
+        return if x == n: 0.0 else: NEG_INF
+    if x == 0.0:
+        if n == 0.0:
+            return 0.0
+        return if p < 0.1: -bd0(n, n * q) - n * p else: n * q.ln()
+    if x == n:
+        return if q < 0.1: -bd0(n, n * p) - n * q else: n * p.ln()
+    if x < 0.0 || x > n:
+        return NEG_INF
+    lc := stirlerr(n) - stirlerr(x) - stirlerr(n - x) - bd0(x, n * p) - bd0(n - x, n * q)
+    lf := LN_2PI + x.ln() + (-x / n).ln_1p()
+    lc - 0.5 * lf
+
+## ln of the Poisson term e^(−λ) λˣ / Γ(x + 1), for real x ≥ 0.
+pub fn ln_pois_raw(x: f64, lambda: f64) -> f64:
+    if lambda == 0.0:
+        return if x == 0.0: 0.0 else: NEG_INF
+    if !lambda.is_finite() || x < 0.0:
+        return NEG_INF
+    if x <= lambda * DBL_MIN:
+        return -lambda
+    if lambda < x * DBL_MIN:
+        if !x.is_finite():
+            return NEG_INF
+        return -lambda + x * lambda.ln() - ln_gamma(x + 1.0)
+    -0.5 * (LN_2PI + x.ln()) - stirlerr(x) - bd0(x, lambda)

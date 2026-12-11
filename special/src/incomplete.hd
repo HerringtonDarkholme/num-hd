@@ -1,10 +1,12 @@
 ## The regularized incomplete gamma and beta functions.
 
 use pkg.gamma.{ln_beta, ln_gamma}
+use pkg.loader.{bd0, stirlerr}
 
 NAN := 0.0 / 0.0
 INF := 1.0 / 0.0
 LN_SQRT_2PI := 0.9189385332046728
+TWO_PI := 6.283185307179586
 EPS := 1.0e-16
 TINY := 1.0e-300
 MAX_STEPS := 100000
@@ -48,10 +50,37 @@ pub fn betainc(a: f64, b: f64, x: f64) -> f64:
         return 0.0
     if x == 1.0:
         return 1.0
-    front := (a * x.ln() + b * (-x).ln_1p() - ln_beta(a, b)).exp()
+    front := beta_front(a, b, x)
     if x < (a + 1.0) / (a + b + 2.0):
         return front * beta_fraction(a, b, x) / a
     1.0 - front * beta_fraction(b, a, 1.0 - x) / b
+
+## 1 − I_x(a, b), accurate where I_x(a, b) is close to 1: SciPy's
+## `betaincc`.
+pub fn betaincc(a: f64, b: f64, x: f64) -> f64:
+    if a.is_nan() || b.is_nan() || x.is_nan() || a <= 0.0 || b <= 0.0 || x < 0.0 || x > 1.0:
+        return NAN
+    if x == 0.0:
+        return 1.0
+    if x == 1.0:
+        return 0.0
+    front := beta_front(a, b, x)
+    if x < (a + 1.0) / (a + b + 2.0):
+        return 1.0 - front * beta_fraction(a, b, x) / a
+    front * beta_fraction(b, a, 1.0 - x) / b
+
+# xᵃ(1 − x)ᵇ/B(a, b). For large a + b the logs are large and nearly
+# cancel, so one ulp of each costs ~1e-11; Loader's saddle-point form
+# with n = a + b keeps every term small:
+#   √(ab/2πn) · exp(−bd0(a, nx) − bd0(b, n(1 − x)) − stirlerr(a) − stirlerr(b) + stirlerr(n)).
+fn beta_front(a: f64, b: f64, x: f64) -> f64:
+    if a + b < 30.0:
+        return (a * x.ln() + b * (-x).ln_1p() - ln_beta(a, b)).exp()
+    n := a + b
+    y := 1.0 - x
+    deviance := bd0(a, n * x) + bd0(b, n * y)
+    correction := stirlerr(a) + stirlerr(b) - stirlerr(n)
+    (a / n * b / TWO_PI).sqrt() * (-deviance - correction).exp()
 
 ## e^(−x) x^a / Γ(a), in logs. For large a the log terms nearly cancel,
 ## so they are rearranged around x = a with ln1p.

@@ -95,5 +95,17 @@ fn erf_series(x: f64) -> f64:
 
 # erfc(x) = Q(1/2, x²), by the continued fraction, for x ≥ 1.25.
 fn erfc_fraction(x: f64) -> f64:
-    # The prefactor e^(−x²) (x²)^(1/2) / Γ(1/2), written out exactly.
-    (-x * x).exp() * x * INV_SQRT_PI * upper_cf(0.5, x * x)
+    # The prefactor e^(−x²) (x²)^(1/2) / Γ(1/2). x² is carried as hi + lo,
+    # since rounding it would cost x² ulps in e^(−x²): 5e-14 at x = 22.
+    x2 := x * x
+    let (h, l) = split(x)
+    lo := ((h * h - x2) + 2.0 * h * l) + l * l
+    (-x2).exp() * (1.0 - lo) * x * INV_SQRT_PI * upper_cf(0.5, x2)
+
+## Veltkamp's split of `a` into hi + lo with hi holding 26 bits, so a
+## product of halves is exact: the error-free products of `erfc` and
+## `ndtr`.
+pub fn split(a: f64) -> (f64, f64):
+    t := 134217729.0 * a
+    hi := t - (t - a)
+    (hi, a - hi)
