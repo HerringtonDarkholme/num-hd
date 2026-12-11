@@ -652,7 +652,7 @@ impl[T < Num] Array[T]:
             # add (an axis followed only by length-1 axes is summed
             # pairwise, as the last); do the same, then restore them.
             let mut kept = *self
-            let mut at = axis
+            let at = axis
             let k = rank
             while k > 0:
                 k -= 1
