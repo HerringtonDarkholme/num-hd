@@ -1,0 +1,43 @@
+## Lanes along an axis, as the one-call transforms run them. Internal:
+## `lib.hd` re-exports none of this.
+##
+## A transform along `axis` moves that axis last, so the lanes lie one
+## after another in a single list: a batch for a plan. Afterwards the
+## axis goes back where it was. When the axis already is the last one of
+## a standard-layout array, neither step copies.
+
+use dep.ndarray.{Array}
+use std.contract.require
+
+## The axis a transform runs along: `axis`, or the last one for `.None`
+## (SciPy's `axis=-1`).
+pub fn resolve_axis[X](x: &Array[X], axis: usize?) -> usize:
+    rank := x.ndim()
+    require("the array has at least one axis"):
+        rank >= 1
+    along := match axis:
+        .Some(a) => a
+        .None => rank - 1
+    require("the axis exists"):
+        along < rank
+    along
+
+## The lanes of `x` along `along`, one after another in a one-axis array.
+pub fn lanes[X](x: &Array[X], along: usize) -> Array[X]:
+    Array::vector(x.permute_axes(&last_order(x.ndim(), along)).to_list())
+
+## The lanes in `flat`, each `width` long, put back as an array of
+## `shape` whose axis `along` is `width` long.
+pub fn restore[X](flat: &Array[X], shape: &List[usize], along: usize, width: usize) -> Array[X]:
+    rank := shape.len()
+    order := last_order(rank, along)
+    let mut moved = [for k in order => shape[k]]
+    moved[rank - 1] = width
+    let mut back = [for _ in 0..rank => 0usize]
+    for k in 0..rank:
+        back[order[k]] = k
+    Array::from_list(flat.to_list(), moved).permute_axes(&back).to_standard()
+
+# Every axis but `along`, then `along`.
+fn last_order(rank: usize, along: usize) -> List[usize]:
+    [[for k in 0..rank if k != along => k]..., along]

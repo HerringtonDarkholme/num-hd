@@ -1,6 +1,7 @@
 ## Lengths and frequency axes.
 
 use dep.complex.Real
+use dep.ndarray.{Array}
 use std.contract.require
 use pkg.algo.smooth_at_least
 
@@ -11,30 +12,58 @@ pub fn next_fast_len(n: usize) -> usize:
 
 ## The frequency of each bin of an `n`-point transform, for samples `d`
 ## apart: `[0, 1, …, ⌈n/2⌉ − 1, −⌊n/2⌋, …, −1] / (d·n)`, as NumPy's `fftfreq`.
-pub fn fftfreq[T < Real](n: usize, d: T) -> List[T]:
+pub fn fftfreq[T < Real](n: usize, d: T) -> Array[T]:
     require("n is at least 1"):
         n >= 1
     step := T::one() / (d * T::from_f64(f64(n)))
     positive := (n + 1) / 2
-    [for i in 0..n => (if i < positive: T::from_f64(f64(i)) else: -T::from_f64(f64(n - i))) * step]
+    Array::vector(
+        [for i in 0..n => (if i < positive: T::from_f64(f64(i)) else: -T::from_f64(f64(n - i)))
+        * step]
+    )
 
 ## The frequency of each bin of a real transform's `n/2 + 1` outputs:
 ## `[0, 1, …, ⌊n/2⌋] / (d·n)`, as NumPy's `rfftfreq`.
-pub fn rfftfreq[T < Real](n: usize, d: T) -> List[T]:
+pub fn rfftfreq[T < Real](n: usize, d: T) -> Array[T]:
     require("n is at least 1"):
         n >= 1
     step := T::one() / (d * T::from_f64(f64(n)))
-    [for i in 0..n / 2 + 1 => T::from_f64(f64(i)) * step]
+    Array::vector([for i in 0..n / 2 + 1 => T::from_f64(f64(i)) * step])
 
-## Moves the zero-frequency bin to the middle: `x` rotated right by `n/2`.
-pub fn fftshift[X](x: &List[X]) -> List[X]:
-    n := x.len()
-    [for j in 0..n => x[(j + n - n / 2) % n]]
+## Moves the zero-frequency bin to the middle of each axis in `axes`
+## (every axis by default, as NumPy's `fftshift`): each lane of length
+## `n` rotated right by `n/2`.
+pub fn fftshift[X](x: &Array[X], axes: List[usize]? = .None) -> Array[X]:
+    let mut out = x.to_standard()
+    for axis in chosen_axes(x, axes):
+        out = out.map_lanes(axis, shifted_right::[X])
+    out
 
-## Undoes `fftshift`: `x` rotated left by `n/2`.
-pub fn ifftshift[X](x: &List[X]) -> List[X]:
-    n := x.len()
-    [for j in 0..n => x[(j + n / 2) % n]]
+## Undoes `fftshift` over the same `axes` (every axis by default): each
+## lane of length `n` rotated left by `n/2`.
+pub fn ifftshift[X](x: &Array[X], axes: List[usize]? = .None) -> Array[X]:
+    let mut out = x.to_standard()
+    for axis in chosen_axes(x, axes):
+        out = out.map_lanes(axis, shifted_left::[X])
+    out
+
+fn chosen_axes[X](x: &Array[X], axes: List[usize]?) -> List[usize]:
+    rank := x.ndim()
+    which := match axes:
+        .Some(a) => a
+        .None => [for k in 0..rank => k]
+    for a in which:
+        require("each axis exists"):
+            a < rank
+    which
+
+fn shifted_right[X](lane: &List[X]) -> List[X]:
+    n := lane.len()
+    [for j in 0..n => lane[(j + n - n / 2) % n]]
+
+fn shifted_left[X](lane: &List[X]) -> List[X]:
+    n := lane.len()
+    [for j in 0..n => lane[(j + n / 2) % n]]
 
 tests:
     it("pads to the next 5-smooth length"):
@@ -44,14 +73,23 @@ tests:
         )
 
     it("lists bin frequencies as NumPy does"):
-        assert_equal(fftfreq(5, 0.1), [0.0, 2.0, 4.0, -4.0, -2.0])
-        assert_equal(fftfreq(4, 1.0), [0.0, 0.25, -0.5, -0.25])
-        assert_equal(rfftfreq(5, 0.1), [0.0, 2.0, 4.0])
-        assert_equal(rfftfreq(4, 1.0), [0.0, 0.25, 0.5])
+        assert_equal(fftfreq(5, 0.1).to_list(), [0.0, 2.0, 4.0, -4.0, -2.0])
+        assert_equal(fftfreq(4, 1.0).to_list(), [0.0, 0.25, -0.5, -0.25])
+        assert_equal(rfftfreq(5, 0.1).to_list(), [0.0, 2.0, 4.0])
+        assert_equal(rfftfreq(4, 1.0).to_list(), [0.0, 0.25, 0.5])
 
     it("shifts zero frequency to the middle and back"):
-        assert_equal(fftshift(&[0, 1, 2, -2, -1]), [-2, -1, 0, 1, 2])
-        assert_equal(fftshift(&[0, 1, -2, -1]), [-2, -1, 0, 1])
+        assert_equal(fftshift(&Array::vector([0, 1, 2, -2, -1])).to_list(), [-2, -1, 0, 1, 2])
+        assert_equal(fftshift(&Array::vector([0, 1, -2, -1])).to_list(), [-2, -1, 0, 1])
         for n in 0..9:
-            x := [for i in 0..n => i]
-            assert_equal(ifftshift(&fftshift(&x)), x)
+            x := Array::vector([for i in 0..n => i])
+            assert(ifftshift(&fftshift(&x)) == x)
+
+    it("shifts every axis, or the ones named, as NumPy does"):
+        # np.fft.fftshift(np.arange(6).reshape(2, 3)) and with axes=1.
+        grid := Array::from_list([0, 1, 2, 3, 4, 5], [2, 3])
+        assert_equal(fftshift(&grid).to_list(), [5, 3, 4, 2, 0, 1])
+        assert_equal(fftshift(&grid, axes=.Some([1])).to_list(), [2, 0, 1, 5, 3, 4])
+        assert_equal(ifftshift(&fftshift(&grid)).to_list(), grid.to_list())
+        # A transposed view shifts as its contiguous copy does.
+        assert(fftshift(&grid.transpose()) == fftshift(&grid.transpose().to_standard()))

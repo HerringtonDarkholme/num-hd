@@ -2,8 +2,9 @@
 ## pseudo-inverse, rank, the 2-norm and condition number.
 
 use dep.complex.Real
+use dep.ndarray.{Array}
 use std.contract.require
-use pkg.matrix.{LinalgError, Matrix, epsilon}
+use pkg.matrix.{LinalgError, epsilon, shape2, transpose_list}
 
 MAX_SWEEPS := 60
 
@@ -13,24 +14,43 @@ MAX_SWEEPS := 60
 ## orthonormal. Singular vectors are unique only up to sign (and within
 ## repeated values), so they need not match NumPy's.
 pub struct Svd[T < Real]:
-    pub u: Matrix[T]
-    pub s: List[T]
-    pub vt: Matrix[T]
+    pub u: Array[T]
+    pub s: Array[T]
+    pub vt: Array[T]
 
 ## The SVD, by one-sided Jacobi rotations (Hestenes): rotate pairs of
 ## columns until all are orthogonal. Slower than LAPACK's
 ## bidiagonalization for large matrices, and accurate to high relative
 ## precision even for the small singular values.
-pub fn svd[T < Real](a: &Matrix[T]) -> Result[Svd[T], LinalgError]:
-    m := a.rows()
-    n := a.cols()
+pub fn svd[T < Real](a: &Array[T]) -> Result[Svd[T], LinalgError]:
+    let (m, n) = shape2(a)
+    k := if m < n: m else: n
+    d := svd_list(m, n, &a.to_list())?
+    .Ok(
+        Svd {
+            u: Array::from_list(d.u, [m, k]),
+            s: Array::vector(d.s),
+            vt: Array::from_list(d.vt, [k, n]),
+        },
+    )
+
+# The reduced SVD of the row-major m × n `a`: `u` m × k, `s`, `vt` k × n,
+# all row-major.
+struct SvdList[T < Real]:
+    u: List[T]
+    s: List[T]
+    vt: List[T]
+
+fn svd_list[T < Real](m: usize, n: usize, a: &List[T]) -> Result[SvdList[T], LinalgError]:
     if m < n:
         # Aᵀ = V·S·Uᵀ.
-        t := svd(&a.transpose())?
-        return .Ok(Svd { u: t.vt.transpose(), s: t.s, vt: t.u.transpose() })
+        t := svd_list(n, m, &transpose_list(a, m, n))?
+        return .Ok(
+            SvdList { u: transpose_list(&t.vt, m, m), s: t.s, vt: transpose_list(&t.u, n, m) },
+        )
     # m ≥ n. Work on the rows of W = Aᵀ (the columns of A), so that each
     # rotation runs along contiguous memory.
-    let mut w = a.transpose().to_list()
+    let mut w = transpose_list(a, m, n)
     let mut v = [for idx in 0..n * n => if idx / n == idx % n: T::one() else: T::zero()]
     eps := epsilon::[T]()
     let sweeps = 0
@@ -100,12 +120,13 @@ pub fn svd[T < Real](a: &Matrix[T]) -> Result[Svd[T], LinalgError]:
         src := order[i]
         for k in 0..n:
             vt.push(v[src * n + k])
-    .Ok(Svd { u: Matrix::from_list(n, m, ut).transpose(), s, vt: Matrix::from_list(n, n, vt) })
+    .Ok(SvdList { u: transpose_list(&ut, n, m), s, vt })
 
 ## The singular values alone, descending (NumPy's `svd(compute_uv=False)`
 ## and `svdvals`).
-pub fn svdvals[T < Real](a: &Matrix[T]) -> Result[List[T], LinalgError]:
-    .Ok(svd(a)?.s)
+pub fn svdvals[T < Real](a: &Array[T]) -> Result[Array[T], LinalgError]:
+    let (m, n) = shape2(a)
+    .Ok(Array::vector(svd_list(m, n, &a.to_list())?.s))
 
 ## The default cutoff below which a singular value counts as zero:
 ## NumPy's `max(m, n)·ε·σ_max`.
@@ -117,9 +138,10 @@ pub fn default_tolerance[T < Real](rows: usize, cols: usize, s: &List[T]) -> T:
 
 ## The number of singular values above `default_tolerance` (NumPy's
 ## `matrix_rank`).
-pub fn matrix_rank[T < Real](a: &Matrix[T]) -> Result[usize, LinalgError]:
-    s := svdvals(a)?
-    tol := default_tolerance(a.rows(), a.cols(), &s)
+pub fn matrix_rank[T < Real](a: &Array[T]) -> Result[usize, LinalgError]:
+    let (m, n) = shape2(a)
+    s := svd_list(m, n, &a.to_list())?.s
+    tol := default_tolerance(m, n, &s)
     let rank = 0
     for v in s:
         if v > tol:
@@ -130,10 +152,9 @@ pub fn matrix_rank[T < Real](a: &Matrix[T]) -> Result[usize, LinalgError]:
 ## below `default_tolerance` treated as zero: NumPy's `pinv(a, rtol=None)`.
 ## NumPy's bare default cuts at 1e-15·σ_max instead, which is below f32's
 ## ε; the two differ only for singular values between the cutoffs.
-pub fn pinv[T < Real](a: &Matrix[T]) -> Result[Matrix[T], LinalgError]:
-    d := svd(a)?
-    m := a.rows()
-    n := a.cols()
+pub fn pinv[T < Real](a: &Array[T]) -> Result[Array[T], LinalgError]:
+    let (m, n) = shape2(a)
+    d := svd_list(m, n, &a.to_list())?
     k := d.s.len()
     tol := default_tolerance(m, n, &d.s)
     let mut out = [for _ in 0..n * m => T::zero()]
@@ -142,50 +163,55 @@ pub fn pinv[T < Real](a: &Matrix[T]) -> Result[Matrix[T], LinalgError]:
         if sv > tol:
             inv := T::one() / sv
             for i in 0..n:
-                f := d.vt.get(p, i) * inv
+                f := d.vt[p * n + i] * inv
                 if f != T::zero():
                     for j in 0..m:
-                        out[i * m + j] = out[i * m + j] + f * d.u.get(j, p)
-    .Ok(Matrix::from_list(n, m, out))
+                        out[i * m + j] = out[i * m + j] + f * d.u[j * k + p]
+    .Ok(Array::from_list(out, [n, m]))
 
 ## The least-squares solution of `A·x = b`.
 pub struct Lstsq[T < Real]:
     ## The `x` minimizing ‖A·x − b‖, the one of least norm when `A` is
     ## rank-deficient.
-    pub solution: List[T]
+    pub solution: Array[T]
     ## ‖A·x − b‖², always (NumPy returns it only for full column rank
     ## with m > n).
     pub residual: T
     pub rank: usize
-    pub singular_values: List[T]
+    pub singular_values: Array[T]
 
 ## The least-squares solution through the SVD, as NumPy's `lstsq` (LAPACK
-## `gelsd`) with its default cutoff.
-pub fn lstsq[T < Real](a: &Matrix[T], b: &List[T]) -> Result[Lstsq[T], LinalgError]:
-    m := a.rows()
-    n := a.cols()
-    require("b has one entry per row"):
-        b.len() == m
-    d := svd(a)?
+## `gelsd`) with its default cutoff, for `b` of one axis.
+pub fn lstsq[T < Real](a: &Array[T], b: &Array[T]) -> Result[Lstsq[T], LinalgError]:
+    let (m, n) = shape2(a)
+    require("b has one axis, with one entry per row of A"):
+        b.ndim() == 1 && b.len() == m
+    data := a.to_list()
+    rhs := b.to_list()
+    d := svd_list(m, n, &data)?
+    k := d.s.len()
     tol := default_tolerance(m, n, &d.s)
     let mut x = [for _ in 0..n => T::zero()]
     let rank = 0
-    for p in 0..d.s.len():
+    for p in 0..k:
         sv := d.s[p]
         if sv > tol:
             rank += 1
             let c = T::zero()
             for j in 0..m:
-                c = c + d.u.get(j, p) * b[j]
+                c = c + d.u[j * k + p] * rhs[j]
             c = c / sv
             for i in 0..n:
-                x[i] = x[i] + c * d.vt.get(p, i)
-    fit := a.matvec(&x)
+                x[i] = x[i] + c * d.vt[p * n + i]
     let residual = T::zero()
     for j in 0..m:
-        r := b[j] - fit[j]
+        # Row j of A·x, summed from 0 in order.
+        let fit = T::zero()
+        for i in 0..n:
+            fit = fit + data[j * n + i] * x[i]
+        r := rhs[j] - fit
         residual = residual + r * r
-    .Ok(Lstsq { solution: x, residual, rank, singular_values: d.s })
+    .Ok(Lstsq { solution: Array::vector(x), residual, rank, singular_values: Array::vector(d.s) })
 
 fn row_norm[T < Real](w: &List[T], row: usize, len: usize) -> T:
     # Scaled, so the squares neither overflow nor underflow.

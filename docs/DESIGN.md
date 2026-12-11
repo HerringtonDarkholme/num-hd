@@ -35,8 +35,8 @@ package.
 | Foundation | `ndarray` | n-d array: shape, strides, views, broadcasting, element-wise ops, reductions, apply a kernel along an axis | `numpy.ndarray` | done: views, broadcasting, operators, reductions, lane kernels, NumPy's float ufuncs, `clip`, `cumsum`/`cumprod`; no fancy indexing yet |
 | Foundation | `random` | seeded generators (PCG64), distribution sampling; state is a value | `numpy.random` | done: NumPy's streams exactly: `SeedSequence`, PCG64 and PCG64DXSM, 31 scalar distributions, multinomial, Dirichlet, multivariate normal, shuffle and `choice` |
 | Foundation | `special` | gamma, beta, erf, Bessel, incomplete gamma/beta, ... | `scipy.special` | done: gamma family, erf and inverses, incomplete gamma/beta, I₀ I₁ J₀ J₁, logistic; f64 only |
-| Foundation | `fft` | complex and real FFT, plans; later DCT/DST | `scipy.fft`, `numpy.fft` | done: plans, mixed radix 2/3/4/5, Bluestein, real FFT, norms; no SIMD path yet |
-| Foundation | `linalg` | dense linear algebra on buffers with shape and stride | `scipy.linalg`, `numpy.linalg` | done: `Matrix[T]`, LU, Cholesky, QR, least squares, symmetric eigen, general eigenvalues, SVD, pinv, norms; real matrices only |
+| Foundation | `fft` | complex and real FFT, plans; later DCT/DST | `scipy.fft`, `numpy.fft` | done: takes and returns `Array`s, along any axis; plans, mixed radix 2/3/4/5, Bluestein, real FFT, norms; no SIMD path yet |
+| Foundation | `linalg` | dense linear algebra on buffers with shape and stride | `scipy.linalg`, `numpy.linalg` | done: takes 2-D `Array`s; LU, Cholesky, QR, least squares, symmetric eigen, general eigenvalues, SVD, pinv, norms; real matrices only |
 | Algorithms | `poly` | polynomials in several bases: evaluate, fit, roots | `numpy.polynomial` | done: six bases as one `Series`, arithmetic, calculus, fit, roots, conversion, Gauss rules |
 | Algorithms | `signal` | filter design and filtering, convolution, windows, resampling, STFT | `scipy.signal` | done: 14 windows, convolution (direct and FFT), `lfilter`/`sosfilt`/`filtfilt` and a streaming `SosFilter`, Butterworth/Chebyshev/Bessel design, `firwin`, cookbook biquads, resampling, Welch; no STFT or elliptic design yet |
 | Algorithms | `stats` | descriptive statistics, distributions, tests | `scipy.stats` | done |
@@ -65,11 +65,11 @@ has no cycles. Arrows point at what a package uses.
 ```
 complex   special                             (no dependencies)
 ndarray ─→ complex
-fft ─→ complex
+fft ─→ complex, ndarray
 linalg ─→ complex
 random ─→ linalg
 poly ─→ complex, linalg
-signal ─→ complex, fft, linalg, poly, special
+signal ─→ complex, fft, linalg, ndarray, poly, special
 optimize, integrate, interpolate, spatial, sparse ─→ linalg
 stats ─→ special, random
 cluster ─→ spatial, linalg, random
@@ -125,15 +125,39 @@ and `hd doc`; this is the shape and the reasons.
 Planner[T]::new()                       -> Planner[T]
 planner.plan(len, Direction)            -> *dyn Fft[T]        (also plan_forward, plan_inverse)
 planner.plan_real(len)                  -> *dyn RealFft[T]
-Fft[T]:     len, direction, scratch_len, make_scratch,
-            process(&mut data, &mut scratch), process_into(&input, &mut output, &mut scratch)
+Fft[T]:     len, direction, scratch_len, make_scratch -> Array[Complex[T]],
+            process(&mut Array[Complex[T]], &mut scratch),
+            process_into(&Array[Complex[T]], &mut Array[Complex[T]], &mut scratch)
 RealFft[T]: len, spectrum_len, scratch_len, make_scratch,
-            forward(&List[T] -> &mut List[Complex[T]], &mut scratch)
-            inverse(&List[Complex[T]] -> &mut List[T], &mut scratch)
-Norm (Backward, Ortho, Forward); norm_scale, normalize, normalize_real
-fft, ifft, rfft, irfft(x, n)            one-call forms, NumPy's scaling, `norm=` optional
-next_fast_len, fftfreq, rfftfreq, fftshift, ifftshift, zeros, dft (the O(n²) reference)
+            forward(&Array[T] -> &mut Array[Complex[T]], &mut scratch)
+            inverse(&Array[Complex[T]] -> &mut Array[T], &mut scratch)
+Norm (Backward, Ortho, Forward); norm_scale, normalize(&mut Array), normalize_real
+fft, ifft(&Array[Complex[T]], axis=, norm=)      -> Array[Complex[T]]
+rfft(&Array[T], axis=, norm=)                    -> Array[Complex[T]]
+irfft(&Array[Complex[T]], n, axis=, norm=)       -> Array[T]
+dft(&Array[Complex[T]], axis=)                   the O(n²) reference
+fftfreq, rfftfreq(n, d) -> Array[T]; fftshift, ifftshift(&Array[X], axes=); zeros(n) -> Array[Complex[T]]
+next_fast_len(n) -> usize
 ```
+
+- **Arrays in, arrays out.** Every signal and spectrum is an `ndarray`
+  `Array`, as in `numpy.fft`. The one-call forms run along `axis`
+  (`.None` is the last, SciPy's `axis=-1`) and keep the other axes; a
+  transposed or sliced input gives its contiguous copy's numbers.
+  `fftshift` and `ifftshift` shift every axis by default, as NumPy's do,
+  or the ones in `axes`. Internally a one-call transform moves the axis
+  last (`permute_axes`, then one `to_list`), runs the whole array as one
+  plan batch, and moves it back; for the last axis of a standard-layout
+  array neither step copies.
+- **Plans write in place through `&mut Array`.** Plan buffers are
+  one-axis arrays. A plan reaches the caller's buffer through
+  `ndarray`'s `Array.as_list_mut()`, which hands over the array's own
+  list when the array owns a standard-layout buffer: no copy, no
+  allocation, so `process` still allocates nothing. A view is first
+  copied into a buffer of its own, once; a buffer shared with another
+  array is copied on write, so the other array never sees the change.
+  A closure-taking form, measured first, cost about 25 ns per call
+  against 3 ns for the returned reference.
 
 - **Algorithms** (private, `src/algo/`): an in-place decimation-in-time
   mixed radix for lengths whose prime factors are 2, 3 and 5 (radix 4,
@@ -175,8 +199,9 @@ next_fast_len, fftfreq, rfftfreq, fftshift, ifftshift, zeros, dft (the O(n²) re
 
 Where it departs from the rules below:
 
-- `process` and friends take `&List` / `&mut List`, not `Span`: the
-  internals index lists, and a span would add a type without a use yet.
+- `process` and friends take one-axis `Array`s, not `Span`: the
+  internals index lists, reached through `as_list_mut` / `to_list`, and
+  a span would add a type without a use yet.
 - `require` checks read buffer lengths into locals first. A `require` that
   reads a buffer directly makes a later write through it panic with a
   false `borrow-conflict` when the caller's list is boxed or captured by a
@@ -209,8 +234,10 @@ Array[T]: from_list(data, shape), vector, full, from_fn(shape, f)
   running: cumsum, cumprod, each with an _axis form
   reduce: fold, fold_axis; sum, product, min, max, argmin, argmax, mean,
           each with an _axis form
-  lanes:  map_lanes(axis, kernel), update_lanes(axis, kernel)
+  lanes:  map_lanes(axis, kernel), update_lanes(axis, kernel);
+          as_list_mut (the whole buffer, row-major, for a list kernel; no copy when owned)
 zeros, ones, arange, linspace, eye, concatenate, stack, broadcast_shape
+matmul, inner, trace
 ```
 
 - **One type.** `Array[T]` is a `List[T]` buffer, a shape, strides in
@@ -264,7 +291,7 @@ zeros, ones, arange, linspace, eye, concatenate, stack, broadcast_shape
     NumPy, and in the cases measured it was correctly rounded more often
     than NumPy ([research](research/ndarray.md)).
 - **Not built:** index arrays and boolean masks ("fancy indexing"),
-  `assign` to a region, `matmul` (it belongs in `linalg`), sorting,
+  `assign` to a region, batched (3-D) `matmul`, sorting,
   printing with NumPy's line wrapping and `...` elision. Of the ufuncs,
   only the ones above: no `tan`, `arcsin`, `log10`, `expm1`, `power` or
   `floor` yet, no `out=`/`where=`, and `clip` takes scalar bounds only.
@@ -279,7 +306,7 @@ gammaincinv, gammainccinv, betaincinv, betainccinv
 ndtr, log_ndtr, ndtri
 stirlerr, bd0, ln_binom_raw, ln_pois_raw   (Loader's saddle-point terms)
 i0, i0e, i1, i1e, j0, j1
-expit, logit, logsumexp
+expit, logit, logsumexp(&Array), logsumexp_axis
 ```
 
 - **f64 only**, a departure from "generic over f32 and f64". The
@@ -337,21 +364,26 @@ expit, logit, logsumexp
 ### `linalg`: what was built
 
 ```
-Matrix[T]: from_list, from_rows, zeros, identity, diagonal, get/set, row,
-           column, transpose, matmul, matvec, trace, map, + − ·scalar
-lu → Lu (l, u, p, order, det, slogdet, solve, solve_matrix, is_singular)
+lu → Lu (l, u, p, order, det, slogdet, solve, is_singular)
 solve, det, slogdet, inv, cholesky, solve_triangular
 qr → Qr (q, r)                         reduced, NumPy's signs
-eigh → Eigh (values, vectors), eigvalsh, eigvals → List[Complex[T]]
+eigh → Eigh (values, vectors), eigvalsh, eigvals → Array[Complex[T]]
 svd → Svd (u, s, vt), svdvals, lstsq → Lstsq, pinv, matrix_rank
-norm_fro, norm_1, norm_inf, norm_2, cond, matrix_power
+norm_fro, norm_1, norm_inf, norm_2, cond, matrix_power, epsilon
 ```
 
-- **`Matrix[T]` is its own type**, row-major and contiguous, generic
-  over `Real` (f32 and f64). It is not an `ndarray` view, since kernels
-  don't depend on `ndarray`. That departs from this table's "buffers with
-  shape and stride": an `Array` is copied in with `to_standard()`. A
-  strided entry point waits until a profile asks for it.
+- **Takes `ndarray`'s `Array`,** as NumPy's linalg takes ndarrays: a
+  matrix is an `&Array[T]` of two axes, a vector one of one axis, and
+  every result and struct field is an `Array`. Generic over `Real` (f32
+  and f64). `solve`, `Lu::solve` and `solve_triangular` take a `b` of
+  one axis or two (one system per column), as NumPy's `solve` does.
+  Products, the identity and the trace are `ndarray`'s `matmul`, `eye`
+  and `trace`; linalg has no matrix type of its own.
+- **Any layout.** Each function reads its input once with `to_list()`
+  (free for a standard-layout array) and runs a private row-major list
+  kernel, so a transposed or sliced view gives the same bits as its
+  contiguous copy. A property test checks every function on
+  `a.transpose()` against `a.transpose().to_standard()`.
 - **Same answers as NumPy and SciPy where they are unique.** LU pivots
   as `getrf` does, so `P`, `L` and `U` match SciPy's `lu`. QR reflects as
   `geqrf` does, so `Q` and `R` match NumPy's up to the rank. Eigenvalues
@@ -868,7 +900,10 @@ package's next release (0.0.2) carries the change.
    axis takes `axis: usize? = .None`, where `.None` is the last axis
    (SciPy's `axis=-1`), and keeps every other axis: `lfilter` on a
    channels × samples array filters each channel. Element-wise functions
-   (`interp`'s `x`, `special`'s functions) keep the input's shape.
+   keep the input's shape (`interp`'s `x`). `special`'s functions take
+   and return one number and apply to an array as `x.map(gamma)`;
+   reductions follow `ndarray`'s `sum` / `sum_axis` pair (`logsumexp`,
+   `logsumexp_axis`).
 3. **Any layout.** A transposed or sliced view is a valid input and
    gives the same numbers as its contiguous copy. Kernels read
    `x.to_list()`, which costs nothing for a standard-layout array and

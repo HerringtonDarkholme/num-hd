@@ -1,13 +1,14 @@
 ## Matrix norms, the condition number and integer powers.
 
 use dep.complex.Real
-use std.contract.require
+use dep.ndarray.{Array, eye, matmul}
 use pkg.lu.inv
-use pkg.matrix.{LinalgError, Matrix}
+use pkg.matrix.{LinalgError, shape2, square}
 use pkg.svd.svdvals
 
 ## The Frobenius norm, √(Σ aᵢⱼ²), scaled so the squares don't overflow.
-pub fn norm_fro[T < Real](a: &Matrix[T]) -> T:
+pub fn norm_fro[T < Real](a: &Array[T]) -> T:
+    _ := shape2(a)
     data := a.to_list()
     let big = T::zero()
     for v in data:
@@ -22,35 +23,39 @@ pub fn norm_fro[T < Real](a: &Matrix[T]) -> T:
     big * sum.sqrt()
 
 ## The largest column sum of absolute values (NumPy's `norm(a, 1)`).
-pub fn norm_1[T < Real](a: &Matrix[T]) -> T:
+pub fn norm_1[T < Real](a: &Array[T]) -> T:
+    let (m, n) = shape2(a)
+    data := a.to_list()
     let best = T::zero()
-    for j in 0..a.cols():
+    for j in 0..n:
         let s = T::zero()
-        for i in 0..a.rows():
-            s = s + a.get(i, j).abs()
+        for i in 0..m:
+            s = s + data[i * n + j].abs()
         if s > best:
             best = s
     best
 
 ## The largest row sum of absolute values (NumPy's `norm(a, inf)`).
-pub fn norm_inf[T < Real](a: &Matrix[T]) -> T:
+pub fn norm_inf[T < Real](a: &Array[T]) -> T:
+    let (m, n) = shape2(a)
+    data := a.to_list()
     let best = T::zero()
-    for i in 0..a.rows():
+    for i in 0..m:
         let s = T::zero()
-        for j in 0..a.cols():
-            s = s + a.get(i, j).abs()
+        for j in 0..n:
+            s = s + data[i * n + j].abs()
         if s > best:
             best = s
     best
 
 ## The spectral norm: the largest singular value (NumPy's `norm(a, 2)`).
-pub fn norm_2[T < Real](a: &Matrix[T]) -> Result[T, LinalgError]:
-    s := svdvals(a)?
+pub fn norm_2[T < Real](a: &Array[T]) -> Result[T, LinalgError]:
+    s := svdvals(a)?.to_list()
     .Ok(if s.len() == 0: T::zero() else: s[0])
 
 ## The 2-norm condition number σ_max / σ_min; ∞ for a singular matrix.
-pub fn cond[T < Real](a: &Matrix[T]) -> Result[T, LinalgError]:
-    s := svdvals(a)?
+pub fn cond[T < Real](a: &Array[T]) -> Result[T, LinalgError]:
+    s := svdvals(a)?.to_list()
     if s.len() == 0:
         return .Ok(T::zero())
     low := s[s.len() - 1]
@@ -59,18 +64,17 @@ pub fn cond[T < Real](a: &Matrix[T]) -> Result[T, LinalgError]:
     .Ok(s[0] / low)
 
 ## `A^k` by repeated squaring; a negative `k` inverts first.
-pub fn matrix_power[T < Real](a: &Matrix[T], k: i64) -> Result[Matrix[T], LinalgError]:
-    require("square"):
-        a.is_square()
-    let base: Matrix[T] = if k < 0: inv(a)? else: *a
+pub fn matrix_power[T < Real](a: &Array[T], k: i64) -> Result[Array[T], LinalgError]:
+    n := square(a)
+    let base: Array[T] = if k < 0: inv(a)? else: *a
     let e = if k < 0: -k else: k
-    let result = Matrix::identity(a.rows())
+    let result = eye::[T](n)
     let first = true
     while e > 0:
         if e % 2 == 1:
-            result = if first: base else: result.matmul(&base)
+            result = if first: base else: matmul(&result, &base)
             first = false
         e = e / 2
         if e > 0:
-            base = base.matmul(&base)
+            base = matmul(&base, &base)
     .Ok(result)

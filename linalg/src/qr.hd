@@ -1,21 +1,20 @@
 ## QR by Householder reflections, and least squares.
 
 use dep.complex.Real
-use std.contract.require
-use pkg.matrix.Matrix
+use dep.ndarray.{Array}
+use pkg.matrix.{columns_of, from_columns, shape2, square}
 
 ## `A = Q·R` in NumPy's reduced form: for `A` m × n with k = min(m, n),
 ## `Q` is m × k with orthonormal columns and `R` is k × n upper
 ## triangular.
 pub struct Qr[T < Real]:
-    pub q: Matrix[T]
-    pub r: Matrix[T]
+    pub q: Array[T]
+    pub r: Array[T]
 
 ## The QR factorization. The reflections follow LAPACK's `geqrf`, so the
 ## signs of `R`'s diagonal match NumPy's and SciPy's.
-pub fn qr[T < Real](a: &Matrix[T]) -> Qr[T]:
-    m := a.rows()
-    n := a.cols()
+pub fn qr[T < Real](a: &Array[T]) -> Qr[T]:
+    let (m, n) = shape2(a)
     k := if m < n: m else: n
     let mut w = a.to_list()
     let mut taus: List[T] = []
@@ -64,19 +63,21 @@ pub fn qr[T < Real](a: &Matrix[T]) -> Qr[T]:
             for i in c + 1..m:
                 q[i * k + j] = q[i * k + j] - s * w[i * n + c]
     r := [for idx in 0..k * n => if idx / n <= idx % n: w[idx] else: T::zero()]
-    Qr { q: Matrix::from_list(m, k, q), r: Matrix::from_list(k, n, r) }
+    Qr { q: Array::from_list(q, [m, k]), r: Array::from_list(r, [k, n]) }
 
-## `x` with `T·x = b` for triangular `T`: lower when `lower`, else upper.
-## A zero on the diagonal gives ±∞ or NaN, as SciPy's `solve_triangular`
-## raises on: check `T` first when that matters.
-pub fn solve_triangular[T < Real](t: &Matrix[T], b: &List[T], lower: bool) -> List[T]:
-    require("square"):
-        t.is_square()
-    n := t.rows()
-    require("b has one entry per row"):
-        b.len() == n
-    let mut x = *b
+## `x` with `T·x = b` for triangular `T`: lower when `lower`, else upper;
+## `b` has one axis or two (one system per column), and `x` its shape.
+## Reads only the triangle used. A zero on the diagonal gives ±∞ or NaN,
+## as SciPy's `solve_triangular` raises on: check `T` first when that
+## matters.
+pub fn solve_triangular[T < Real](t: &Array[T], b: &Array[T], lower: bool) -> Array[T]:
+    n := square(t)
     data := t.to_list()
+    columns := [for c in columns_of(b, n) => triangular_list(&data, n, c, lower)]
+    from_columns(&columns, b.shape())
+
+fn triangular_list[T < Real](data: &List[T], n: usize, b: List[T], lower: bool) -> List[T]:
+    let mut x = b
     if lower:
         for i in 0..n:
             let s = x[i]

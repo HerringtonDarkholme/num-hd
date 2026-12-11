@@ -2,10 +2,26 @@
 # round trips, Ortho keeps energy, and the three norms differ only by
 # their scale. tests/numpy.hd checks the same functions against NumPy.
 
-use pkg.{Complex, Norm, fft, ifft, irfft, rfft}
+use pkg.{Complex, Norm}
+use pkg.{fft as fft_array, ifft as ifft_array, irfft as irfft_array, rfft as rfft_array}
+use dep.ndarray.{IntoArray}
 use std.testing.{Choices, it_prop_with}
 
 NORMS := [Norm.Backward, Norm.Ortho, Norm.Forward]
+
+# The transforms on one-axis arrays, converted at this boundary so the
+# properties below read as list arithmetic.
+fn fft(x: &List[Complex[f64]], norm: Norm = .Backward) -> List[Complex[f64]]:
+    fft_array(&x.into(), norm=norm).to_list()
+
+fn ifft(x: &List[Complex[f64]], norm: Norm = .Backward) -> List[Complex[f64]]:
+    ifft_array(&x.into(), norm=norm).to_list()
+
+fn rfft(x: &List[f64], norm: Norm = .Backward) -> List[Complex[f64]]:
+    rfft_array(&x.into(), norm=norm).to_list()
+
+fn irfft(x: &List[Complex[f64]], n: usize, norm: Norm = .Backward) -> List[f64]:
+    irfft_array(&x.into(), n, norm=norm).to_list()
 
 # A short or a long signal and a norm. Long signals draw a seed: a case
 # may draw at most 256 values.

@@ -1,30 +1,54 @@
 ## Fast Fourier transforms over `f32` or `f64`.
 ##
-## One API, in three layers:
+## Arrays in, arrays out, as `numpy.fft` and `scipy.fft`: signals and
+## spectra are `ndarray` arrays. One API, in three layers:
 ##
 ## - **Plans.** A `Planner` hands out `Fft` plans for a length and
 ##   `Direction`, and `RealFft` plans for real signals. A plan runs on
-##   plain lists, in place (`process`) or into an output
-##   (`process_into`), with scratch from the caller, and never allocates.
-##   A buffer of several lengths is a batch. Output is unscaled.
+##   one-axis arrays, in place (`process`) or into an output
+##   (`process_into`), with scratch from the caller, and never allocates:
+##   it writes into the caller's array, whose buffer is not copied while
+##   that array is its only owner. A buffer of several lengths is a
+##   batch. Output is unscaled.
 ## - **Scaling.** `Norm` and `normalize` apply NumPy's conventions.
 ## - **One-call forms.** `fft`, `ifft`, `rfft`, `irfft` make a plan and
-##   return a new list, scaled as NumPy scales.
+##   return a new array, scaled as NumPy scales. They transform every lane
+##   along one axis, the last by default (SciPy's `axis=-1`), and keep
+##   the other axes; any layout, transposed or sliced, works.
 ##
 ## Any length works: lengths with prime factors 2, 3, 5 use mixed radix;
 ## every other length (large primes too) uses Bluestein's algorithm.
 ## `next_fast_len` gives a length to pad to.
 ##
 ## ```hd
-## use pkg.{Complex, Planner}
+## use pkg.{Complex, Planner, zeros}
+## use dep.ndarray.{IntoArray}
 ## use std.testing.assert_equal
 ##
 ## let mut planner = Planner::[f64]::new()
 ## plan := planner.plan_forward(4)
-## let mut data = [Complex::new(1.0, 0.0), Complex::zero(), Complex::zero(), Complex::zero()]
+## let mut data = zeros(4)
+## data.set(&[0], Complex::new(1.0, 0.0))
 ## let mut scratch = plan.make_scratch()
 ## plan.process(&mut data, &mut scratch)
-## assert_equal(data, [Complex::new(1.0, 0.0), Complex::new(1.0, 0.0), Complex::new(1.0, 0.0), Complex::new(1.0, 0.0)])
+## assert_equal(data.to_list(), [for _ in 0..4 => Complex::new(1.0, 0.0)])
+## ```
+##
+## The one-call forms on a 2 × 4 array, along each axis:
+##
+## ```hd
+## use pkg.{Complex, fft, rfft}
+## use dep.ndarray.{Array}
+## use std.testing.assert_equal
+##
+## x := Array::from_list([1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], [2, 4])
+## bins := rfft(&x)
+## assert_equal(bins.shape(), [2, 3])
+## assert_equal(bins.get(&[1, 0]), Complex::new(4.0, 0.0))
+## z := x.map(fn(v: f64) -> Complex[f64]: Complex::new(v, 0.0))
+## down := fft(&z, axis=.Some(0))
+## assert_equal(down.shape(), [2, 4])
+## assert_equal(down.get(&[1, 0]), Complex::new(0.0, 0.0))
 ## ```
 
 pub use dep.complex.{Complex, Real}
@@ -32,10 +56,16 @@ pub use self.helpers.{fftfreq, fftshift, ifftshift, next_fast_len, rfftfreq}
 pub use self.norm.{Norm, norm_scale, normalize, normalize_real}
 pub use self.oneshot.{fft, ifft, irfft, rfft}
 pub use self.plan.{Direction, Fft, Planner, RealFft, zeros}
+use dep.ndarray.{Array}
+use self.lanes.{resolve_axis}
 
-## The discrete Fourier transform by its definition, in O(n²):
-## `X[k] = Σ x[j]·e^(−2πi·jk/n)`, unscaled.
-pub fn dft[T < Real](x: &List[Complex[T]]) -> List[Complex[T]]:
+## The discrete Fourier transform by its definition, in O(n²), of each
+## lane along `axis` (the last by default): `X[k] = Σ x[j]·e^(−2πi·jk/n)`,
+## unscaled.
+pub fn dft[T < Real](x: &Array[Complex[T]], axis: usize? = .None) -> Array[Complex[T]]:
+    x.map_lanes(resolve_axis(x, axis), dft_list::[T])
+
+fn dft_list[T < Real](x: &List[Complex[T]]) -> List[Complex[T]]:
     n := x.len()
     tau := T::from_f64(-2.0 * f64::pi()) / T::from_f64(f64(n))
     [for k in 0..n => x.enumerate()
@@ -61,7 +91,7 @@ tests:
         ]
         x[0] = Complex::new(1.0, 0.0)
         assert_equal(
-            dft(&x),
+            dft(&Array::vector(x)).to_list(),
             [
                 Complex::new(1.0, 0.0),
                 Complex::new(1.0, 0.0),

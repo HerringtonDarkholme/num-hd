@@ -7,7 +7,7 @@
 use std.contract.require
 use std.convert.{From}
 use std.num.{Float, Num}
-use std.ops.{Add, Div, FnMut, Index, Mul, Neg, Range, Sub}
+use std.ops.{Add, Div, FnMut, Index, IndexSet, Mul, Neg, Range, Sub}
 use std.format.Display
 use pkg.format.nested
 use pkg.layout.{broadcast_shape, clip, product, row_major, row_shape, row_starts, walk_layout}
@@ -289,7 +289,8 @@ impl[T] Array[T]:
     pub fn map[U, F < ?Copy & FnMut(T) -> U](&self, mut f: F) -> Array[U]:
         if self.is_standard_layout():
             s := self.start
-            return Array::from_list([for k in s..s + self.len() => f(self.data[k])], self.dims)
+            out := [for k in s..s + self.len() => f(self.data[k])]
+            return Array { data: out, dims: self.dims, steps: self.steps, start: 0 }
         let (width, step) = row_shape(&self.dims, &self.steps)
         let mut out: List[U] = []
         out.reserve(self.len())
@@ -313,22 +314,18 @@ impl[T] Array[T]:
         other: &Array[U],
         mut f: F,
     ) -> Array[V]:
-        shape := broadcast_shape(&self.dims, &other.dims)
-        if (
-            self.dims == shape
-            && other.dims == shape
-            && self.is_standard_layout()
-            && other.is_standard_layout()
-        ):
-            n := product(&shape)
-            if self.start == 0 && other.start == 0:
-                return Array::from_list([for k in 0..n => f(self.data[k], other.data[k])], shape)
+        if self.dims == other.dims && self.is_standard_layout() && other.is_standard_layout():
+            # Same shape, both in order: one loop, and the result takes
+            # this array's shape and strides without recomputing them.
+            n := self.len()
             s := self.start
             o := other.start
-            return Array::from_list(
-                [for k in 0..n => f(self.data[s + k], other.data[o + k])],
-                shape,
-            )
+            out := if s == 0 && o == 0:
+                [for k in 0..n => f(self.data[k], other.data[k])]
+            else:
+                [for k in 0..n => f(self.data[s + k], other.data[o + k])]
+            return Array { data: out, dims: self.dims, steps: self.steps, start: 0 }
+        shape := broadcast_shape(&self.dims, &other.dims)
         a := self.broadcast_to(&shape)
         b := other.broadcast_to(&shape)
         let (width, a_step) = row_shape(&shape, &a.steps)
@@ -462,6 +459,12 @@ impl[T] Array[T]:
             return
         self.make_own()
         n := self.dims[axis]
+        if n == self.data.len() && self.steps[axis] == 1:
+            # One lane, the whole buffer in order: the kernel runs on it.
+            kernel(&mut self.data)
+            require("the kernel keeps the lane's length"):
+                self.data.len() == n
+            return
         step := self.steps[axis]
         rest := [for k in 0..rank if k != axis => self.dims[k]]
         rest_steps := [for k in 0..rank if k != axis => self.steps[k]]
@@ -481,6 +484,16 @@ impl[T] Array[T]:
             for v in lane:
                 self.data[usize(at)] = v
                 at += step
+
+    ## The elements as one row-major list to write in place, for kernels
+    ## that run on a plain list (an FFT plan's `process`, say). An array
+    ## that owns a standard-layout buffer hands over that buffer: nothing
+    ## is copied or allocated. A view or a broadcast array first copies its
+    ## elements into a buffer of its own. Keep the list's length: the
+    ## array's shape still describes it.
+    pub fn as_list_mut(&mut self) -> &mut List[T]:
+        self.make_own()
+        &mut self.data
 
     # ----- Internal -----
 
@@ -690,7 +703,7 @@ impl[T < Num] Array[T]:
     ## `minimum(maximum(x, lo), hi)`. A NaN element or bound gives NaN, and
     ## when `lo > hi` every element becomes `hi`.
     pub fn clip(&self, lo: T, hi: T) -> Array[T]:
-        self.map(fn(x: T) -> T: minimum(maximum(x, lo), hi))
+        self.map(fn(x: T) -> T: clip_one(x, lo, hi))
 
     ## The running sums of the elements in row-major order, as one axis.
     pub fn cumsum(&self) -> Array[T]:
@@ -793,6 +806,58 @@ impl[T < Display] Display for Array[T]:
     fn to_string(&self) -> string:
         nested(&[for x in self.to_list() => x.to_string()], &self.dims)
 
+# `a[i]`, `a[(i, j)]`, `a[(i, j, k)]`: an element of a 1-, 2- or 3-axis
+# array, read or written without building an index list.
+
+impl[T] Index[usize] for Array[T]:
+    type Out = T
+    fn index(&self, i: usize) -> &T:
+        require("a[i] indexes a 1-D array within its length"):
+            self.dims.len() == 1 && i < self.dims[0]
+        &self.data[usize(i64(self.start) + i64(i) * self.steps[0])]
+
+impl[T] Index[(usize, usize)] for Array[T]:
+    type Out = T
+    fn index(&self, at: (usize, usize)) -> &T:
+        require("a[(i, j)] indexes a 2-D array within its shape"):
+            self.dims.len() == 2 && at._0 < self.dims[0] && at._1 < self.dims[1]
+        &self.data[usize(i64(self.start) + i64(at._0) * self.steps[0] + i64(at._1) * self.steps[1])]
+
+impl[T] Index[(usize, usize, usize)] for Array[T]:
+    type Out = T
+    fn index(&self, at: (usize, usize, usize)) -> &T:
+        require("a[(i, j, k)] indexes a 3-D array within its shape"):
+            (
+                self.dims.len() == 3
+                && at._0 < self.dims[0]
+                && at._1 < self.dims[1]
+                && at._2 < self.dims[2]
+            )
+        &self.data[
+            usize(
+                i64(self.start)
+                + i64(at._0) * self.steps[0]
+                + i64(at._1) * self.steps[1]
+                + i64(at._2) * self.steps[2],
+            )
+        ]
+
+impl[T] IndexSet[usize, T] for Array[T]:
+    fn index_set(&mut self, i: usize, value: T) -> void:
+        require("a[i] indexes a 1-D array within its length"):
+            self.dims.len() == 1 && i < self.dims[0]
+        self.make_own()
+        self.data[usize(i64(self.start) + i64(i) * self.steps[0])] = value
+
+impl[T] IndexSet[(usize, usize), T] for Array[T]:
+    fn index_set(&mut self, at: (usize, usize), value: T) -> void:
+        require("a[(i, j)] indexes a 2-D array within its shape"):
+            self.dims.len() == 2 && at._0 < self.dims[0] && at._1 < self.dims[1]
+        self.make_own()
+        self.data[
+            usize(i64(self.start) + i64(at._0) * self.steps[0] + i64(at._1) * self.steps[1])
+        ] = value
+
 # Element-wise operators, broadcasting; and with a scalar on the right.
 
 impl[T < Add[Out = T]] Add for Array[T]:
@@ -848,6 +913,12 @@ fn sign_of[T < Real](x: T) -> T:
     if x < zero:
         return T::from_f64(-1.0)
     if x == zero: zero else: x
+
+# minimum(maximum(x, lo), hi) as one chain: NaN in x, lo or hi gives NaN,
+# and lo > hi gives hi.
+fn clip_one[T < PartialOrd](x: T, lo: T, hi: T) -> T:
+    m := if x != x || x >= lo: x else: lo
+    if m != m || m <= hi: m else: hi
 
 fn running_sum[T < Num](lane: &mut List[T]) -> void:
     for i in 1..lane.len():

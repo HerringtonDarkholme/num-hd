@@ -4,6 +4,7 @@
 ## and `normalize` applies one to a plan's output.
 
 use dep.complex.{Complex, Real}
+use dep.ndarray.{Array}
 use pkg.plan.Direction
 
 ## Where the `1/n` goes, by NumPy's names. `Backward` (the default in
@@ -27,11 +28,12 @@ pub fn norm_scale[T < Real](norm: Norm, len: usize, direction: Direction) -> T:
             (if direction == .Forward: 1.0 / n else: 1.0)
     T::from_f64(factor)
 
-## Scales a plan's complex output by `norm_scale(norm, len, direction)`.
-## `len` is the transform's length (for a real transform, the number of
-## samples), not the buffer's: a batch is scaled per transform.
+## Scales a plan's complex output by `norm_scale(norm, len, direction)`,
+## in place. `len` is the transform's length (for a real transform, the
+## number of samples), not the buffer's: a batch is scaled per transform.
+## Any shape works; every element gets the same factor.
 pub fn normalize[T < Real](
-    data: &mut List[Complex[T]],
+    data: &mut Array[Complex[T]],
     len: usize,
     direction: Direction,
     norm: Norm,
@@ -39,14 +41,15 @@ pub fn normalize[T < Real](
     let k: T = norm_scale(norm, len, direction)
     if k == T::one():
         return
+    buffer := data.as_list_mut()
     let i = 0
-    while i < data.len():
-        data[i] = data[i].scale(k)
+    while i < buffer.len():
+        buffer[i] = buffer[i].scale(k)
         i += 1
 
 ## Scales the samples from a real plan's `inverse`, as `normalize` does.
 pub fn normalize_real[T < Real](
-    data: &mut List[T],
+    data: &mut Array[T],
     len: usize,
     direction: Direction,
     norm: Norm,
@@ -54,7 +57,8 @@ pub fn normalize_real[T < Real](
     let k: T = norm_scale(norm, len, direction)
     if k == T::one():
         return
+    buffer := data.as_list_mut()
     let i = 0
-    while i < data.len():
-        data[i] = data[i] * k
+    while i < buffer.len():
+        buffer[i] = buffer[i] * k
         i += 1

@@ -3,6 +3,7 @@
 
 use dep.complex.{Complex, Real}
 use dep.fft.{fft, ifft, rfft, rfftfreq}
+use dep.ndarray.{IntoArray}
 use std.contract.require
 use pkg.window.{Window, get_window}
 
@@ -60,7 +61,7 @@ pub fn welch[T < Real](
     for s in 0..count:
         start := s * step
         piece := detrended(&[for k in 0..seg => x[start + k].to_f64()], detrend)
-        spectrum := rfft(&[for k in 0..seg => piece[k] * w[k]])
+        spectrum := rfft(&[for k in 0..seg => piece[k] * w[k]].into()).to_list()
         for k in 0..bins:
             total[k] += spectrum[k].norm_sqr()
     let mut psd = [for k in 0..bins => total[k] * scale / f64(count)]
@@ -68,7 +69,7 @@ pub fn welch[T < Real](
     last := if seg % 2 == 0: bins - 1 else: bins
     for k in 1..last:
         psd[k] = psd[k] * 2.0
-    (rfftfreq(seg, 1.0 / fs), psd)
+    (rfftfreq(seg, 1.0 / fs).to_list(), psd)
 
 ## The periodogram: Welch's estimate with one segment the length of the
 ## signal and, by default, no window (SciPy's `periodogram`).
@@ -87,7 +88,7 @@ pub fn hilbert[T < Real](x: &List[T]) -> List[Complex[T]]:
     n := x.len()
     require("a nonempty signal"):
         n > 0
-    spectrum := fft(&[for v in x => Complex::new(v, T::zero())])
+    spectrum := fft(&[for v in x => Complex::new(v, T::zero())].into()).to_list()
     two := T::one() + T::one()
     half := if n % 2 == 0: n / 2 else: (n + 1) / 2
     let mut weighted: List[Complex[T]] = []
@@ -96,7 +97,7 @@ pub fn hilbert[T < Real](x: &List[T]) -> List[Complex[T]]:
         if k == 0 || (n % 2 == 0 && k == n / 2):
             f = T::one()
         weighted.push(spectrum[k].scale(f))
-    ifft(&weighted)
+    ifft(&weighted.into()).to_list()
 
 ## `x` less its mean or least-squares line (SciPy's `detrend`).
 pub fn detrend[T < Real](x: &List[T], kind: Detrend = .Linear) -> List[T]:

@@ -2,6 +2,7 @@
 
 use dep.complex.{Complex, Real}
 use dep.fft.{Planner, next_fast_len, zeros}
+use dep.ndarray.{Array, IntoArray}
 
 ## Which part of the full output to keep, as SciPy's `mode`.
 @derive(Eq, Hash, Debug)
@@ -89,20 +90,23 @@ fn fft_full[T < Real](a: &List[T], b: &List[T]) -> List[T]:
     # One plan and one scratch for all three transforms.
     plan := Planner::new().plan_real(size)
     let mut scratch = plan.make_scratch()
-    pa := [for k in 0..size => if k < a.len(): a[k] else: T::zero()]
-    pb := [for k in 0..size => if k < b.len(): b[k] else: T::zero()]
+    let pa: Array[T] = [for k in 0..size => if k < a.len(): a[k] else: T::zero()].into()
+    let pb: Array[T] = [for k in 0..size => if k < b.len(): b[k] else: T::zero()].into()
     let mut fa = zeros(size / 2 + 1)
     let mut fb = zeros(size / 2 + 1)
     plan.forward(&pa, &mut fa, &mut scratch)
     plan.forward(&pb, &mut fb, &mut scratch)
     # The inverse is unnormalized: fold 1/size into the product.
     inv := T::one() / T::from_f64(f64(size))
-    for k in 0..fa.len():
-        fa[k] = (fa[k] * fb[k]).scale(inv)
-    let mut y = [for _ in 0..size => T::zero()]
+    other := fb.to_list()
+    product := fa.as_list_mut()
+    for k in 0..product.len():
+        product[k] = (product[k] * other[k]).scale(inv)
+    let mut y: Array[T] = [for _ in 0..size => T::zero()].into()
     plan.inverse(&fa, &mut y, &mut scratch)
-    y.truncate(len)
-    y
+    let mut out = y.to_list()
+    out.truncate(len)
+    out
 
 fn crop[T < Real](full: &List[T], n: usize, m: usize, mode: Mode) -> List[T]:
     match mode:

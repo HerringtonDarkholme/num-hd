@@ -3,6 +3,7 @@ name = "linalg"
 
 [dependencies]
 complex = { path = "../complex", version = "0.0.1" }
+ndarray = { path = "../ndarray", version = "0.0.1" }
 
 # NumPy fixtures under tests/data, written by reference/linalg_fixtures.py.
 [dev-capabilities]

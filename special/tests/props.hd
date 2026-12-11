@@ -1,0 +1,41 @@
+use dep.ndarray.{Array, IntoArray}
+use pkg.{logsumexp, logsumexp_axis}
+use std.testing.{Choices, it_prop_with}
+
+# A rows × cols grid of values in [-50, 50], with its shape.
+fn grid(c: &mut Choices) -> (usize, usize, List[f64]):
+    rows := c.int(1..=5)
+    cols := c.int(1..=6)
+    (rows, cols, [for _ in 0..rows * cols => c.float(-50.0..=50.0)])
+
+it_prop_with("logsumexp along an axis is logsumexp of each lane, on any layout", gen=grid, cases=300, prop=fn!(
+    input: (usize, usize, List[f64]),
+):
+    let (rows, cols, xs) = input
+    a := Array::from_list(xs, [rows, cols])
+    across := logsumexp_axis(&a, 1)
+    assert_equal(across.shape(), [rows])
+    for i in 0..rows:
+        assert_equal(across.get(&[i]), logsumexp(&a.index_axis(0, i)))
+    down := logsumexp_axis(&a, 0)
+    assert_equal(down.shape(), [cols])
+    for j in 0..cols:
+        assert_equal(down.get(&[j]), logsumexp(&a.index_axis(1, j).to_standard()))
+    # A transposed view gives its contiguous copy's numbers.
+    t := a.transpose()
+    assert_equal(logsumexp(&t), logsumexp(&t.to_standard()))
+    assert(logsumexp_axis(&t, 0).to_list() == across.to_list())
+)
+
+it_prop_with("logsumexp is at least the largest value and at most ln n above it", gen=grid, cases=300, prop=fn!(
+    input: (usize, usize, List[f64]),
+):
+    let (_, _, xs) = input
+    let top = xs[0]
+    for x in xs:
+        if x > top:
+            top = x
+    got := logsumexp(&xs.into())
+    assert(got >= top, reason="$got below the largest value $top")
+    assert(got <= top + f64(xs.len()).ln() + 1.0e-12, reason="$got more than ln n above $top")
+)

@@ -3,6 +3,7 @@ name = "random"
 
 [dependencies]
 linalg = { path = "../linalg", version = "0.0.1" }
+ndarray = { path = "../ndarray", version = "0.0.1" }
 
 # NumPy fixtures under tests/data, written by reference/random_fixtures.py.
 [dev-capabilities]

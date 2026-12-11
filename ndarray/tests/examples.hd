@@ -1,6 +1,6 @@
 # Small worked examples, each matching what NumPy prints for the same call.
 
-use pkg.{Array, arange, broadcast_shape, concatenate, eye, linspace, ones, stack, zeros}
+use pkg.{Array, arange, broadcast_shape, concatenate, eye, linspace, ones, stack, trace, zeros}
 
 fn grid() -> Array[i64]:
     arange::[i64](12).reshape([3, 4])
@@ -34,7 +34,10 @@ it("slices, steps and flips"):
 
 it("indexing through a view"):
     t := grid().transpose()
-    assert_equal(t[[3, 1]], 7)
+    assert_equal(t[(3, 1)], 7)
+    # A list key needs typed elements while Array has other Index impls
+    # (hd-lang#3049).
+    assert_equal(t[[3usize, 1]], 7)
     assert_equal(t.get(&[0, 2]), 8)
 
 it("writing a view copies; the parent is unchanged"):
@@ -119,7 +122,45 @@ it("kernels along an axis"):
     a.update_lanes(0, fn(lane: &mut List[i64]): lane.reverse())
     assert_equal(a.to_string(), "[[8, 9, 10, 11], [4, 5, 6, 7], [0, 1, 2, 3]]")
 
+it("writes in place through one list"):
+    let mut a = grid()
+    b := a
+    a.as_list_mut()[0] = 100
+    assert_equal(a.get(&[0, 0]), 100)
+    assert_equal(b.get(&[0, 0]), 0, reason="a copy keeps its own elements")
+    # A transposed view is laid out row-major first.
+    let mut t = grid().transpose()
+    t.as_list_mut()[1] = -1
+    assert_equal(t.get(&[0, 1]), -1)
+    assert_equal(t.shape(), [4, 3])
+
 it("equality ignores layout"):
     assert(grid().transpose().transpose() == grid())
     assert(grid().transpose().to_standard() == grid().transpose())
     assert(grid() != grid().reshape([4, 3]))
+
+it("trace sums the diagonal of any 2-D view"):
+    # np.trace(np.arange(12).reshape(3, 4)) == 15, and of .T the same.
+    assert_equal(trace(&grid()), 0 + 5 + 10)
+    assert_equal(trace(&grid().transpose()), 15)
+    # Every other column: [[0, 2], [4, 6], [8, 10]], diagonal 0 + 6.
+    assert_equal(trace(&grid().slice_axis(1, 0..4, 2)), 6)
+    assert_equal(trace(&eye::[f64](4)), 4.0)
+    assert_equal(trace(&zeros::[f64]([0, 3])), 0.0)
+
+it("a[i], a[(i, j)] and a[(i, j, k)] read and write through any view"):
+    v := arange::[i64](5)
+    assert_equal(v[3], 3)
+    assert_equal(v.flip(0)[0], 4)
+    g := grid().transpose()
+    assert_equal(g[(3, 2)], 11)
+    let mut h = g
+    h[(3, 2)] = -1
+    assert_equal(h[(3, 2)], -1)
+    assert_equal(g[(3, 2)], 11)
+    let mut w = v.slice_axis(0, 1..5, 2)
+    w[1] = 99
+    assert_equal(w.to_list(), [1, 99])
+    assert_equal(v.to_list(), [0, 1, 2, 3, 4])
+    c := arange::[i64](24).reshape([2, 3, 4]).transpose()
+    assert_equal(c[(3, 2, 1)], 1 * 12 + 2 * 4 + 3)

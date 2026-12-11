@@ -1,6 +1,7 @@
 # Usage, and the error a draw can return.
 
-use dep.linalg.{LinalgError, Matrix}
+use dep.linalg.{LinalgError}
+use dep.ndarray.{Array}
 use pkg.{Generator, Pcg64Dxsm, SeedSequence, default_rng}
 
 it("independent streams for workers, from one seed"):
@@ -20,7 +21,7 @@ it("PCG64DXSM from a seed sequence, and a list built by a comprehension"):
 
 it("a covariance that is not positive definite is an error"):
     let mut g = default_rng(1)
-    cov := Matrix::from_list(2, 2, [1.0, 2.0, 2.0, 1.0])
+    cov := Array::from_list([1.0, 2.0, 2.0, 1.0], [2, 2])
     match g.multivariate_normal(&[0.0, 0.0], &cov):
         .Err(e) => assert_equal(e, LinalgError.NotPositiveDefinite)
         .Ok(x) => assert(false, reason="got ${debug(x)}")

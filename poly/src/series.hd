@@ -1,7 +1,8 @@
 ## A polynomial as coefficients in a basis, with NumPy's domain and window.
 
 use dep.complex.{Complex, Real}
-use dep.linalg.{LinalgError, Matrix, eigvals, lstsq}
+use dep.linalg.{LinalgError, eigvals, lstsq}
+use dep.ndarray.{Array}
 use std.contract.require
 use std.ops.{Add, Mul, Neg, Sub}
 use pkg.basis.Basis
@@ -98,7 +99,9 @@ impl[T < Real] Series[T]:
             for j in 0..cols:
                 data[i * cols + j] = data[i * cols + j] / norms[j]
         rhs := [for i in 0..n => y[i] * w[i]]
-        solution := lstsq(&Matrix::from_list(n, cols, data), &rhs)?.solution
+        solution := lstsq(&Array::from_list(data, [n, cols]), &Array::vector(rhs))?
+            .solution
+            .to_list()
         coef := [for j in 0..cols => solution[j] / norms[j]]
         .Ok(Series { basis, coef, domain, window })
 
@@ -208,7 +211,7 @@ impl[T < Real] Series[T]:
             let (a, b, _) = rec::[T](self.basis, 0)
             found.push(Complex::new(-(c[0] / c[1] + b) / a, T::zero()))
         else:
-            found = eigvals(&companion(self.basis, &c))?
+            found = eigvals(&companion(self.basis, &c))?.to_list()
         let (off, scl) = mapparms(self.window, self.domain)
         let mut out = [for z in found => Complex::new(off + scl * z.re, scl * z.im)]
         sort_complex(&mut out)
@@ -279,9 +282,9 @@ pub fn from_complex_roots[T < Real](roots: &List[Complex[T]]) -> List[Complex[T]
         acc = next
     acc
 
-## The pseudo-Vandermonde matrix: row i holds `P₀(xᵢ), …, P_deg(xᵢ)`
-## (NumPy's `polyvander`, `chebvander`, …).
-pub fn vander[T < Real](basis: Basis, x: &List[T], deg: usize) -> Matrix[T]:
+## The pseudo-Vandermonde matrix, `len(x) × (deg + 1)`: row i holds
+## `P₀(xᵢ), …, P_deg(xᵢ)` (NumPy's `polyvander`, `chebvander`, …).
+pub fn vander[T < Real](basis: Basis, x: &List[T], deg: usize) -> Array[T]:
     cols := deg + 1
     let mut data: List[T] = []
     data.reserve(x.len() * cols)
@@ -295,7 +298,7 @@ pub fn vander[T < Real](basis: Basis, x: &List[T], deg: usize) -> Matrix[T]:
             prev = here
             here = next
             data.push(here)
-    Matrix::from_list(x.len(), cols, data)
+    Array::from_list(data, [x.len(), cols])
 
 ## `(off, scl)` with `off + scl·x` mapping `old` onto `new`, computed as
 ## NumPy's `mapparms` does.
@@ -510,20 +513,20 @@ fn integral[T < Real](basis: Basis, coef: &List[T], k: T, lbnd: T, scl: T) -> Li
 # The companion ("comrade") matrix: its eigenvector for eigenvalue x is
 # (P₀(x), …, P₍ₙ₋₁₎(x)), from x·Pₖ = (P₍ₖ₊₁₎ − βₖPₖ + γₖPₖ₋₁)/αₖ and, at
 # a root, Pₙ = −Σ (cⱼ/cₙ)·Pⱼ.
-fn companion[T < Real](basis: Basis, c: &List[T]) -> Matrix[T]:
+fn companion[T < Real](basis: Basis, c: &List[T]) -> Array[T]:
     n := c.len() - 1
-    let mut m = Matrix::zeros(n, n)
+    let mut m = [for _ in 0..n * n => T::zero()]
     for k in 0..n:
         let (a, b, g) = rec::[T](basis, k)
-        m.set(k, k, -b / a)
+        m[k * n + k] = -b / a
         if k > 0:
-            m.set(k, k - 1, g / a)
+            m[k * n + k - 1] = g / a
         if k + 1 < n:
-            m.set(k, k + 1, T::one() / a)
+            m[k * n + k + 1] = T::one() / a
     let (a, _, _) = rec::[T](basis, n - 1)
     for j in 0..n:
-        m.set(n - 1, j, m.get(n - 1, j) - c[j] / (c[n] * a))
-    m
+        m[(n - 1) * n + j] = m[(n - 1) * n + j] - c[j] / (c[n] * a)
+    Array::from_list(m, [n, n])
 
 # By real part, then imaginary part, as NumPy sorts complex arrays.
 fn sort_complex[T < Real](zs: &mut List[Complex[T]]) -> void:

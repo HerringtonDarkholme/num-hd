@@ -1,0 +1,115 @@
+# The one-call transforms on two-axis arrays: along either axis they
+# give exactly the numbers of transforming each lane on its own, the
+# last axis is the default, and a transposed (strided) input gives the
+# numbers of its contiguous copy.
+
+use pkg.{Complex, Norm, fft, ifft, irfft, rfft}
+use dep.ndarray.{Array}
+use std.testing.{Choices, it_prop_with}
+
+NORMS := [Norm.Backward, Norm.Ortho, Norm.Forward]
+
+@derive(Debug)
+struct Case:
+    values: List[Complex[f64]]
+    rows: usize
+    cols: usize
+    norm: Norm
+    # Whether irfft's `n` is odd.
+    odd: bool
+
+# Up to 6 × 9: smooth lengths and the Bluestein ones (7) both occur.
+fn case(c: &mut Choices) -> Case:
+    rows := c.int(1usize..=6)
+    cols := c.int(1usize..=9)
+    values := [for _ in 0..rows * cols => Complex::new(c.float(-1.0..=1.0), c.float(-1.0..=1.0))]
+    Case { values, rows, cols, norm: c.choose(NORMS), odd: c.bool() }
+
+fn grid(input: &Case) -> Array[Complex[f64]]:
+    Array::from_list(input.values, [input.rows, input.cols])
+
+# irfft's `n` for `bins` bins: `2·(bins − 1)`, plus one when odd (always
+# for one bin, since `n` is at least 1).
+fn samples(bins: usize, odd: bool) -> usize:
+    if odd || bins == 1: 2 * (bins - 1) + 1 else: 2 * (bins - 1)
+
+# For `axis` of a two-axis array, the other axis indexes its lanes.
+fn other(axis: usize) -> usize:
+    1 - axis
+
+fn lanes_match(input: &Case, axis: usize) -> void:
+    x := grid(input)
+    norm := input.norm
+    real := x.map(fn(z: Complex[f64]) -> f64: z.re)
+    n := samples(x.shape()[axis], input.odd)
+    forward := fft(&x, axis=.Some(axis), norm=norm)
+    inverse := ifft(&x, axis=.Some(axis), norm=norm)
+    bins := rfft(&real, axis=.Some(axis), norm=norm)
+    back := irfft(&x, n, axis=.Some(axis), norm=norm)
+    assert_equal(bins.shape()[axis], x.shape()[axis] / 2 + 1)
+    assert_equal(back.shape()[axis], n)
+    for i in 0..x.shape()[other(axis)]:
+        lane := x.index_axis(other(axis), i)
+        what := "axis $axis, lane $i of ${debug(x.shape())}, ${debug(norm)}"
+        assert_equal(
+            forward.index_axis(other(axis), i).to_list(),
+            fft(&lane, norm=norm).to_list(),
+            reason="fft $what",
+        )
+        assert_equal(
+            inverse.index_axis(other(axis), i).to_list(),
+            ifft(&lane, norm=norm).to_list(),
+            reason="ifft $what",
+        )
+        assert_equal(
+            bins.index_axis(other(axis), i).to_list(),
+            rfft(&real.index_axis(other(axis), i), norm=norm).to_list(),
+            reason="rfft $what",
+        )
+        assert_equal(
+            back.index_axis(other(axis), i).to_list(),
+            irfft(&lane, n, norm=norm).to_list(),
+            reason="irfft $what",
+        )
+
+it_prop_with("along either axis, each lane as on its own", gen=case, cases=80, prop=fn!(
+    input: Case,
+):
+    lanes_match(&input, 0)
+    lanes_match(&input, 1)
+    x := grid(&input)
+    assert(fft(&x) == fft(&x, axis=.Some(1)), reason="the last axis is the default")
+)
+
+it_prop_with("a transposed input gives its contiguous copy's numbers", gen=case, cases=80, prop=fn!(
+    input: Case,
+):
+    t := grid(&input).transpose()
+    copy := t.to_standard()
+    norm := input.norm
+    real := grid(&input).map(fn(z: Complex[f64]) -> f64: z.re).transpose()
+    real_copy := real.to_standard()
+    for axis in [0usize, 1]:
+        n := samples(t.shape()[axis], input.odd)
+        what := "axis $axis of ${debug(t.shape())}"
+        assert_equal(
+            fft(&t, axis=.Some(axis), norm=norm).to_list(),
+            fft(&copy, axis=.Some(axis), norm=norm).to_list(),
+            reason="fft $what",
+        )
+        assert_equal(
+            ifft(&t, axis=.Some(axis), norm=norm).to_list(),
+            ifft(&copy, axis=.Some(axis), norm=norm).to_list(),
+            reason="ifft $what",
+        )
+        assert_equal(
+            rfft(&real, axis=.Some(axis), norm=norm).to_list(),
+            rfft(&real_copy, axis=.Some(axis), norm=norm).to_list(),
+            reason="rfft $what",
+        )
+        assert_equal(
+            irfft(&t, n, axis=.Some(axis), norm=norm).to_list(),
+            irfft(&copy, n, axis=.Some(axis), norm=norm).to_list(),
+            reason="irfft $what",
+        )
+)

@@ -2,7 +2,8 @@
 ## streaming.
 
 use dep.complex.Real
-use dep.linalg.{LinalgError, Matrix, solve}
+use dep.linalg.{LinalgError, solve}
+use dep.ndarray.{Array}
 use std.contract.require
 use pkg.lti.{Section, Sos}
 
@@ -56,13 +57,13 @@ pub fn lfilter_zi(b: &List[f64], a: &List[f64]) -> Result[List[f64], LinalgError
     aa := [for k in 0..n => if k < a.len(): a[k] / a0 else: 0.0]
     # (I − Cᵀ)·zi = b[1:] − a[1:]·b[0], C the companion matrix of a.
     m := n - 1
-    let mut lhs = Matrix::identity(m)
+    let mut lhs = [for k in 0..m * m => if k / m == k % m: 1.0 else: 0.0]
     for i in 0..m:
-        lhs.set(i, 0, lhs.get(i, 0) + aa[i + 1])
+        lhs[i * m] = lhs[i * m] + aa[i + 1]
         if i + 1 < m:
-            lhs.set(i, i + 1, -1.0)
+            lhs[i * m + i + 1] = -1.0
     rhs := [for i in 0..m => bb[i + 1] - aa[i + 1] * bb[0]]
-    solve(&lhs, &rhs)
+    .Ok(solve(&Array::from_list(lhs, [m, m]), &Array::vector(rhs))?.to_list())
 
 ## `x` through the cascade, each section in transposed direct form II,
 ## from rest (SciPy's `sosfilt`).

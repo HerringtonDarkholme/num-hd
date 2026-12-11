@@ -3,6 +3,7 @@
 # transforms agree with the complex ones.
 
 use pkg.{Complex, Direction, Fft, Planner, Real, RealFft, dft, zeros}
+use dep.ndarray.{Array, IntoArray}
 use std.testing.{Choices, it_prop_with}
 
 # Lengths past 64: primes and other Bluestein lengths, and smooth ones.
@@ -99,20 +100,20 @@ fn forward[T < Real](x: &List[Complex[T]]) -> List[Complex[T]]:
     plan := Planner::[T]::new().plan(x.len(), .Forward)
     let mut out = zeros(x.len())
     let mut scratch = plan.make_scratch()
-    plan.process_into(x, &mut out, &mut scratch)
-    out
+    plan.process_into(&x.into(), &mut out, &mut scratch)
+    out.to_list()
 
 fn matches_dft[T < Real](xs: &List[(f64, f64)]) -> void:
     let x: List[Complex[T]] = complex_of(xs)
-    exact := dft(&widen(&x))
+    exact := dft(&widen(&x).into()).to_list()
     assert_close(&forward(&x), &exact, &widen(&x), "forward")
     # The inverse is the forward transform of the conjugate, conjugated.
     plan := Planner::[T]::new().plan(x.len(), .Inverse)
-    let mut back = x
+    let mut back: Array[Complex[T]] = x.into()
     let mut scratch = plan.make_scratch()
     plan.process(&mut back, &mut scratch)
-    conj_exact := [for z in dft(&[for z in widen(&x) => z.conj()]) => z.conj()]
-    assert_close(&back, &conj_exact, &widen(&x), "inverse")
+    conj_exact := [for z in dft(&[for z in widen(&x) => z.conj()].into()).to_list() => z.conj()]
+    assert_close(&back.to_list(), &conj_exact, &widen(&x), "inverse")
 
 it_prop_with(
     "forward and inverse match the DFT, f64",
@@ -143,11 +144,11 @@ fn round_trips[T < Real](xs: &List[(f64, f64)]) -> void:
     let mut scratch = zeros(
         if there.scratch_len() > back.scratch_len(): there.scratch_len() else: back.scratch_len()
     )
-    let mut data = x
+    let mut data: Array[Complex[T]] = x.into()
     there.process(&mut data, &mut scratch)
     back.process(&mut data, &mut scratch)
     nx := [for z in widen(&x) => z.scale(f64(n))]
-    assert_close(&data, &nx, &nx, "inverse(forward(x)) = n·x")
+    assert_close(&data.to_list(), &nx, &nx, "inverse(forward(x)) = n·x")
 
 fn keeps_energy[T < Real](xs: &List[(f64, f64)]) -> void:
     let x: List[Complex[T]] = complex_of(xs)
@@ -230,7 +231,7 @@ fn batches[T < Real & Debug](xs: &List[(f64, f64)]) -> void:
     # Three chunks: x, its conjugate, and x reversed.
     second := [for z in x => z.conj()]
     third := x.reversed()
-    let mut data = [x..., second..., third...]
+    let data: Array[Complex[T]] = [x..., second..., third...].into()
     for direction in [Direction.Forward, Direction.Inverse]:
         plan := Planner::[T]::new().plan(n, direction)
         let mut scratch = plan.make_scratch()
@@ -239,19 +240,23 @@ fn batches[T < Real & Debug](xs: &List[(f64, f64)]) -> void:
         let mut into = zeros(3 * n)
         plan.process_into(&data, &mut into, &mut scratch)
         for chunk in 0..3:
-            let mut one = data.slice(chunk * n, (chunk + 1) * n)
+            let mut one = data.slice_axis(0, chunk * n..(chunk + 1) * n)
             plan.process(&mut one, &mut scratch)
             assert_equal(
-                batch.slice(chunk * n, (chunk + 1) * n),
-                one,
+                batch.slice_axis(0, chunk * n..(chunk + 1) * n).to_list(),
+                one.to_list(),
                 reason="process, chunk $chunk of n = $n",
             )
             assert_equal(
-                into.slice(chunk * n, (chunk + 1) * n),
-                one,
+                into.slice_axis(0, chunk * n..(chunk + 1) * n).to_list(),
+                one.to_list(),
                 reason="process_into, chunk $chunk of n = $n",
             )
-    assert_equal(data, [x..., second..., third...], reason="process_into leaves its input alone")
+    assert_equal(
+        data.to_list(),
+        [x..., second..., third...],
+        reason="process and process_into leave the batch's other owners alone",
+    )
 
 it_prop_with(
     "a batch equals its chunks one by one, f64",
@@ -277,13 +282,13 @@ fn real_matches_complex[T < Real](xs: &List[(f64, f64)]) -> void:
     assert_equal(plan.spectrum_len(), n / 2 + 1)
     let mut scratch = plan.make_scratch()
     let mut bins = zeros(n / 2 + 1)
-    plan.forward(&x, &mut bins, &mut scratch)
-    assert_close(&bins, &full.slice(0, n / 2 + 1), &widen(&as_complex), "real forward")
-    let mut back = [for _ in 0..n => T::zero()]
+    plan.forward(&x.into(), &mut bins, &mut scratch)
+    assert_close(&bins.to_list(), &full.slice(0, n / 2 + 1), &widen(&as_complex), "real forward")
+    let mut back: Array[T] = [for _ in 0..n => T::zero()].into()
     plan.inverse(&bins, &mut back, &mut scratch)
     nx := [for v in x => Complex::new(v.to_f64() * f64(n), 0.0)]
     assert_close(
-        &[for v in back => Complex::new(v, T::zero())],
+        &[for v in back.to_list() => Complex::new(v, T::zero())],
         &nx,
         &nx,
         "real inverse(forward(x)) = n·x",
@@ -314,27 +319,27 @@ fn real_batches[T < Real & Debug](xs: &List[(f64, f64)]) -> void:
     let x: List[T] = real_of(xs)
     n := x.len()
     s := n / 2 + 1
-    data := [x..., x.reversed()...]
+    let data: Array[T] = [x..., x.reversed()...].into()
     plan := Planner::[T]::new().plan_real(n)
     let mut scratch = plan.make_scratch()
     let mut bins = zeros(2 * s)
     plan.forward(&data, &mut bins, &mut scratch)
-    let mut back = [for _ in 0..2 * n => T::zero()]
+    let mut back: Array[T] = [for _ in 0..2 * n => T::zero()].into()
     plan.inverse(&bins, &mut back, &mut scratch)
     for chunk in 0..2:
-        one := data.slice(chunk * n, (chunk + 1) * n)
+        one := data.slice_axis(0, chunk * n..(chunk + 1) * n)
         let mut one_bins = zeros(s)
         plan.forward(&one, &mut one_bins, &mut scratch)
         assert_equal(
-            bins.slice(chunk * s, (chunk + 1) * s),
-            one_bins,
+            bins.slice_axis(0, chunk * s..(chunk + 1) * s).to_list(),
+            one_bins.to_list(),
             reason="forward chunk $chunk, n = $n",
         )
-        let mut one_back = [for _ in 0..n => T::zero()]
+        let mut one_back: Array[T] = [for _ in 0..n => T::zero()].into()
         plan.inverse(&one_bins, &mut one_back, &mut scratch)
         assert_equal(
-            back.slice(chunk * n, (chunk + 1) * n),
-            one_back,
+            back.slice_axis(0, chunk * n..(chunk + 1) * n).to_list(),
+            one_back.to_list(),
             reason="inverse chunk $chunk, n = $n",
         )
 

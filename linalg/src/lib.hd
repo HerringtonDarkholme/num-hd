@@ -1,23 +1,26 @@
-## Dense linear algebra on row-major matrices over f32 or f64: products,
-## LU with solve, determinant and inverse, Cholesky, QR, least squares,
-## symmetric and general eigenvalues, the SVD, pseudo-inverse, rank,
-## norms and powers.
+## Dense linear algebra on `ndarray`'s arrays over f32 or f64: LU with
+## solve, determinant and inverse, Cholesky, QR, least squares, symmetric
+## and general eigenvalues, the SVD, pseudo-inverse, rank, norms and
+## powers. A matrix is an `Array` of two axes and a vector one of one
+## axis, in any layout: a transposed or sliced view gives the same
+## numbers as its contiguous copy. Products are `ndarray`'s `matmul`.
 ##
 ## Counterpart: `numpy.linalg`, `scipy.linalg`. Shapes that don't fit
 ## are a `require` failure; a singular matrix or an iteration that
 ## doesn't converge is a `LinalgError`.
 ##
 ## ```hd
-## use pkg.{Matrix, solve}
+## use dep.ndarray.{Array}
+## use pkg.{solve}
 ##
-## a := Matrix::from_rows(&[[2.0, 1.0], [1.0, 3.0]])
-## x := solve(&a, &[3.0, 5.0]).unwrap()
+## a := Array::from_list([2.0, 1.0, 1.0, 3.0], [2, 2])
+## x := solve(&a, &Array::vector([3.0, 5.0])).unwrap().to_list()
 ## assert((x[0] - 0.8).abs() < 1.0e-15 && (x[1] - 1.4).abs() < 1.0e-15)
 ## ```
 
 pub use self.eigen.{Eigh, eigh, eigvals, eigvalsh}
 pub use self.lu.{Lu, cholesky, det, inv, lu, slogdet, solve}
-pub use self.matrix.{LinalgError, Matrix, epsilon}
+pub use self.matrix.{LinalgError, epsilon}
 pub use self.norms.{cond, matrix_power, norm_1, norm_2, norm_fro, norm_inf}
 pub use self.qr.{Qr, hypot, qr, solve_triangular}
 pub use self.svd.{Lstsq, Svd, lstsq, matrix_rank, pinv, svd, svdvals}

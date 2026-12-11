@@ -1,9 +1,9 @@
 # Examples of the API and its error cases, and inputs that once failed.
 
 use dep.complex.{Complex, Real}
+use dep.ndarray.{Array, IntoArray, eye, matmul, trace, zeros}
 use pkg.{
     LinalgError,
-    Matrix,
     cholesky,
     det,
     eigh,
@@ -24,90 +24,107 @@ fn xorshift(x: u64) -> u64:
     s ^ (s << 17)
 
 # tests/props.hd's generator, to pin the inputs it once shrank to.
-fn random[T < Real](rows: usize, cols: usize, rank: usize, seed: u64) -> Matrix[T]:
+fn random[T < Real](rows: usize, cols: usize, rank: usize, seed: u64) -> Array[T]:
     let mut state = seed
     let mut next = fn() -> f64:
         state = xorshift(state)
         f64(state >> 11) / 4503599627370496.0 - 1.0
     small := if rows < cols: rows else: cols
     if rank >= small:
-        return Matrix::from_list(rows, cols, [for _ in 0..rows * cols => T::from_f64(next())])
-    left := Matrix::from_list(rows, rank, [for _ in 0..rows * rank => T::from_f64(next())])
-    right := Matrix::from_list(rank, cols, [for _ in 0..rank * cols => T::from_f64(next())])
-    left.matmul(&right)
+        return Array::from_list([for _ in 0..rows * cols => T::from_f64(next())], [rows, cols])
+    left := Array::from_list([for _ in 0..rows * rank => T::from_f64(next())], [rows, rank])
+    right := Array::from_list([for _ in 0..rank * cols => T::from_f64(next())], [rank, cols])
+    matmul(&left, &right)
+
+fn m2(a: f64, b: f64, c: f64, d: f64) -> Array[f64]:
+    Array::from_list([a, b, c, d], [2, 2])
 
 it("the lib.hd example (hd test doesn't run doc examples)"):
-    a := Matrix::from_rows(&[[2.0, 1.0], [1.0, 3.0]])
-    x := solve(&a, &[3.0, 5.0]).unwrap()
+    a := Array::from_list([2.0, 1.0, 1.0, 3.0], [2, 2])
+    x := solve(&a, &Array::vector([3.0, 5.0])).unwrap().to_list()
     assert((x[0] - 0.8).abs() < 1.0e-15 && (x[1] - 1.4).abs() < 1.0e-15)
 
 it("solves a small system, and reports a singular one"):
-    a := Matrix::from_rows(&[[2.0, 1.0], [1.0, 3.0]])
-    assert_equal(solve(&a, &[3.0, 5.0]).unwrap(), [0.8, 1.4])
-    s := Matrix::from_rows(&[[1.0, 2.0], [2.0, 4.0]])
-    assert_equal(solve(&s, &[1.0, 1.0]), .Err(LinalgError.Singular))
+    a := m2(2.0, 1.0, 1.0, 3.0)
+    assert_equal(solve(&a, &[3.0, 5.0].into()).unwrap().to_list(), [0.8, 1.4])
+    s := m2(1.0, 2.0, 2.0, 4.0)
+    match solve(&s, &[1.0, 1.0].into()):
+        .Err(e) => assert_equal(e, LinalgError.Singular)
+        .Ok(_) => assert(false, reason="singular")
     assert_equal(inv(&s).is_err(), true)
     assert_equal(det(&s), 0.0)
     assert(lu(&s).is_singular())
     assert_equal(slogdet(&s), (0.0, -1.0 / 0.0))
 
+it("solve takes a matrix of right-hand sides, one system per column"):
+    a := m2(2.0, 1.0, 1.0, 3.0)
+    b := Array::from_list([3.0, 2.0, 5.0, 1.0], [2, 2])
+    x := solve(&a, &b).unwrap()
+    assert_equal(x.shape(), [2, 2])
+    assert_equal(x.index_axis(1, 0).to_list(), solve(&a, &[3.0, 5.0].into()).unwrap().to_list())
+    assert_equal(x.index_axis(1, 1).to_list(), solve(&a, &[2.0, 1.0].into()).unwrap().to_list())
+
 it("slogdet where det overflows"):
     # diag(1e200, -1e200, 1e200): det is −1e600.
-    big := Matrix::diagonal(&[1.0e200, -1.0e200, 1.0e200])
+    big := Array::from_list([1.0e200, 0.0, 0.0, 0.0, -1.0e200, 0.0, 0.0, 0.0, 1.0e200], [3, 3])
     assert_equal(det(&big), -1.0 / 0.0)
     let (sign, log) = slogdet(&big)
     assert_equal(sign, -1.0)
     assert((log - 600.0 * 10.0.ln()).abs() < 1.0e-12 * log)
 
 it("cholesky rejects a matrix that is not positive definite"):
-    assert_equal(
-        cholesky(&Matrix::from_rows(&[[1.0, 2.0], [2.0, 1.0]])),
-        .Err(LinalgError.NotPositiveDefinite),
-    )
-    l := cholesky(&Matrix::from_rows(&[[4.0, 2.0], [2.0, 5.0]])).unwrap()
+    match cholesky(&m2(1.0, 2.0, 2.0, 1.0)):
+        .Err(e) => assert_equal(e, LinalgError.NotPositiveDefinite)
+        .Ok(_) => assert(false, reason="not positive definite")
+    l := cholesky(&m2(4.0, 2.0, 2.0, 5.0)).unwrap()
     assert_equal(l.to_list(), [2.0, 0.0, 1.0, 2.0])
 
 it("triangular solves and powers"):
-    t := Matrix::from_rows(&[[2.0, 0.0], [1.0, 4.0]])
-    assert_equal(solve_triangular(&t, &[2.0, 9.0], true), [1.0, 2.0])
+    t := m2(2.0, 0.0, 1.0, 4.0)
+    assert_equal(solve_triangular(&t, &[2.0, 9.0].into(), true).to_list(), [1.0, 2.0])
     u := t.transpose()
-    assert_equal(solve_triangular(&u, &[6.0, 8.0], false), [2.0, 2.0])
-    r := Matrix::from_rows(&[[0.0, -1.0], [1.0, 0.0]])
-    assert_equal(matrix_power(&r, 4).unwrap(), Matrix::identity(2))
-    assert_equal(matrix_power(&r, 0).unwrap(), Matrix::identity(2))
-    assert_equal(matrix_power(&r, -1).unwrap(), r.transpose())
+    assert_equal(solve_triangular(&u, &[6.0, 8.0].into(), false).to_list(), [2.0, 2.0])
+    both := solve_triangular(&t, &Array::from_list([2.0, 4.0, 9.0, 18.0], [2, 2]), true)
+    assert_equal(both.to_list(), [1.0, 2.0, 2.0, 4.0])
+    r := m2(0.0, -1.0, 1.0, 0.0)
+    assert_equal(matrix_power(&r, 4).unwrap().to_list(), eye::[f64](2).to_list())
+    assert_equal(matrix_power(&r, 0).unwrap().to_list(), eye::[f64](2).to_list())
+    assert_equal(matrix_power(&r, -1).unwrap().to_list(), r.transpose().to_list())
 
 it("a rotation has eigenvalues ±i"):
-    r := Matrix::from_rows(&[[0.0, -1.0], [1.0, 0.0]])
-    assert_equal(eigvals(&r).unwrap(), [Complex::new(0.0, 1.0), Complex::new(0.0, -1.0)])
+    r := m2(0.0, -1.0, 1.0, 0.0)
+    assert_equal(eigvals(&r).unwrap().to_list(), [Complex::new(0.0, 1.0), Complex::new(0.0, -1.0)])
 
 it("empty and one-element matrices"):
-    let e: Matrix[f64] = Matrix::zeros(0, 0)
+    let e: Array[f64] = zeros([0, 0])
     assert_equal(det(&e), 1.0)
     assert_equal(eigvals(&e).unwrap().len(), 0)
     assert_equal(eigh(&e).unwrap().values.len(), 0)
-    one := Matrix::from_rows(&[[-3.0]])
-    assert_equal(svd(&one).unwrap().s, [3.0])
+    one := Array::from_list([-3.0], [1, 1])
+    assert_equal(svd(&one).unwrap().s.to_list(), [3.0])
     assert_equal(qr(&one).r.to_list(), [-3.0])
 
 it("a zero matrix's eigenvalues are zero (the QR iteration once never split it)"):
-    let z: Matrix[f64] = Matrix::zeros(3, 3)
-    assert_equal(eigvals(&z).unwrap(), [Complex::zero(), Complex::zero(), Complex::zero()])
-    assert_equal(svd(&z).unwrap().s, [0.0, 0.0, 0.0])
+    let z: Array[f64] = zeros([3, 3])
+    assert_equal(
+        eigvals(&z).unwrap().to_list(),
+        [Complex::zero(), Complex::zero(), Complex::zero()],
+    )
+    assert_equal(svd(&z).unwrap().s.to_list(), [0.0, 0.0, 0.0])
 
 it("a rank-6 7 × 7 matrix gets a complete orthonormal U"):
     a := random::[f64](7, 7, 6, 2)
     u := svd(&a).unwrap().u
-    g := u.transpose().matmul(&u)
+    g := matmul(&u.transpose(), &u)
     for i in 0..7:
         for j in 0..7:
             want := if i == j: 1.0 else: 0.0
-            assert((g.get(i, j) - want).abs() < 1.0e-14)
+            assert((g.get(&[i, j]) - want).abs() < 1.0e-14)
 
 it("f32: an exceptional shift moves every diagonal entry"):
     a := random::[f32](12, 12, 6, 497246187600)
     let total: Complex[f32] = Complex::zero()
-    for z in eigvals(&a).unwrap():
+    for z in eigvals(&a).unwrap().to_list():
         total = total + z
     # Was 5.99 against a trace of 3.97.
-    assert((total.re - a.trace()).abs() < 1.0e-5)
+    assert((total.re - trace(&a)).abs() < 1.0e-5)

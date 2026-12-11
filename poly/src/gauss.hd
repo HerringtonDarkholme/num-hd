@@ -1,7 +1,8 @@
 ## Gauss quadrature rules and Chebyshev points and interpolation.
 
 use dep.complex.Real
-use dep.linalg.{LinalgError, Matrix, eigvalsh}
+use dep.linalg.{LinalgError, eigvalsh}
+use dep.ndarray.{Array}
 use std.contract.require
 use pkg.basis.Basis
 use pkg.series.{Series, vander}
@@ -30,13 +31,13 @@ pub fn gauss[T < Real](basis: Basis, n: usize) -> Result[(List[T], List[T]), Lin
     # Orthonormal recurrence x·p̃ₖ = bₖ₊₁·p̃ₖ₊₁ + aₖ·p̃ₖ + bₖ·p̃ₖ₋₁.
     diag := [for k in 0..n => jacobi_diag::[T](basis, k)]
     off := [for k in 0..n + 1 => jacobi_off::[T](basis, k)]
-    let mut j = Matrix::zeros(n, n)
+    let mut j = [for _ in 0..n * n => T::zero()]
     for k in 0..n:
-        j.set(k, k, diag[k])
+        j[k * n + k] = diag[k]
         if k + 1 < n:
-            j.set(k + 1, k, off[k + 1])
-            j.set(k, k + 1, off[k + 1])
-    let mut nodes = eigvalsh(&j)?
+            j[(k + 1) * n + k] = off[k + 1]
+            j[k * n + k + 1] = off[k + 1]
+    let mut nodes = eigvalsh(&Array::from_list(j, [n, n]))?.to_list()
     p0 := T::one() / total.sqrt()
     let mut weights: List[T] = []
     for i in 0..n:
@@ -88,7 +89,7 @@ pub fn chebinterpolate[T < Real](f: fn(T) -> T, deg: usize) -> Series[T]:
     for j in 0..order:
         let s = T::zero()
         for i in 0..order:
-            s = s + m.get(i, j) * y[i]
+            s = s + m.get(&[i, j]) * y[i]
         c.push(s / T::from_f64(if j == 0: f64(order) else: 0.5 * f64(order)))
     Series::new(Basis.Chebyshev, c)
 

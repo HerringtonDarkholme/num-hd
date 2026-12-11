@@ -2,7 +2,7 @@
 # reference/random_fixtures.py from NumPy 2.5.5. Integers must be equal;
 # floats within a few ulps, since libm functions may round differently.
 
-use dep.linalg.Matrix
+use dep.ndarray.{Array}
 use pkg.{BitGenerator, Generator, Pcg64, Pcg64Dxsm, SeedSequence, default_rng}
 use std.encoding.json.{Json, parse}
 use std.fs.{FsRead, read_text}
@@ -266,7 +266,7 @@ it("bytes, multinomial, dirichlet, multivariate normal"):
     let mut g4 = default_rng(seed)
     for row in list(field(&m, "dirichlet_small")):
         assert_floats(&g4.dirichlet(&[0.05, 0.02, 0.08]), &floats(row), "dirichlet small")
-    cov := Matrix::from_list(3, 3, floats(field(&m, "mvn_cov")))
+    cov := Array::from_list(floats(field(&m, "mvn_cov")), [3, 3])
     let mut g5 = default_rng(seed)
     for row in list(field(&m, "mvn")):
         got := g5.multivariate_normal(&[1.0, 2.0, 3.0], &cov).unwrap()

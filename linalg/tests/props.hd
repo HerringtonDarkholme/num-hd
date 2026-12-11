@@ -3,7 +3,31 @@
 # units of ε·n·‖A‖, which is what a backward-stable algorithm promises.
 
 use dep.complex.{Complex, Real}
-use pkg.{Matrix, det, eigh, eigvals, epsilon, inv, lstsq, lu, matrix_rank, norm_fro, qr, solve, svd}
+use dep.ndarray.{Array, eye, matmul, trace, zeros}
+use pkg.{
+    LinalgError,
+    cholesky,
+    det,
+    eigh,
+    eigvals,
+    eigvalsh,
+    epsilon,
+    inv,
+    lstsq,
+    lu,
+    matrix_power,
+    matrix_rank,
+    norm_1,
+    norm_fro,
+    norm_inf,
+    pinv,
+    qr,
+    slogdet,
+    solve,
+    solve_triangular,
+    svd,
+    svdvals,
+}
 use std.testing.{Choices, it_prop_with}
 
 # rows, cols, rank (≤ both; full when it equals the smaller) and a seed.
@@ -21,30 +45,39 @@ fn xorshift(x: u64) -> u64:
 
 # Entries in [-1, 1) from a seed; with rank r < min(rows, cols) the
 # matrix is a product of rows × r and r × cols factors.
-fn random[T < Real](rows: usize, cols: usize, rank: usize, seed: u64) -> Matrix[T]:
+fn random[T < Real](rows: usize, cols: usize, rank: usize, seed: u64) -> Array[T]:
     let mut state = seed
     let mut next = fn() -> f64:
         state = xorshift(state)
         f64(state >> 11) / 4503599627370496.0 - 1.0
     small := if rows < cols: rows else: cols
     if rank >= small:
-        return Matrix::from_list(rows, cols, [for _ in 0..rows * cols => T::from_f64(next())])
-    left := Matrix::from_list(rows, rank, [for _ in 0..rows * rank => T::from_f64(next())])
-    right := Matrix::from_list(rank, cols, [for _ in 0..rank * cols => T::from_f64(next())])
-    left.matmul(&right)
+        return Array::from_list([for _ in 0..rows * cols => T::from_f64(next())], [rows, cols])
+    left := Array::from_list([for _ in 0..rows * rank => T::from_f64(next())], [rows, rank])
+    right := Array::from_list([for _ in 0..rank * cols => T::from_f64(next())], [rank, cols])
+    matmul(&left, &right)
+
+# The square matrix with `values` on its diagonal.
+fn diag[T < Real](values: &Array[T]) -> Array[T]:
+    n := values.len()
+    let mut out = zeros::[T]([n, n])
+    for i in 0..n:
+        out.set(&[i, i], values.get(&[i]))
+    out
 
 # max |a − b| / (ε · n · max(1, ‖reference‖))
-fn error[T < Real](a: &Matrix[T], b: &Matrix[T], n: usize, reference: T) -> f64:
+fn error[T < Real](a: &Array[T], b: &Array[T], n: usize, reference: T) -> f64:
     x := a.to_list()
     y := b.to_list()
     let worst = 0.0
     for k in 0..x.len():
-        worst = worst.max((x[k] - y[k]).abs().to_f64())
+        let d: T = x[k] - y[k]
+        worst = worst.max(d.abs().to_f64())
     worst / (epsilon::[T]().to_f64() * f64(n) * reference.to_f64().max(1.0))
 
-fn orthonormal_error[T < Real](q: &Matrix[T]) -> f64:
-    g := q.transpose().matmul(q)
-    error(&g, &Matrix::identity(g.rows()), q.rows(), T::one())
+fn orthonormal_error[T < Real](q: &Array[T]) -> f64:
+    g := matmul(&q.transpose(), q)
+    error(&g, &eye(g.shape()[0]), q.shape()[0], T::one())
 
 fn decompositions[T < Real](rows: usize, cols: usize, rank: usize, seed: u64) -> void:
     a := random::[T](rows, cols, rank, seed)
@@ -53,31 +86,30 @@ fn decompositions[T < Real](rows: usize, cols: usize, rank: usize, seed: u64) ->
     what := "${rows}×${cols} rank $rank"
 
     f := qr(&a)
-    assert(error(&f.q.matmul(&f.r), &a, size, scale) <= 4.0, reason="QR = A, $what")
+    assert(error(&matmul(&f.q, &f.r), &a, size, scale) <= 4.0, reason="QR = A, $what")
     assert(orthonormal_error(&f.q) <= 4.0, reason="QᵀQ = I, $what")
 
     d := svd(&a).unwrap()
     assert(
-        error(&d.u.matmul(&Matrix::diagonal(&d.s)).matmul(&d.vt), &a, size, scale) <= 8.0,
+        error(&matmul(&matmul(&d.u, &diag(&d.s)), &d.vt), &a, size, scale) <= 8.0,
         reason="U·S·Vᵀ = A, $what",
     )
     assert(orthonormal_error(&d.u) <= 8.0, reason="UᵀU = I, $what")
     assert(orthonormal_error(&d.vt.transpose()) <= 8.0, reason="VᵀV = I, $what")
-    for i in 0..d.s.len():
-        assert(d.s[i] >= T::zero(), reason="σ ≥ 0, $what")
+    s := d.s.to_list()
+    for i in 0..s.len():
+        assert(s[i] >= T::zero(), reason="σ ≥ 0, $what")
         if i > 0:
-            assert(d.s[i] <= d.s[i - 1], reason="σ descending, $what")
+            assert(s[i] <= s[i - 1], reason="σ descending, $what")
     assert_equal(matrix_rank(&a).unwrap(), rank, reason=what)
 
     # Least squares: the residual is orthogonal to A's columns.
-    b := [for i in 0..rows => T::from_f64(f64(i % 3) - 1.0)]
+    b := Array::vector([for i in 0..rows => T::from_f64(f64(i % 3) - 1.0)])
     x := lstsq(&a, &b).unwrap()
-    fit := a.matvec(&x.solution)
-    r := Matrix::from_list(rows, 1, [for i in 0..rows => b[i] - fit[i]])
-    normal := a.transpose().matmul(&r)
+    r := b - matmul(&a, &x.solution)
+    normal := matmul(&a.transpose(), &r)
     assert(
-        error(&normal, &Matrix::zeros(cols, 1), size, scale * T::from_f64(f64(rows)).sqrt())
-        <= 64.0,
+        error(&normal, &zeros([cols]), size, scale * T::from_f64(f64(rows)).sqrt()) <= 64.0,
         reason="Aᵀ(b − Ax) = 0, $what",
     )
 
@@ -86,19 +118,14 @@ fn decompositions[T < Real](rows: usize, cols: usize, rank: usize, seed: u64) ->
     n := rows
     p := lu(&a)
     assert(
-        error(&p.p().matmul(&p.l()).matmul(&p.u()), &a, n, scale) <= 4.0,
+        error(&matmul(&matmul(&p.p(), &p.l()), &p.u()), &a, n, scale) <= 4.0,
         reason="P·L·U = A, $what",
     )
 
     sym := a + a.transpose()
     e := eigh(&sym).unwrap()
     assert(
-        error(
-            &sym.matmul(&e.vectors),
-            &e.vectors.matmul(&Matrix::diagonal(&e.values)),
-            n,
-            norm_fro(&sym),
-        )
+        error(&matmul(&sym, &e.vectors), &matmul(&e.vectors, &diag(&e.values)), n, norm_fro(&sym))
         <= 16.0,
         reason="A·V = V·Λ, $what",
     )
@@ -106,11 +133,11 @@ fn decompositions[T < Real](rows: usize, cols: usize, rank: usize, seed: u64) ->
 
     # The eigenvalues of a general matrix sum to its trace.
     let total = Complex::zero()
-    for z in eigvals(&a).unwrap():
+    for z in eigvals(&a).unwrap().to_list():
         total = total + z
+    let gap: T = total.re - trace(&a)
     assert(
-        (total.re - a.trace()).abs().to_f64()
-        <= 64.0 * epsilon::[T]().to_f64() * f64(n) * scale.to_f64().max(1.0),
+        gap.abs().to_f64() <= 64.0 * epsilon::[T]().to_f64() * f64(n) * scale.to_f64().max(1.0),
         reason="Σλ = trace, $what",
     )
     assert(
@@ -121,17 +148,13 @@ fn decompositions[T < Real](rows: usize, cols: usize, rank: usize, seed: u64) ->
 
     if rank == n:
         # Backward stable: A·x − b is small next to ‖A‖·‖x‖.
-        rhs := [for i in 0..n => T::from_f64(f64(i) - 2.0)]
+        rhs := Array::vector([for i in 0..n => T::from_f64(f64(i) - 2.0)])
         sol := solve(&a, &rhs).unwrap()
-        ax := a.matvec(&sol)
+        ax := matmul(&a, &sol)
         let xn = T::zero()
-        for v in sol:
+        for v in sol.to_list():
             xn = xn + v * v
-        bound := Matrix::from_list(n, 1, ax)
-        assert(
-            error(&bound, &Matrix::from_list(n, 1, rhs), n, scale * xn.sqrt()) <= 16.0,
-            reason="A·x = b, $what",
-        )
+        assert(error(&ax, &rhs, n, scale * xn.sqrt()) <= 16.0, reason="A·x = b, $what")
         _ := inv(&a).unwrap()
         assert(det(&a) != T::zero(), reason=what)
 
@@ -147,4 +170,97 @@ it_prop_with("f32 decompositions satisfy their equations", gen=shape, cases=150,
 ):
     let (rows, cols, rank, seed) = input
     decompositions::[f32](rows, cols, rank, seed)
+)
+
+# The same numbers, a NaN matching a NaN (a zero matrix's triangular
+# solve divides 0 by 0).
+fn same_list[T < Real](x: &List[T], y: &List[T]) -> bool:
+    if x.len() != y.len():
+        return false
+    for k in 0..x.len():
+        a := x[k]
+        b := y[k]
+        if !(a == b || (a != a && b != b)):
+            return false
+    true
+
+# Two results, both failures with the same error or both the same
+# numbers.
+fn same_array[T < Real](
+    x: &Result[Array[T], LinalgError],
+    y: &Result[Array[T], LinalgError],
+) -> bool:
+    match (x, y):
+        (.Ok(p), .Ok(q)) => same_values(&p, &q)
+        (.Err(p), .Err(q)) => p == q
+        _ => false
+
+fn re[T < Real](z: Complex[T]) -> T:
+    z.re
+
+fn im[T < Real](z: Complex[T]) -> T:
+    z.im
+
+fn same_values[T < Real](x: &Array[T], y: &Array[T]) -> bool:
+    x.shape() == y.shape() && same_list(&x.to_list(), &y.to_list())
+
+# Every function on a strided view (`a.transpose()`, a column taken from a
+# matrix) gives the bits it gives on the view's contiguous copy.
+fn layouts[T < Real](rows: usize, cols: usize, rank: usize, seed: u64) -> void:
+    v := random::[T](rows, cols, rank, seed).transpose()
+    c := v.to_standard()
+    what := "${cols}×${rows} transposed, rank $rank"
+    assert(!v.is_standard_layout() || rows == 1 || cols == 1, reason=what)
+    assert(c.is_standard_layout(), reason=what)
+    # Right-hand sides as strided views too: columns of a matrix.
+    bs := random::[T](cols, 2, 2, seed + 1)
+    b := bs.index_axis(1, 0)
+    bc := b.to_standard()
+
+    assert(same_values(&qr(&v).q, &qr(&c).q), reason="qr Q, $what")
+    assert(same_values(&qr(&v).r, &qr(&c).r), reason="qr R, $what")
+    assert(same_array(&svdvals(&v), &svdvals(&c)), reason="svdvals, $what")
+    dv := svd(&v).unwrap()
+    dc := svd(&c).unwrap()
+    assert(same_values(&dv.u, &dc.u) && same_values(&dv.vt, &dc.vt), reason="svd, $what")
+    assert(same_array(&pinv(&v), &pinv(&c)), reason="pinv, $what")
+    assert_equal(matrix_rank(&v).unwrap(), matrix_rank(&c).unwrap(), reason=what)
+    assert(norm_fro(&v) == norm_fro(&c), reason="norm_fro, $what")
+    assert(norm_1(&v) == norm_1(&c), reason="norm_1, $what")
+    assert(norm_inf(&v) == norm_inf(&c), reason="norm_inf, $what")
+    lv := lstsq(&v, &b).unwrap()
+    lc := lstsq(&c, &bc).unwrap()
+    assert(
+        same_values(&lv.solution, &lc.solution) && lv.residual == lc.residual,
+        reason="lstsq, $what",
+    )
+
+    if rows != cols:
+        return
+    assert(same_array(&solve(&v, &b), &solve(&c, &bc)), reason="solve, $what")
+    assert(same_array(&solve(&v, &bs), &solve(&c, &bs.to_standard())), reason="solve 2-D, $what")
+    assert(det(&v) == det(&c), reason="det, $what")
+    assert(slogdet(&v) == slogdet(&c), reason="slogdet, $what")
+    assert(same_array(&inv(&v), &inv(&c)), reason="inv, $what")
+    assert(same_values(&lu(&v).l(), &lu(&c).l()), reason="lu L, $what")
+    assert(same_values(&lu(&v).u(), &lu(&c).u()), reason="lu U, $what")
+    assert(same_array(&cholesky(&v), &cholesky(&c)), reason="cholesky, $what")
+    assert(same_array(&eigvalsh(&v), &eigvalsh(&c)), reason="eigvalsh, $what")
+    assert(
+        same_values(&eigvals(&v).unwrap().map(re), &eigvals(&c).unwrap().map(re))
+        && same_values(&eigvals(&v).unwrap().map(im), &eigvals(&c).unwrap().map(im)),
+        reason="eigvals, $what",
+    )
+    assert(
+        same_values(&solve_triangular(&v, &b, true), &solve_triangular(&c, &bc, true)),
+        reason="solve_triangular, $what",
+    )
+    assert(same_array(&matrix_power(&v, 3), &matrix_power(&c, 3)), reason="power, $what")
+
+it_prop_with("a transposed input gives its contiguous copy's numbers", gen=shape, cases=200, prop=fn!(
+    input: (usize, usize, usize, u64),
+):
+    let (rows, cols, rank, seed) = input
+    layouts::[f64](rows, cols, rank, seed)
+    layouts::[f32](rows, cols, rank, seed)
 )

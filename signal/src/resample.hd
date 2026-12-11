@@ -3,6 +3,7 @@
 
 use dep.complex.{Complex, Real}
 use dep.fft.{irfft, rfft}
+use dep.ndarray.{IntoArray}
 use std.contract.require
 use pkg.fir.firwin
 use pkg.window.Window
@@ -74,7 +75,7 @@ pub fn resample[T < Real](x: &List[T], num: usize) -> List[T]:
     n := x.len()
     require("a nonempty signal and output"):
         n > 0 && num > 0
-    spectrum := rfft(x)
+    spectrum := rfft(&x.into()).to_list()
     m := if num < n: num else: n
     keep := m / 2 + 1
     scale := T::from_f64(f64(num) / f64(n))
@@ -92,7 +93,7 @@ pub fn resample[T < Real](x: &List[T], num: usize) -> List[T]:
     y[0] = Complex::new(y[0].re, T::zero())
     if num % 2 == 0:
         y[bins - 1] = Complex::new(y[bins - 1].re, T::zero())
-    irfft(&y, num)
+    irfft(&y.into(), num).to_list()
 
 fn output_len(len_h: usize, n_in: usize, up: usize, down: usize) -> usize:
     usize((u64(n_in - 1) * u64(up) + u64(len_h) - 1) / u64(down) + 1)

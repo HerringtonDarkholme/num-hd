@@ -2,8 +2,8 @@
 ## determinant, inverse.
 
 use dep.complex.Real
-use std.contract.require
-use pkg.matrix.{LinalgError, Matrix}
+use dep.ndarray.{Array, eye, zeros}
+use pkg.matrix.{LinalgError, columns_of, from_columns, square}
 
 ## `P·A = L·U`: L unit lower triangular, U upper triangular, P a row
 ## permutation. Kept packed, as LAPACK's `getrf` does.
@@ -16,20 +16,19 @@ pub struct Lu[T < Real]:
 
 impl[T < Real] Lu[T]:
     ## The unit lower-triangular factor.
-    pub fn l(&self) -> Matrix[T]:
+    pub fn l(&self) -> Array[T]:
         n := self.n
         let mut out = [for k in 0..n * n => if k / n > k % n: self.packed[k] else: T::zero()]
         for i in 0..n:
             out[i * n + i] = T::one()
-        Matrix::from_list(n, n, out)
+        Array::from_list(out, [n, n])
 
     ## The upper-triangular factor.
-    pub fn u(&self) -> Matrix[T]:
+    pub fn u(&self) -> Array[T]:
         n := self.n
-        Matrix::from_list(
-            n,
-            n,
-            [for k in 0..n * n => if k / n <= k % n: self.packed[k] else: T::zero()]
+        Array::from_list(
+            [for k in 0..n * n => if k / n <= k % n: self.packed[k] else: T::zero()],
+            [n, n],
         )
 
     ## Row `i` of `P·A` is row `order()[i]` of `A`.
@@ -37,11 +36,11 @@ impl[T < Real] Lu[T]:
         self.order
 
     ## `P` as SciPy's `lu` returns it, with `A = P·L·U`.
-    pub fn p(&self) -> Matrix[T]:
+    pub fn p(&self) -> Array[T]:
         n := self.n
-        let mut p = Matrix::zeros(n, n)
+        let mut p = zeros::[T]([n, n])
         for i in 0..n:
-            p.set(self.order[i], i, T::one())
+            p.set(&[self.order[i], i], T::one())
         p
 
     ## Whether a pivot was exactly zero: `solve` and `inv` fail.
@@ -69,11 +68,16 @@ impl[T < Real] Lu[T]:
             log = log + p.abs().ln()
         (sign, log)
 
-    ## `x` with `A·x = b`.
-    pub fn solve(&self, b: &List[T]) -> Result[List[T], LinalgError]:
+    ## `x` with `A·x = b`, for `b` of one axis (a vector) or two (one
+    ## system per column); `x` has `b`'s shape.
+    pub fn solve(&self, b: &Array[T]) -> Result[Array[T], LinalgError]:
+        let mut out: List[List[T]] = []
+        for column in columns_of(b, self.n):
+            out.push(self.solve_list(&column)?)
+        .Ok(from_columns(&out, b.shape()))
+
+    fn solve_list(&self, b: &List[T]) -> Result[List[T], LinalgError]:
         n := self.n
-        require("b has one entry per row"):
-            b.len() == n
         if self.singular:
             return .Err(.Singular)
         let mut x = [for i in 0..n => b[self.order[i]]]
@@ -91,21 +95,10 @@ impl[T < Real] Lu[T]:
             x[i] = s / self.packed[i * n + i]
         .Ok(x)
 
-    ## `X` with `A·X = B`, column by column.
-    pub fn solve_matrix(&self, b: &Matrix[T]) -> Result[Matrix[T], LinalgError]:
-        require("B has one row per row of A"):
-            b.rows() == self.n
-        let mut columns: List[List[T]] = []
-        for j in 0..b.cols():
-            columns.push(self.solve(&b.column(j))?)
-        .Ok(Matrix::from_rows(&columns).transpose())
-
 ## The LU factorization of a square matrix, with partial pivoting. A zero
 ## pivot doesn't stop it: `is_singular()` reports it, as LAPACK does.
-pub fn lu[T < Real](a: &Matrix[T]) -> Lu[T]:
-    require("square"):
-        a.is_square()
-    n := a.rows()
+pub fn lu[T < Real](a: &Array[T]) -> Lu[T]:
+    n := square(a)
     let mut m = a.to_list()
     let mut order = [for i in 0..n => i]
     let odd = false
@@ -139,28 +132,27 @@ pub fn lu[T < Real](a: &Matrix[T]) -> Lu[T]:
                     m[i * n + j] = m[i * n + j] - f * m[k * n + j]
     Lu { n, packed: m, order, odd, singular }
 
-## `x` with `A·x = b`, for square `A`.
-pub fn solve[T < Real](a: &Matrix[T], b: &List[T]) -> Result[List[T], LinalgError]:
+## `x` with `A·x = b`, for square `A` and `b` of one axis or two
+## (NumPy's `solve`).
+pub fn solve[T < Real](a: &Array[T], b: &Array[T]) -> Result[Array[T], LinalgError]:
     lu(a).solve(b)
 
 ## The determinant of a square matrix.
-pub fn det[T < Real](a: &Matrix[T]) -> T:
+pub fn det[T < Real](a: &Array[T]) -> T:
     lu(a).det()
 
 ## The sign and log-magnitude of the determinant; see `Lu::slogdet`.
-pub fn slogdet[T < Real](a: &Matrix[T]) -> (T, T):
+pub fn slogdet[T < Real](a: &Array[T]) -> (T, T):
     lu(a).slogdet()
 
 ## The inverse of a square matrix.
-pub fn inv[T < Real](a: &Matrix[T]) -> Result[Matrix[T], LinalgError]:
-    lu(a).solve_matrix(&Matrix::identity(a.rows()))
+pub fn inv[T < Real](a: &Array[T]) -> Result[Array[T], LinalgError]:
+    lu(a).solve(&eye(square(a)))
 
 ## The lower-triangular `L` with `A = L·Lᵀ`, for symmetric positive
 ## definite `A`. Reads the lower triangle only, as LAPACK's `potrf`.
-pub fn cholesky[T < Real](a: &Matrix[T]) -> Result[Matrix[T], LinalgError]:
-    require("square"):
-        a.is_square()
-    n := a.rows()
+pub fn cholesky[T < Real](a: &Array[T]) -> Result[Array[T], LinalgError]:
+    n := square(a)
     src := a.to_list()
     let mut l = [for _ in 0..n * n => T::zero()]
     for j in 0..n:
@@ -176,4 +168,4 @@ pub fn cholesky[T < Real](a: &Matrix[T]) -> Result[Matrix[T], LinalgError]:
             for k in 0..j:
                 s = s - l[i * n + k] * l[j * n + k]
             l[i * n + j] = s / root
-    .Ok(Matrix::from_list(n, n, l))
+    .Ok(Array::from_list(l, [n, n]))

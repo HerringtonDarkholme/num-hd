@@ -1,6 +1,9 @@
 [package]
 name = "special"
 
+[dependencies]
+ndarray = { path = "../ndarray", version = "0.0.1" }
+
 # SciPy fixtures under tests/data, written by reference/special_fixtures.py.
 [dev-capabilities]
 FsRead = ["tests/data"]

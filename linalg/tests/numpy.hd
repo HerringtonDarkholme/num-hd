@@ -5,8 +5,8 @@
 # by their defining equations instead.
 
 use dep.complex.Complex
+use dep.ndarray.{Array, matmul, zeros}
 use pkg.{
-    Matrix,
     cholesky,
     cond,
     det,
@@ -52,15 +52,32 @@ fn list(j: Json) -> List[Json]:
 fn num(j: Json) -> f64:
     j.as_f64().unwrap()
 
-fn vector(j: Json) -> List[f64]:
+fn floats(j: Json) -> List[f64]:
     [for x in list(j) => num(x)]
+
+fn vector(j: Json) -> Array[f64]:
+    Array::vector(floats(j))
 
 fn field(c: &Json, key: string) -> Json:
     c.get(key).unwrap()
 
-fn matrix(j: Json) -> Matrix[f64]:
-    rows := [for r in list(j) => vector(r)]
-    Matrix::from_rows(&rows)
+fn matrix(j: Json) -> Array[f64]:
+    rows := [for r in list(j) => floats(r)]
+    cols := if rows.len() == 0: 0 else: rows[0].len()
+    let mut data: List[f64] = []
+    for r in rows:
+        assert(r.len() == cols, reason="a fixture matrix has rows of one length")
+        for v in r:
+            data.push(v)
+    Array::from_list(data, [rows.len(), cols])
+
+# The square matrix with `values` on its diagonal.
+fn diag(values: &Array[f64]) -> Array[f64]:
+    n := values.len()
+    let mut out = zeros::[f64]([n, n])
+    for i in 0..n:
+        out.set(&[i, i], values.get(&[i]))
+    out
 
 fn largest(xs: &List[f64]) -> f64:
     let big = 1.0
@@ -76,24 +93,25 @@ fn assert_close(got: &List[f64], want: &List[f64], tol: f64, what: string) -> vo
     for k in 0..want.len():
         assert((got[k] - want[k]).abs() <= bound, reason="$what[$k] = ${got[k]}, NumPy ${want[k]}")
 
-fn assert_matrix(got: &Matrix[f64], want: &Matrix[f64], tol: f64, what: string) -> void:
-    assert(got.rows() == want.rows() && got.cols() == want.cols(), reason="$what: shape")
+fn assert_matrix(got: &Array[f64], want: &Array[f64], tol: f64, what: string) -> void:
+    assert(got.shape() == want.shape(), reason="$what: shape")
     assert_close(&got.to_list(), &want.to_list(), tol, what)
 
-fn identity_error(q: &Matrix[f64]) -> f64:
+fn identity_error(q: &Array[f64]) -> f64:
     # max |QᵀQ − I|
-    g := q.transpose().matmul(q)
+    g := matmul(&q.transpose(), q)
+    d := g.shape()
     let worst = 0.0
-    for i in 0..g.rows():
-        for j in 0..g.cols():
+    for i in 0..d[0]:
+        for j in 0..d[1]:
             want := if i == j: 1.0 else: 0.0
-            worst = worst.max((g.get(i, j) - want).abs())
+            worst = worst.max((g.get(&[i, j]) - want).abs())
     worst
 
 it("solve, det and inv"):
     for c in cases!("solve"):
         x := solve(&matrix(field(&c, "a")), &vector(field(&c, "b"))).unwrap()
-        assert_close(&x, &vector(field(&c, "x")), 1.0e-12, "solve")
+        assert_close(&x.to_list(), &floats(field(&c, "x")), 1.0e-12, "solve")
     for c in cases!("det"):
         got := det(&matrix(field(&c, "a")))
         want := num(field(&c, "det"))
@@ -128,30 +146,40 @@ it("qr matches NumPy up to the rank"):
         f := qr(&a)
         want_q := matrix(field(&c, "q"))
         want_r := matrix(field(&c, "r"))
-        assert_matrix(&f.q.matmul(&f.r), &a, 1.0e-14, "QR")
+        assert_matrix(&matmul(&f.q, &f.r), &a, 1.0e-14, "QR")
         assert(identity_error(&f.q) <= 1.0e-14, reason="Q has orthonormal columns")
         # Past a zero on R's diagonal the reflections act on rounding
         # noise, so only the leading part is NumPy's.
         let rank = 0
-        while rank < want_r.rows() && want_r.get(rank, rank).abs() > 1.0e-10:
+        while rank < want_r.shape()[0] && want_r.get(&[rank, rank]).abs() > 1.0e-10:
             rank += 1
         for i in 0..rank:
-            assert_close(&f.r.row(i), &want_r.row(i), 1.0e-13, "R row $i")
-            assert_close(&f.q.column(i), &want_q.column(i), 1.0e-13, "Q column $i")
+            assert_close(
+                &f.r.index_axis(0, i).to_list(),
+                &want_r.index_axis(0, i).to_list(),
+                1.0e-13,
+                "R row $i",
+            )
+            assert_close(
+                &f.q.index_axis(1, i).to_list(),
+                &want_q.index_axis(1, i).to_list(),
+                1.0e-13,
+                "Q column $i",
+            )
 
 it("eigh: NumPy's values, and A·V = V·Λ"):
     for c in cases!("eigh"):
         a := matrix(field(&c, "a"))
         e := eigh(&a).unwrap()
-        assert_close(&e.values, &vector(field(&c, "values")), 1.0e-13, "values")
+        assert_close(&e.values.to_list(), &floats(field(&c, "values")), 1.0e-13, "values")
         assert(identity_error(&e.vectors) <= 1.0e-13, reason="orthonormal vectors")
-        av := a.matmul(&e.vectors)
-        vl := e.vectors.matmul(&Matrix::diagonal(&e.values))
+        av := matmul(&a, &e.vectors)
+        vl := matmul(&e.vectors, &diag(&e.values))
         assert_matrix(&av, &vl, 1.0e-13, "A·V")
 
 it("eigvals of general matrices"):
     for c in cases!("eigvals"):
-        let got: List[Complex[f64]] = eigvals(&matrix(field(&c, "a"))).unwrap()
+        let got: List[Complex[f64]] = eigvals(&matrix(field(&c, "a"))).unwrap().to_list()
         let want: List[Complex[f64]] = [for p in list(field(&c, "values")) => Complex::new(
             num(p.at(0).unwrap()),
             num(p.at(1).unwrap()),
@@ -178,16 +206,16 @@ it("svd: NumPy's values, and U·S·Vᵀ = A"):
     for c in cases!("svd"):
         a := matrix(field(&c, "a"))
         d := svd(&a).unwrap()
-        assert_close(&d.s, &vector(field(&c, "s")), 1.0e-14, "s")
+        assert_close(&d.s.to_list(), &floats(field(&c, "s")), 1.0e-14, "s")
         assert(identity_error(&d.u) <= 1.0e-14, reason="U has orthonormal columns")
         assert(identity_error(&d.vt.transpose()) <= 1.0e-14, reason="V has orthonormal columns")
-        assert_matrix(&d.u.matmul(&Matrix::diagonal(&d.s)).matmul(&d.vt), &a, 1.0e-14, "U·S·Vᵀ")
+        assert_matrix(&matmul(&matmul(&d.u, &diag(&d.s)), &d.vt), &a, 1.0e-14, "U·S·Vᵀ")
 
 it("lstsq, pinv and matrix_rank"):
     for c in cases!("lstsq"):
         f := lstsq(&matrix(field(&c, "a")), &vector(field(&c, "b"))).unwrap()
-        assert_close(&f.solution, &vector(field(&c, "x")), 1.0e-12, "x")
-        assert_close(&f.singular_values, &vector(field(&c, "s")), 1.0e-14, "s")
+        assert_close(&f.solution.to_list(), &floats(field(&c, "x")), 1.0e-12, "x")
+        assert_close(&f.singular_values.to_list(), &floats(field(&c, "s")), 1.0e-14, "s")
         assert_equal(f.rank, usize(num(field(&c, "rank"))))
         assert_close(&[f.residual], &[num(field(&c, "residual"))], 1.0e-12, "residual")
     for c in cases!("pinv"):
@@ -214,7 +242,7 @@ it("norms, cond and matrix_power"):
             1.0e-14,
             "norms",
         )
-        if a.is_square():
+        if a.shape()[0] == a.shape()[1]:
             want := num(field(&c, "cond"))
             assert_close(&[cond(&a).unwrap() / want], &[1.0], 1.0e-12, "cond")
     for c in cases!("power"):

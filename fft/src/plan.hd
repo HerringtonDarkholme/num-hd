@@ -8,6 +8,7 @@
 ## that uses it as its inner transform.
 
 use dep.complex.{Complex, Real}
+use dep.ndarray.{Array}
 use std.contract.require
 use pkg.algo.{Bluestein, Engine, MixedRadix, is_smooth, smooth_at_least}
 
@@ -21,8 +22,13 @@ pub enum Direction:
 
 ## A complex FFT plan for one length and direction.
 ##
-## Buffers are plain lists. A buffer whose length is a multiple of
+## Buffers are one-axis arrays. A buffer whose length is a multiple of
 ## `len()` is a batch: each chunk of `len()` is transformed separately.
+## Writing goes into the caller's array in place: an array that owns its
+## buffer (one made by `zeros`, `Array::vector` or a transform) is
+## neither copied nor reallocated, so a plan's call allocates nothing. A
+## view (`transpose`, `slice_axis`) is first copied into a buffer of its
+## own, once.
 ## `scratch` must hold at least `scratch_len()` elements; its contents
 ## before and after a call mean nothing. Wrong lengths are caller bugs,
 ## checked with `require` (in debug and test builds). Output is unscaled.
@@ -34,17 +40,17 @@ pub trait Fft[T < Real]:
     ## don't hard-code.
     fn scratch_len(&self) -> usize
     ## Transforms `data` in place.
-    fn process(&self, data: &mut List[Complex[T]], scratch: &mut List[Complex[T]]) -> void
+    fn process(&self, data: &mut Array[Complex[T]], scratch: &mut Array[Complex[T]]) -> void
     ## Transforms `input` into `output`, of the same length. `input` is
-    ## left as it was.
+    ## left as it was, and may be any layout.
     fn process_into(
         &self,
-        input: &List[Complex[T]],
-        output: &mut List[Complex[T]],
-        scratch: &mut List[Complex[T]],
+        input: &Array[Complex[T]],
+        output: &mut Array[Complex[T]],
+        scratch: &mut Array[Complex[T]],
     ) -> void
     ## A zeroed scratch buffer of `scratch_len()` elements.
-    fn make_scratch(&self) -> List[Complex[T]]:
+    fn make_scratch(&self) -> Array[Complex[T]]:
         zeros(self.scratch_len())
 
 ## A real-input FFT plan for one length `n`, both ways.
@@ -65,18 +71,18 @@ pub trait RealFft[T < Real]:
     ## `n` samples to `n/2 + 1` bins, unscaled.
     fn forward(
         &self,
-        input: &List[T],
-        output: &mut List[Complex[T]],
-        scratch: &mut List[Complex[T]],
+        input: &Array[T],
+        output: &mut Array[Complex[T]],
+        scratch: &mut Array[Complex[T]],
     ) -> void
     ## `n/2 + 1` bins to `n` samples, unscaled: `inverse(forward(x)) = n·x`.
     fn inverse(
         &self,
-        input: &List[Complex[T]],
-        output: &mut List[T],
-        scratch: &mut List[Complex[T]],
+        input: &Array[Complex[T]],
+        output: &mut Array[T],
+        scratch: &mut Array[Complex[T]],
     ) -> void
-    fn make_scratch(&self) -> List[Complex[T]]:
+    fn make_scratch(&self) -> Array[Complex[T]]:
         zeros(self.scratch_len())
 
 ## Makes plans and keeps them, so that asking twice for the same length
@@ -174,46 +180,55 @@ impl[T < Real] Fft[T] for ComplexPlan[T]:
     fn scratch_len(&self) -> usize:
         self.engine.scratch_len()
 
-    fn process(&self, data: &mut List[Complex[T]], scratch: &mut List[Complex[T]]) -> void:
+    fn process(&self, data: &mut Array[Complex[T]], scratch: &mut Array[Complex[T]]) -> void:
         n := self.engine.len()
         # Lengths are read into locals first. A `require` that reads a
         # buffer directly makes the writes below panic with a false
         # `borrow-conflict` when the caller's list is boxed or captured
         # (hd-lang#3017).
+        rank := data.ndim()
         data_len := data.len()
         scratch_len := scratch.len()
+        require("the data has one axis"):
+            rank == 1
         require("the data length is a multiple of len()"):
             data_len % n == 0
         require("scratch holds at least scratch_len() elements"):
             scratch_len >= self.engine.scratch_len()
+        buffer := data.as_list_mut()
+        work := scratch.as_list_mut()
         let off = 0
         while off < data_len:
-            self.engine.run_in_place(data, off, scratch)
+            self.engine.run_in_place(buffer, off, work)
             off += n
 
     fn process_into(
         &self,
-        input: &List[Complex[T]],
-        output: &mut List[Complex[T]],
-        scratch: &mut List[Complex[T]],
+        input: &Array[Complex[T]],
+        output: &mut Array[Complex[T]],
+        scratch: &mut Array[Complex[T]],
     ) -> void:
         n := self.engine.len()
-        # Lengths are read into locals first. A `require` that reads a
-        # buffer directly makes the writes below panic with a false
-        # `borrow-conflict` when the caller's list is boxed or captured
-        # (hd-lang#3017).
+        # Lengths are read into locals first (hd-lang#3017, as in `process`).
+        input_rank := input.ndim()
+        output_rank := output.ndim()
         input_len := input.len()
         output_len := output.len()
         scratch_len := scratch.len()
+        require("the input and output have one axis"):
+            input_rank == 1 && output_rank == 1
         require("the input length is a multiple of len()"):
             input_len % n == 0
         require("the output is as long as the input"):
             output_len == input_len
         require("scratch holds at least scratch_len() elements"):
             scratch_len >= self.engine.scratch_len()
+        source := input.to_list()
+        target := output.as_list_mut()
+        work := scratch.as_list_mut()
         let off = 0
         while off < input_len:
-            self.engine.run_into(input, off, output, off, scratch)
+            self.engine.run_into(&source, off, target, off, work)
             off += n
 
 struct RealPlan[T < Real]:
@@ -240,9 +255,9 @@ impl[T < Real] RealFft[T] for RealPlan[T]:
 
     fn forward(
         &self,
-        input: &List[T],
-        output: &mut List[Complex[T]],
-        scratch: &mut List[Complex[T]],
+        input: &Array[T],
+        output: &mut Array[Complex[T]],
+        scratch: &mut Array[Complex[T]],
     ) -> void:
         n := self.len
         s := n / 2 + 1
@@ -250,50 +265,61 @@ impl[T < Real] RealFft[T] for RealPlan[T]:
         # buffer directly makes the writes below panic with a false
         # `borrow-conflict` when the caller's list is boxed or captured
         # (hd-lang#3017).
+        input_rank := input.ndim()
+        output_rank := output.ndim()
         input_len := input.len()
         output_len := output.len()
         scratch_len := scratch.len()
+        require("the input and output have one axis"):
+            input_rank == 1 && output_rank == 1
         require("the input length is a multiple of len()"):
             input_len % n == 0
         require("the output holds spectrum_len() bins per input chunk"):
             output_len == input_len / n * s
         require("scratch holds at least scratch_len() elements"):
             scratch_len >= self.scratch_len()
+        source := input.to_list()
+        target := output.as_list_mut()
+        work := scratch.as_list_mut()
         let chunk = 0
         while chunk * n < input_len:
             if n % 2 == 0:
-                self.forward_even(input, chunk * n, output, chunk * s, scratch)
+                self.forward_even(&source, chunk * n, target, chunk * s, work)
             else:
-                self.forward_odd(input, chunk * n, output, chunk * s, scratch)
+                self.forward_odd(&source, chunk * n, target, chunk * s, work)
             chunk += 1
 
     fn inverse(
         &self,
-        input: &List[Complex[T]],
-        output: &mut List[T],
-        scratch: &mut List[Complex[T]],
+        input: &Array[Complex[T]],
+        output: &mut Array[T],
+        scratch: &mut Array[Complex[T]],
     ) -> void:
         n := self.len
         s := n / 2 + 1
-        # Lengths are read into locals first. A `require` that reads a
-        # buffer directly makes the writes below panic with a false
-        # `borrow-conflict` when the caller's list is boxed or captured
-        # (hd-lang#3017).
+        # Lengths are read into locals first (hd-lang#3017, as in `forward`).
+        input_rank := input.ndim()
+        output_rank := output.ndim()
         input_len := input.len()
         output_len := output.len()
         scratch_len := scratch.len()
+        require("the input and output have one axis"):
+            input_rank == 1 && output_rank == 1
         require("the input length is a multiple of spectrum_len()"):
             input_len % s == 0
         require("the output holds len() samples per input chunk"):
             output_len == input_len / s * n
         require("scratch holds at least scratch_len() elements"):
             scratch_len >= self.scratch_len()
+        source := input.to_list()
+        target := output.as_list_mut()
+        work := scratch.as_list_mut()
         let chunk = 0
         while chunk * s < input_len:
             if n % 2 == 0:
-                self.inverse_even(input, chunk * s, output, chunk * n, scratch)
+                self.inverse_even(&source, chunk * s, target, chunk * n, work)
             else:
-                self.inverse_odd(input, chunk * s, output, chunk * n, scratch)
+                self.inverse_odd(&source, chunk * s, target, chunk * n, work)
             chunk += 1
 
 impl[T < Real] RealPlan[T]:
@@ -479,9 +505,10 @@ fn mirrored[T < Real](spec: &List[Complex[T]], so: usize, n: usize, j: usize) ->
     else:
         spec[so + n - j].conj()
 
-## `n` zeros.
-pub fn zeros[T < Real](n: usize) -> List[Complex[T]]:
-    [for _ in 0..n => Complex::zero()]
+## `n` complex zeros in a one-axis array: an output or scratch buffer
+## for a plan.
+pub fn zeros[T < Real](n: usize) -> Array[Complex[T]]:
+    Array::vector([for _ in 0..n => Complex::zero()])
 
 ## `e^(i·angle)`, computed in f64.
 fn unit[T < Real](angle: f64) -> Complex[T]:

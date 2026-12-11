@@ -1,4 +1,5 @@
-## Matrix products, as in NumPy's core: `matmul` (`a @ b`) and `inner`.
+## Matrix products and the trace, as in NumPy's core: `matmul` (`a @ b`),
+## `inner` and `trace`.
 
 use pkg.array.{Array}
 use std.contract.require
@@ -45,4 +46,16 @@ pub fn inner[T < Num](a: &Array[T], b: &Array[T]) -> T:
     let s = T::zero()
     for i in 0..x.len():
         s = s + x[i] * y[i]
+    s
+
+## `Σᵢ a[i, i]` of a 2-D array, over i < min(rows, cols), summed from
+## i = 0 in order (NumPy's `trace` with its defaults).
+pub fn trace[T < Num](a: &Array[T]) -> T:
+    require("trace takes an array of two axes"):
+        a.ndim() == 2
+    d := a.shape()
+    k := if d[0] < d[1]: d[0] else: d[1]
+    let s = T::zero()
+    for i in 0..k:
+        s = s + a.get(&[i, i])
     s

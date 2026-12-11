@@ -1,56 +1,99 @@
-## One-call transforms that return a new list.
+## One-call transforms that return a new array.
 ##
-## Each makes a plan and a scratch buffer, so it allocates on every call.
-## Use them for one-off work; for repeated transforms keep a plan from a
-## `Planner` and call `process` on your own buffers. Scaling follows
-## NumPy: by default (`Norm.Backward`) `ifft` and `irfft` divide by `n`.
+## Each transforms every lane of its input along one axis, the last by
+## default (SciPy's `axis=-1`), and keeps the other axes: on a channels ×
+## samples array, `rfft` gives each channel's spectrum. Any layout works;
+## a transposed or sliced input gives the numbers of its contiguous copy.
+##
+## Each makes a plan and buffers, so it allocates on every call. Use them
+## for one-off work; for repeated transforms keep a plan from a `Planner`
+## and call `process` on your own buffers. Scaling follows NumPy: by
+## default (`Norm.Backward`) `ifft` and `irfft` divide by `n`.
 
 use dep.complex.{Complex, Real}
+use dep.ndarray.{Array}
 use std.contract.require
+use pkg.lanes.{lanes, resolve_axis, restore}
 use pkg.norm.{Norm, normalize, normalize_real}
 use pkg.plan.{Direction, Planner, zeros}
 
-## The forward transform of `x` (at least one element).
-pub fn fft[T < Real](x: &List[Complex[T]], norm: Norm = .Backward) -> List[Complex[T]]:
-    transform(x, .Forward, norm)
+## The forward transform of each lane of `x` along `axis` (the last by
+## default), each at least one element long.
+pub fn fft[T < Real](
+    x: &Array[Complex[T]],
+    axis: usize? = .None,
+    norm: Norm = .Backward,
+) -> Array[Complex[T]]:
+    transform(x, .Forward, axis, norm)
 
-## The inverse transform of `x` (at least one element); `ifft(fft(x)) = x`.
-pub fn ifft[T < Real](x: &List[Complex[T]], norm: Norm = .Backward) -> List[Complex[T]]:
-    transform(x, .Inverse, norm)
+## The inverse transform of each lane of `x` along `axis` (the last by
+## default); `ifft(fft(x)) = x`.
+pub fn ifft[T < Real](
+    x: &Array[Complex[T]],
+    axis: usize? = .None,
+    norm: Norm = .Backward,
+) -> Array[Complex[T]]:
+    transform(x, .Inverse, axis, norm)
 
-## The `n/2 + 1` bins of `n = x.len()` real samples (at least one).
-pub fn rfft[T < Real](x: &List[T], norm: Norm = .Backward) -> List[Complex[T]]:
-    n := x.len()
-    require("x has at least one sample"):
+## The `n/2 + 1` bins of each lane of `n` real samples (at least one)
+## along `axis`, the last by default. That axis becomes `n/2 + 1` long.
+pub fn rfft[T < Real](
+    x: &Array[T],
+    axis: usize? = .None,
+    norm: Norm = .Backward,
+) -> Array[Complex[T]]:
+    along := resolve_axis(x, axis)
+    shape := x.shape()
+    n := shape[along]
+    require("x has at least one sample along the axis"):
         n >= 1
     plan := Planner::new().plan_real(n)
-    let mut out = zeros(n / 2 + 1)
+    input := lanes(x, along)
+    let mut out = zeros(input.len() / n * (n / 2 + 1))
     let mut scratch = plan.make_scratch()
-    plan.forward(x, &mut out, &mut scratch)
+    plan.forward(&input, &mut out, &mut scratch)
     normalize(&mut out, n, .Forward, norm)
-    out
+    restore(&out, &shape, along, n / 2 + 1)
 
-## `n` real samples back from their `n/2 + 1` bins. `n` is required: an
+## `n` real samples back from each lane of `n/2 + 1` bins along `axis`,
+## the last by default. That axis becomes `n` long. `n` is required: an
 ## odd and an even length give the same number of bins.
-pub fn irfft[T < Real](x: &List[Complex[T]], n: usize, norm: Norm = .Backward) -> List[T]:
+pub fn irfft[T < Real](
+    x: &Array[Complex[T]],
+    n: usize,
+    axis: usize? = .None,
+    norm: Norm = .Backward,
+) -> Array[T]:
+    along := resolve_axis(x, axis)
+    shape := x.shape()
+    bins := shape[along]
     require("n is at least 1"):
         n >= 1
-    require("x holds n/2 + 1 bins"):
-        x.len() == n / 2 + 1
+    require("x holds n/2 + 1 bins along the axis"):
+        bins == n / 2 + 1
     plan := Planner::new().plan_real(n)
-    let mut out = [for _ in 0..n => T::zero()]
+    input := lanes(x, along)
+    let mut out = Array::vector([for _ in 0..input.len() / bins * n => T::zero()])
     let mut scratch = plan.make_scratch()
-    plan.inverse(x, &mut out, &mut scratch)
+    plan.inverse(&input, &mut out, &mut scratch)
     normalize_real(&mut out, n, .Inverse, norm)
-    out
+    restore(&out, &shape, along, n)
 
-fn transform[T < Real](x: &List[Complex[T]], direction: Direction, norm: Norm) -> List[Complex[T]]:
-    n := x.len()
-    require("x has at least one element"):
+fn transform[T < Real](
+    x: &Array[Complex[T]],
+    direction: Direction,
+    axis: usize?,
+    norm: Norm,
+) -> Array[Complex[T]]:
+    along := resolve_axis(x, axis)
+    shape := x.shape()
+    n := shape[along]
+    require("x has at least one element along the axis"):
         n >= 1
     plan := Planner::new().plan(n, direction)
-    let mut out = zeros(n)
+    input := lanes(x, along)
+    let mut out = zeros(input.len())
     let mut scratch = plan.make_scratch()
-    plan.process_into(x, &mut out, &mut scratch)
+    plan.process_into(&input, &mut out, &mut scratch)
     normalize(&mut out, n, direction, norm)
-    out
+    restore(&out, &shape, along, n)

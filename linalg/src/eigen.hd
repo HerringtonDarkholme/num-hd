@@ -5,8 +5,8 @@
 ## symmetric case, `balanc`/`orthes`/`hqr` for the general one.
 
 use dep.complex.{Complex, Real}
-use std.contract.require
-use pkg.matrix.{LinalgError, Matrix, epsilon}
+use dep.ndarray.{Array}
+use pkg.matrix.{LinalgError, epsilon, square}
 use pkg.qr.hypot
 
 MAX_ITER := 60
@@ -14,17 +14,17 @@ MAX_ITER := 60
 ## Eigenvalues in ascending order and orthonormal eigenvectors as the
 ## columns of `vectors`: `A·vectors[:, j] = values[j]·vectors[:, j]`.
 pub struct Eigh[T < Real]:
-    pub values: List[T]
-    pub vectors: Matrix[T]
+    pub values: Array[T]
+    pub vectors: Array[T]
 
 ## The eigen-decomposition of a symmetric matrix (NumPy's `eigh`). Reads
 ## the lower triangle only.
-pub fn eigh[T < Real](a: &Matrix[T]) -> Result[Eigh[T], LinalgError]:
-    require("square"):
-        a.is_square()
-    n := a.rows()
+pub fn eigh[T < Real](a: &Array[T]) -> Result[Eigh[T], LinalgError]:
+    n := square(a)
     if n == 0:
-        return .Ok(Eigh { values: [], vectors: Matrix::zeros(0, 0) })
+        return .Ok(
+            Eigh { values: Array::from_list([], [0]), vectors: Array::from_list([], [0, 0]) },
+        )
     src := a.to_list()
     let mut v = [for idx in 0..n * n => if idx / n >= idx % n:
         src[idx]
@@ -49,24 +49,22 @@ pub fn eigh[T < Real](a: &Matrix[T]) -> Result[Eigh[T], LinalgError]:
                 t := v[r * n + i]
                 v[r * n + i] = v[r * n + k]
                 v[r * n + k] = t
-    .Ok(Eigh { values: d, vectors: Matrix::from_list(n, n, v) })
+    .Ok(Eigh { values: Array::vector(d), vectors: Array::from_list(v, [n, n]) })
 
 ## The eigenvalues of a symmetric matrix, ascending (NumPy's
 ## `eigvalsh`).
-pub fn eigvalsh[T < Real](a: &Matrix[T]) -> Result[List[T], LinalgError]:
+pub fn eigvalsh[T < Real](a: &Array[T]) -> Result[Array[T], LinalgError]:
     .Ok(eigh(a)?.values)
 
 ## The eigenvalues of a general real square matrix (NumPy's `eigvals`).
 ## Complex ones come in conjugate pairs, positive imaginary part first.
 ## The order is the algorithm's, as NumPy's is: sort to compare.
-pub fn eigvals[T < Real](a: &Matrix[T]) -> Result[List[Complex[T]], LinalgError]:
-    require("square"):
-        a.is_square()
-    n := a.rows()
+pub fn eigvals[T < Real](a: &Array[T]) -> Result[Array[Complex[T]], LinalgError]:
+    n := square(a)
     let mut h = a.to_list()
     balance(n, &mut h)
     hessenberg(n, &mut h)
-    hessenberg_eigenvalues(n, &mut h)
+    .Ok(Array::vector(hessenberg_eigenvalues(n, &mut h)?))
 
 # Householder reduction of the symmetric `v` to tridiagonal form, with
 # the transformation accumulated in `v` (EISPACK tred2).

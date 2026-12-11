@@ -34,7 +34,7 @@ fn magnitude(s: &Series[f64], t: f64) -> f64:
     p := vander(s.basis(), &[t], c.len() - 1)
     let sum = 0.0
     for k in 0..c.len():
-        sum += c[k].abs() * p.get(0, k).abs()
+        sum += c[k].abs() * p.get(&[0, k]).abs()
     sum.max(1.0)
 
 it_prop_with("a·b, a + b and −a evaluate pointwise", gen=two, cases=300, prop=fn!(

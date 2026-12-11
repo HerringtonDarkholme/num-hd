@@ -12,5 +12,5 @@ pub use self.gamma.{beta, binom, digamma, factorial, gamma, ln_beta, ln_gamma}
 pub use self.incomplete.{betainc, betaincc, gammainc, gammaincc}
 pub use self.inverse.{betainccinv, betaincinv, gammainccinv, gammaincinv}
 pub use self.loader.{bd0, ln_binom_raw, ln_pois_raw, stirlerr}
-pub use self.logistic.{expit, logit, logsumexp}
+pub use self.logistic.{expit, logit, logsumexp, logsumexp_axis}
 pub use self.normal.{log_ndtr, ndtr, ndtri}

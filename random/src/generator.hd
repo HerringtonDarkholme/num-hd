@@ -2,7 +2,8 @@
 ## NumPy's `numpy.random.Generator` algorithm for algorithm, so the same
 ## seed gives the same numbers.
 
-use dep.linalg.{LinalgError, Matrix, cholesky}
+use dep.linalg.{LinalgError, cholesky}
+use dep.ndarray.{Array}
 use std.cmp.{max, min}
 use std.contract.require
 use pkg.bits.{BitGenerator, Pcg64, mul_hi}
@@ -848,16 +849,17 @@ impl[B < BitGenerator] Generator[B]:
 
     ## A draw from the normal with this mean and covariance, through the
     ## Cholesky factor: `multivariate_normal(mean, cov,
-    ## method='cholesky')`. Fails when `cov` is not positive definite.
+    ## method='cholesky')`, `cov` an n × n array of two axes. Fails when
+    ## `cov` is not positive definite.
     pub fn multivariate_normal(
         &mut self,
         mean: &List[f64],
-        cov: &Matrix[f64],
+        cov: &Array[f64],
     ) -> Result[List[f64], LinalgError]:
         n := mean.len()
         require("cov is n×n for a mean of length n"):
-            cov.rows() == n && cov.cols() == n
-        l := cholesky(cov)?
+            cov.shape() == [n, n]
+        l := cholesky(cov)?.to_list()
         z := [for _ in 0..n => self.standard_normal()]
         .Ok([for i in 0..n => mean[i] + dot_row(&l, i, &z)])
 
@@ -1035,10 +1037,12 @@ fn stirling_tail(x: f64) -> f64:
     x2 := x * x
     (13860.0 - (462.0 - (132.0 - (99.0 - 140.0 / x2) / x2) / x2) / x2) / x / 166320.0
 
-fn dot_row(l: &Matrix[f64], i: usize, z: &List[f64]) -> f64:
+# Row `i` of the row-major n × n `l`, dotted with `z` (n = z.len()).
+fn dot_row(l: &List[f64], i: usize, z: &List[f64]) -> f64:
+    n := z.len()
     let s = 0.0
-    for j in 0..z.len():
-        s += z[j] * l.get(i, j)
+    for j in 0..n:
+        s += z[j] * l[i * n + j]
     s
 
 # The cumulative sum normalized by its last value, as NumPy's choice.
