@@ -25,7 +25,8 @@ Notes behind `interpolate.interp`. The question: can a port match
 
 Slopes are precomputed when `len(xp) <= len(x)`. The arithmetic is the
 same either way, so this changes speed only. A single `xp` is a step:
-`left`, `fp[0]` or `right`.
+`left`, `fp[0]` or `right`. That branch has no NaN test, so a NaN `x`
+gets `fp[0]` there, where every longer `xp` gives NaN.
 
 `xp` is not checked for being increasing. An unsorted `xp` gives
 meaningless results without an error, in NumPy and here.

@@ -1,7 +1,9 @@
 # Properties: chains of views agree with arrays built element by element
-# from an index mapping; broadcasting, reductions, joins and lane kernels
-# agree with direct loops. Elements are distinct integers, so a wrong
-# stride or offset changes the result.
+# from an index mapping; broadcasting, reductions, joins, lane kernels and
+# running sums agree with direct loops; the element-wise float functions
+# agree with the scalar functions on any view and keep their identities.
+# Elements are distinct integers, so a wrong stride or offset changes the
+# result.
 
 use pkg.{Array, arange, broadcast_shape, concatenate, stack}
 use std.testing.{Choices, it_prop_with}
@@ -45,7 +47,7 @@ fn op(c: &mut Choices, dims: &List[usize]) -> Op:
         _ => .Squeeze
 
 # The op as a view.
-fn view(a: &Array[i64], o: &Op) -> Array[i64]:
+fn view[T](a: &Array[T], o: &Op) -> Array[T]:
     match *o:
         .Transpose => a.transpose()
         .Permute(axes) => a.permute_axes(&axes)
@@ -292,4 +294,113 @@ it_prop_with("concatenate then slice gives the parts back", gen=viewed, cases=30
     stacked := stack(&[a, b], axis)
     assert(stacked.index_axis(axis, 0) == a)
     assert(stacked.index_axis(axis, 1) == b)
+)
+
+it_prop_with("cumsum and cumprod: the last lane value is the reduction; differences give the input", gen=viewed, cases=300, prop=fn!(
+    input: (List[usize], List[Op], usize),
+):
+    let (start, ops, axis) = input
+    a := apply_chain(&start, &ops)
+    flat := a.cumsum()
+    assert_equal(flat.shape(), [a.len()])
+    assert_equal(flat.to_list(), a.flatten().cumsum_axis(0).to_list())
+    if a.len() > 0:
+        assert_equal(flat.to_list()[a.len() - 1], a.sum())
+    if a.ndim() == 0:
+        return
+    n := a.shape()[axis]
+    running := a.cumsum_axis(axis)
+    assert_equal(running.shape(), a.shape())
+    if n == 0:
+        return
+    assert(running.index_axis(axis, n - 1) == a.sum_axis(axis))
+    assert(running.index_axis(axis, 0) == a.index_axis(axis, 0))
+    if n > 1:
+        assert(
+            running.slice_axis(axis, 1..n) - running.slice_axis(axis, 0..n - 1)
+            == a.slice_axis(axis, 1..n),
+        )
+    # Values in −1, 0, 1, so products never overflow.
+    small := a.map(fn(x: i64) -> i64: x % 3 - 1)
+    products := small.cumprod_axis(axis)
+    assert(products.index_axis(axis, n - 1) == small.product_axis(axis))
+    if small.len() > 0:
+        assert_equal(small.cumprod().to_list()[small.len() - 1], small.product())
+)
+
+# Distinct integers turned into floats, with NaN, ±inf and ±0 mixed in, on
+# a chain of views; and a clip range and a scale.
+fn floaty(c: &mut Choices) -> (List[usize], List[Op], f64, f64, f64):
+    let (start, ops) = chain(c)
+    lo := c.float(-5.0..=5.0)
+    (start, ops, lo, lo + c.float(0.0..=5.0), c.float(-40.0..=40.0))
+
+fn as_float(x: i64, scale: f64) -> f64:
+    match x % 11:
+        0 => 0.0 / 0.0
+        1 => 1.0 / 0.0
+        2 => -1.0 / 0.0
+        3 => -0.0
+        4 => 0.0
+        _ => f64(x) * scale / 7.0
+
+fn same(a: f64, b: f64) -> bool:
+    (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
+
+fn same_all(got: &Array[f64], want: &List[f64]) -> bool:
+    values := got.to_list()
+    if values.len() != want.len():
+        return false
+    for i in 0..want.len():
+        if !same(values[i], want[i]):
+            return false
+    true
+
+it_prop_with("float functions on any view equal the scalar functions and keep their identities", gen=floaty, cases=300, prop=fn!(
+    input: (List[usize], List[Op], f64, f64, f64),
+):
+    let (start, ops, lo, hi, scale) = input
+    let mut a = distinct(start).map(fn(x: i64) -> f64: as_float(x, scale))
+    for o in ops:
+        a = view(&a, &o)
+    xs := a.to_list()
+    assert(same_all(&a.sin(), &[for x in xs => x.sin()]))
+    assert(same_all(&a.cos(), &[for x in xs => x.cos()]))
+    assert(same_all(&a.exp(), &[for x in xs => x.exp()]))
+    assert(same_all(&a.log(), &[for x in xs => x.ln()]))
+    assert(same_all(&a.tanh(), &[for x in xs => x.tanh()]))
+    assert_equal(a.sin().shape(), a.shape())
+    abs := a.abs().to_list()
+    sign := a.sign().to_list()
+    clipped := a.clip(lo, hi).to_list()
+    rounded := a.round().to_list()
+    again := a.round().round().to_list()
+    for i in 0..xs.len():
+        x := xs[i]
+        if x.is_nan():
+            assert(
+                abs[i].is_nan() && sign[i].is_nan() && clipped[i].is_nan() && rounded[i].is_nan(),
+            )
+            continue
+        assert(!abs[i].is_sign_negative() && (abs[i] == x || abs[i] == -x), reason="abs($x)")
+        assert(
+            sign[i] * abs[i] == x && !(sign[i] == 0.0 && sign[i].is_sign_negative()),
+            reason="sign($x)",
+        )
+        assert(lo <= clipped[i] && clipped[i] <= hi, reason="clip($x, $lo, $hi)")
+        if lo <= x && x <= hi:
+            assert(clipped[i] == x)
+        assert(rounded[i] == x.floor() || rounded[i] == x.ceil(), reason="round($x)")
+        assert(!x.is_finite() || (rounded[i] - x).abs() <= 0.5, reason="round($x)")
+        assert(same(again[i], rounded[i]))
+        if x.is_finite() && x.abs() < 1.0e6:
+            s := x.sin()
+            co := x.cos()
+            assert((s * s + co * co - 1.0).abs() <= 4.0e-16, reason="sin² + cos² at $x")
+        if x > 0.0 && x.is_finite():
+            assert(
+                (x.ln().exp() - x).abs() <= x * (x.ln().abs() + 2.0) * 2.3e-16,
+                reason="exp(log $x)",
+            )
+        assert(same((-x).tanh(), -x.tanh()), reason="tanh is odd at $x")
 )

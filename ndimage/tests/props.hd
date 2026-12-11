@@ -1,0 +1,176 @@
+# Properties: `label` equals a flood fill run in row-major order, which
+# numbers components by their first element as SciPy does; full
+# connectivity merges cross components and never splits them. The
+# measurements equal direct loops (integer values, so every sum is exact),
+# a single label equals a one-label list, and spreading the labels apart
+# (the map path instead of the dense table) changes nothing.
+
+use dep.ndarray.{Array}
+use pkg.{Regions, count, generate_binary_structure, label, maximum, mean, minimum, sum}
+use std.testing.{Choices, it_prop_with}
+
+fn stream(seed: u64, n: usize) -> List[f64]:
+    let s = seed
+    let mut out: List[f64] = []
+    for _ in 0..n:
+        s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        out.push(f64(s >> 11) / 9007199254740992.0)
+    out
+
+fn product(dims: &List[usize]) -> usize:
+    let n: usize = 1
+    for d in dims:
+        n *= d
+    n
+
+# A mask of rank 1 to 4 with a random density, and a connectivity.
+fn masks(c: &mut Choices) -> (List[usize], List[bool], usize):
+    rank := c.int(1usize..=4)
+    dims := [for _ in 0..rank => c.int(1usize..=[30usize, 10, 6, 4][rank - 1])]
+    density := c.float(0.1..=0.8)
+    u := stream(u64(c.int(0..=1000000)), product(&dims))
+    (dims, [for v in u => v < density], c.int(1usize..=rank))
+
+fn coords(flat: usize, dims: &List[usize]) -> List[i64]:
+    let mut at = [for _ in dims => 0i64]
+    let rest = flat
+    let k = dims.len()
+    while k > 0:
+        k -= 1
+        at[k] = i64(rest % dims[k])
+        rest /= dims[k]
+    at
+
+fn flat_of(at: &List[i64], dims: &List[usize]) -> usize:
+    let f: usize = 0
+    for k in 0..dims.len():
+        f = f * dims[k] + usize(at[k])
+    f
+
+# Breadth-first flood fill from each unlabelled true element in row-major
+# order; neighbours differ by at most 1 in each coordinate and in at most
+# `connectivity` coordinates.
+fn flood(dims: &List[usize], mask: &List[bool], connectivity: usize) -> (List[i32], usize):
+    rank := dims.len()
+    let mut deltas: List[List[i64]] = []
+    for code in 0..product(&[for _ in 0..rank => 3usize]):
+        d := [for v in coords(code, &[for _ in 0..rank => 3usize]) => v - 1]
+        moved := d.iter().filter(fn(v: &i64) -> bool: *v != 0).count()
+        if moved > 0 && moved <= connectivity:
+            deltas.push(d)
+    let mut out = [for _ in mask => 0i32]
+    let n: usize = 0
+    for start in 0..mask.len():
+        if mask[start] && out[start] == 0:
+            n += 1
+            out[start] = i32(n)
+            let mut queue = [start]
+            let head: usize = 0
+            while head < queue.len():
+                at := coords(queue[head], dims)
+                head += 1
+                for d in &deltas:
+                    next := [for k in 0..rank => at[k] + d[k]]
+                    let ok = true
+                    for k in 0..rank:
+                        if next[k] < 0 || next[k] >= i64(dims[k]):
+                            ok = false
+                    if ok:
+                        f := flat_of(&next, dims)
+                        if mask[f] && out[f] == 0:
+                            out[f] = i32(n)
+                            queue.push(f)
+    (out, n)
+
+it_prop_with("label equals a row-major flood fill; full connectivity only merges", gen=masks, cases=300, prop=fn!(
+    input: (List[usize], List[bool], usize),
+):
+    let (dims, mask, connectivity) = input
+    image := Array::from_list(mask, dims)
+    structure := generate_binary_structure(dims.len(), connectivity)
+    let (got, n) = label(&image, structure=.Some(structure))
+    let (want, m) = flood(&dims, &mask, connectivity)
+    assert(n == m, reason="$n components, flood fill finds $m")
+    assert(got.to_list() == want, reason="labels differ from the flood fill")
+    let (cross, nc) = label(&image)
+    let (full, nf) = label(
+        &image,
+        structure=.Some(generate_binary_structure(dims.len(), dims.len())),
+    )
+    assert(nf <= n && n <= nc)
+    # Each cross component lies inside one full component.
+    let mut owner = [for _ in 0..nc + 1 => 0i32]
+    c := cross.to_list()
+    f := full.to_list()
+    for i in 0..c.len():
+        if c[i] > 0:
+            k := usize(c[i])
+            assert(owner[k] == 0 || owner[k] == f[i])
+            owner[k] = f[i]
+)
+
+# Integer values in −20..20 and labels in −2..5 over a random shape.
+fn regions(c: &mut Choices) -> (List[usize], List[f64], List[i32]):
+    rank := c.int(1usize..=3)
+    dims := [for _ in 0..rank => c.int(1usize..=8)]
+    n := product(&dims)
+    u := stream(u64(c.int(0..=1000000)), 2 * n)
+    (
+        dims,
+        [for k in 0..n => f64(i64(u[k] * 41.0) - 20)],
+        [for k in 0..n => i32(u[n + k] * 8.0) - 2],
+    )
+
+fn spread(l: i32) -> i32:
+    l * 100003 - 7
+
+it_prop_with("measurements equal direct loops for any index", gen=regions, cases=300, prop=fn!(
+    input: (List[usize], List[f64], List[i32]),
+):
+    let (dims, xs, ls) = input
+    values := Array::from_list(xs, dims)
+    labels := Array::from_list(ls, dims)
+    wanted := [-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 1, -2]
+    let index: Regions = .Labels(wanted)
+    counts := count(&values, &labels, &index)
+    sums := sum(&values, &labels, &index)
+    means := mean(&values, &labels, &index)
+    mins := minimum(&values, &labels, &index)
+    maxs := maximum(&values, &labels, &index)
+    let all_count: usize = 0
+    let all_sum = 0.0
+    for j in 0..wanted.len():
+        l := wanted[j]
+        let n: usize = 0
+        let s = 0.0
+        let lo = 0.0
+        let hi = 0.0
+        for i in 0..xs.len():
+            if ls[i] == l:
+                if n == 0 || xs[i] < lo:
+                    lo = xs[i]
+                if n == 0 || xs[i] > hi:
+                    hi = xs[i]
+                n += 1
+                s += xs[i]
+        assert(counts[j] == n && sums[j] == s && mins[j] == lo && maxs[j] == hi, reason="label $l")
+        if n == 0:
+            assert(means[j].is_nan())
+        else:
+            assert(means[j] == s / f64(n))
+            let one: Regions = .Label(l)
+            assert(count(&values, &labels, &one) == [n] && sum(&values, &labels, &one) == [s])
+            assert(mean(&values, &labels, &one) == [means[j]])
+            assert(
+                minimum(&values, &labels, &one) == [lo] && maximum(&values, &labels, &one) == [hi],
+            )
+        if l > 0 && j < 9:
+            all_count += n
+            all_sum += s
+    assert(count(&values, &labels) == [all_count] && sum(&values, &labels) == [all_sum])
+    # Labels a hundred thousand apart take the map path; the numbers stay.
+    far := Array::from_list([for l in ls => spread(l)], dims)
+    let far_index: Regions = .Labels([for l in wanted => spread(l)])
+    assert(count(&values, &far, &far_index) == counts && sum(&values, &far, &far_index) == sums)
+    assert(minimum(&values, &far, &far_index) == mins && maximum(&values, &far, &far_index) == maxs)
+)

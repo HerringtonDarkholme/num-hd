@@ -248,7 +248,10 @@ zeros, ones, arange, linspace, eye, concatenate, stack, broadcast_shape
     `round` uses NumPy's arithmetic, so `round(1.005, 2)` is 1.0.
     `clip` uses NumPy's NaN-aware `maximum`/`minimum`, so a NaN bound
     gives NaN and `lo > hi` gives `hi`. `cumsum` adds one element at a
-    time, as NumPy does.
+    time, as NumPy does. Property tests run all of these on random chains
+    of views. They check that the last running value is the reduction,
+    that differences give the input back, and that each float function
+    equals the scalar function element by element.
   - `sin`, `cos`, `exp`, `log` and `tanh` can't equal NumPy's bits
     everywhere, because NumPy takes them from the platform's libm. hd
     matches NumPy wherever the result is NaN, infinite or zero. Elsewhere
@@ -752,7 +755,12 @@ remainder(a, b)                    NumPy's floor modulo, used by period
   right end when the result is NaN, and the same `period` setup. So
   clamping, `left`/`right`, repeated `xp` (the last `fp` wins), and
   infinite `xp` or `fp` give NumPy's bits. 58 fixture cases (8,455
-  results) check them bit for bit.
+  results) check them bit for bit. Property tests check that `interp`
+  gives `fp` at each `xp` (the last at a repeat), clamps outside, stays
+  between neighbouring `fp` inside, and gives each point the same answer
+  alone as in a list. With integer data they also check that `period`
+  repeats exactly. One quirk is kept: with a single `xp`, a NaN `x`
+  gives `fp[0]`, as in NumPy.
 - **The bits are arm64 NumPy's.** NumPy's arm64 wheels fuse the final
   `slope·(x − xp) + fp` into one `fma`; the x86-64 wheels don't, and
   differ from arm64 in about 15% of results, by 1 ulp. hd uses
@@ -783,7 +791,10 @@ count, sum, mean, minimum, maximum(input: &Array[f64], labels: &Array[i32],
   out. `structure` must be 3 wide along each axis and symmetric, as in
   SciPy. Union-find keeps each component's first element as its root.
   157 fixture cases check the labels: ranks 1 to 4, every connectivity,
-  other structures, and empty arrays.
+  other structures, and empty arrays. A property test compares `label`
+  with a flood fill run in row-major order on random masks at random
+  connectivity. Another compares the measurements with direct loops,
+  including labels spread far apart, which take the map path.
 - **`index` changes the arithmetic, as in SciPy.** A list of labels sums
   one element at a time from +0 (SciPy's `bincount`). A single label or
   `.All` sums pairwise (NumPy's `sum`). An absent label gives 0 for

@@ -1,0 +1,124 @@
+# Properties of `interp` on random increasing `xp` with repeats: it gives
+# `fp` at every `xp` (the last at a repeat), clamps outside, stays between
+# the neighbouring `fp` inside, gives every point the answer it gives
+# alone (the search's guess never changes a result), and repeats exactly
+# with `period`.
+
+use pkg.{interp}
+use std.testing.{Choices, it_prop_with}
+
+# A seed expanded into floats, so long inputs need few draws.
+fn stream(seed: u64, n: usize) -> List[f64]:
+    let s = seed
+    let mut out: List[f64] = []
+    for _ in 0..n:
+        s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        out.push(f64(s >> 11) / 9007199254740992.0)
+    out
+
+# xp: increasing integers and halves with repeated points; fp: values in
+# −50..50; queries inside, outside and on the points.
+fn data(c: &mut Choices) -> (List[f64], List[f64], List[f64]):
+    n := c.int(1usize..=40)
+    u := stream(u64(c.int(0..=1000000)), 3 * n + 60)
+    let mut xp = [f64(c.int(-20..=20))]
+    for k in 1..n:
+        step := if u[k] < 0.3: 0.0 else if u[k] < 0.6: 0.5 else: f64(c.int(1..=3))
+        xp.push(xp[k - 1] + step)
+    fp := [for k in 0..n => u[n + k] * 100.0 - 50.0]
+    span := xp[n - 1] - xp[0] + 2.0
+    xs := [for k in 0..60 => xp[0] - 1.0 + u[2 * n + k] * (span + 0.0)]
+    (xp, fp, xs)
+
+# The index of the last `xp` equal to `x`.
+fn last_at(xp: &List[f64], x: f64) -> usize:
+    let j = 0
+    for k in 0..xp.len():
+        if xp[k] == x:
+            j = k
+    j
+
+it_prop_with("interp gives fp at each xp, the last one at repeats", gen=data, cases=300, prop=fn!(
+    input: (List[f64], List[f64], List[f64]),
+):
+    let (xp, fp, _) = input
+    got := interp(&xp, &xp, &fp)
+    for k in 0..xp.len():
+        assert(got[k].to_bits() == fp[last_at(&xp, xp[k])].to_bits(), reason="at xp[$k] = ${xp[k]}")
+)
+
+it_prop_with("interp clamps outside, stays between neighbours inside, answers each point as alone", gen=data, cases=300, prop=fn!(
+    input: (List[f64], List[f64], List[f64]),
+):
+    let (xp, fp, xs) = input
+    n := xp.len()
+    let mut queries = xs
+    queries.push(0.0 / 0.0)
+    queries.push(xp[0] - 1.0e9)
+    queries.push(xp[n - 1] + 1.0e9)
+    got := interp(&queries, &xp, &fp)
+    clamped := interp(&queries, &xp, &fp, left=.Some(-111.0), right=.Some(222.0))
+    for i in 0..queries.len():
+        x := queries[i]
+        y := got[i]
+        alone := interp(&[x], &xp, &fp)[0]
+        assert(
+            (y.is_nan() && alone.is_nan()) || y.to_bits() == alone.to_bits(),
+            reason="$x: $y in a list, $alone alone",
+        )
+        if x.is_nan():
+            # NumPy's one-point branch has no NaN test: NaN is neither below
+            # nor above, so it gets fp[0].
+            if n == 1:
+                assert(y == fp[0] && clamped[i] == fp[0])
+            else:
+                assert(y.is_nan() && clamped[i].is_nan())
+        else if x < xp[0]:
+            assert(y == fp[0] && clamped[i] == -111.0, reason="below at $x")
+        else if x > xp[n - 1]:
+            assert(y == fp[n - 1] && clamped[i] == 222.0, reason="above at $x")
+        else:
+            assert(
+                clamped[i].to_bits() == y.to_bits(),
+                reason="left and right change nothing inside",
+            )
+            let j = 0
+            while j + 1 < n && xp[j + 1] <= x:
+                j += 1
+            if xp[j] == x:
+                assert(y == fp[j])
+            else:
+                lo := fp[j].min(fp[j + 1])
+                hi := fp[j].max(fp[j + 1])
+                tol := 1.0e-13 * (lo.abs() + hi.abs())
+                assert(
+                    lo - tol <= y && y <= hi + tol,
+                    reason="$x between xp[$j] and xp[${j + 1}]: $y not in $lo..$hi",
+                )
+)
+
+# Integer points and period, so x + k·period wraps to x exactly.
+fn periodic(c: &mut Choices) -> (List[f64], List[f64], f64, List[f64], f64):
+    n := c.int(1usize..=12)
+    period := f64(c.int(2..=400))
+    u := stream(u64(c.int(0..=1000000)), 2 * n + 30)
+    xp := [for k in 0..n => f64(i64(u[k] * 2000.0) - 1000)]
+    fp := [for k in 0..n => u[n + k] * 10.0 - 5.0]
+    xs := [for k in 0..30 => f64(i64(u[2 * n + k] * 1000.0) - 500)]
+    turns := f64(c.int(-5..=5))
+    (xp, fp, period, xs, turns)
+
+it_prop_with("interp with period repeats exactly and ignores left and right", gen=periodic, cases=300, prop=fn!(
+    input: (List[f64], List[f64], f64, List[f64], f64),
+):
+    let (xp, fp, period, xs, turns) = input
+    base := interp(&xs, &xp, &fp, period=.Some(period))
+    shifted := interp(&[for x in &xs => *x + turns * period], &xp, &fp, period=.Some(-period))
+    ends := interp(&xs, &xp, &fp, left=.Some(1.0e9), right=.Some(-1.0e9), period=.Some(period))
+    for i in 0..xs.len():
+        assert(
+            base[i].to_bits() == shifted[i].to_bits(),
+            reason="${xs[i]} and ${xs[i] + turns * period}",
+        )
+        assert(base[i].to_bits() == ends[i].to_bits())
+)

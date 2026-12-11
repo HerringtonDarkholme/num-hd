@@ -15,7 +15,8 @@ LIKELY_IN_CACHE := 8usize
 ## checked, and an unsorted `xp` gives meaningless results. Below `xp[0]`
 ## the value is `left` (default `fp[0]`); above the last point it is
 ## `right` (default the last `fp`). At a repeated `xp` the last of its
-## `fp` wins. A NaN `x` gives NaN.
+## `fp` wins. A NaN `x` gives NaN, except with a single point, where
+## NumPy (and so this) gives `fp[0]`.
 ##
 ## With `period`, `x` and `xp` are taken modulo `|period|` (NumPy's
 ## floor modulo), `xp` is sorted, and one point is added at each end so
