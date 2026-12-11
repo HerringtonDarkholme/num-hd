@@ -1190,7 +1190,13 @@ What this says:
   ([hd-lang#3020](https://github.com/HerringtonDarkholme/hd-lang/issues/3020)),
   and wasm SIMD has two lanes. Reductions are 2–5x slower. In code that
   calls NumPy from Python per small array, hd wins, as the 64-element row
-  shows.
+  shows. Small arrays pay a fixed cost per call instead: every `Array`
+  carries its shape and strides as lists, and each small list costs
+  about 15 ns to allocate, even one that never escapes
+  ([hd-lang#3053](https://github.com/HerringtonDarkholme/hd-lang/issues/3053)).
+  Against the earlier list-based code, that made a 4 × 4 `solve`
+  194 → 419 ns and an 8-point FFT 0.8 → 1.5 µs; from about 1000
+  elements up the two are level.
 - **linalg:** hd runs about 0.8 ns per multiply-add, the same generic or
   hand-written for f64. That is 4–6x behind LAPACK on the iterative
   eigenvalue codes and 15–125x behind on the BLAS-3-shaped ones (matmul,
