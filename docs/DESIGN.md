@@ -47,7 +47,7 @@ package.
 | Algorithms | `spatial` | KD-tree, distances, rotations, hulls, Delaunay | `scipy.spatial` | not started |
 | Algorithms | `sparse` | sparse matrices, iterative solvers, graph algorithms | `scipy.sparse` | not started |
 | Algorithms | `cluster` | k-means, hierarchical clustering | `scipy.cluster` | not started |
-| Data | `frame` | typed columns with missing values, `DataFrame`, select/filter/sort/group-by/join/pivot, rolling windows, CSV and JSON at the edge | pandas, designed after Polars | not started |
+| Data | `frame` | typed columns with missing values, `DataFrame`, select/filter/sort/group-by/join/pivot, rolling windows, CSV and JSON at the edge | pandas, designed after Polars | done |
 
 The tier rule: a foundation package depends on nothing or only on other
 foundation packages, and many packages use it. An algorithm package builds on
@@ -100,8 +100,8 @@ pandas' own regrets, and what `frame` does instead:
 | years of "view or copy?" warnings until copy-on-write became the default in pandas 3.0 | hd values already copy on write: a selection is never a view that writes back |
 | eager evaluation only | eager first; a lazy query plan, as Polars has, only if measurements call for it |
 
-`@derive` can map a struct of rows to columns and back, which gives typed
-access that pandas can't: `frame.rows::[Trade]()`.
+`@derive` could map a struct of rows to columns and back, which would give
+typed access that pandas can't: `frame.rows::[Trade]()`. Not built yet.
 
 ### Other repositories
 
@@ -598,6 +598,124 @@ skewtest, kurtosistest, normaltest
   Anderson–Darling, `fit`, `nan_policy`, multivariate distributions,
   axis arguments (statistics take 1-d lists), weighted statistics,
   bootstrap and general permutation tests.
+
+### `frame`: what was built
+
+Research: [research/frame.md](research/frame.md).
+
+```
+Column[T]   values + validity flags; get, present, take, filter, slice,
+            append, gather (−1 = missing), map, zip_with, shift,
+            fill_null/forward/backward, sort, arg_sort, ranks, unique,
+            n_unique, equals; sum, mean, median, quantile, var, std, min,
+            max, count, first, last; rolling_{sum,mean,min,max,var,std},
+            cum_{sum,min,max}, diff
+Element     i64, f64, string, bool    Numeric: i64, f64
+Series      a name and Data (Int | Float | Str | Bool)
+DataFrame   new, column, get::[T], with_column, select, drop, rename,
+            filter, take, gather, slice, head, tail, sort (multi-key),
+            unique, vstack, hstack, equals, group_by, join, pivot,
+            unpivot, to_csv, to_json, to_table (and Display)
+GroupBy     agg([Agg::sum("v"), Agg::mean("v").alias("m"), Agg::len(), ...])
+Agg         sum mean median min max std var count len first last
+            n_unique null_count
+JoinHow     Inner Left Full Semi Anti; nulls_equal, coalesce, suffix
+read_csv, write_csv, read_json, write_json, format_float
+```
+
+Decisions:
+
+- **Missing is a flag, not a value.** A `Column[i64]` with gaps stays
+  `i64`. NaN is an ordinary float that sorts above every number, and
+  −0 equals 0 in sorting, grouping and `unique`. Both follow Polars.
+- **Four element types behind one enum.** `Data` is a plain enum, so
+  every column operation is a `match` with no `*dyn`. Typed code gets
+  its column back with `df.get::[f64]("x")`, which checks the type.
+  Integer literals default to `i32`, so a literal column is written
+  `Column::new([1i64, 2])`.
+- **Polars' semantics, as measured.** Reductions skip missing values;
+  sums of nothing are 0, other reductions of nothing are missing.
+  `max` passes over NaN, while `median` counts it as the largest value.
+  Rolling windows need `min_samples` present values. Sorts put missing
+  values first unless `nulls_last`.
+- **Orders are promises.** Sorts are stable. Groups, `unique`, pivot
+  rows and pivot columns come in order of first appearance. Joins
+  follow the left frame, then each row's matches in right order. In
+  Polars these orders need `maintain_order`; here they're always on.
+- **One factorizer.** Group-by, joins, `unique` and `pivot` all turn key
+  columns into dense codes in order of first appearance. Codes come
+  from a hash map per column, and are combined pairwise across columns.
+  Joins bucket the right frame's rows by code with a counting sort.
+- **Sorting** uses integer keys for numbers and booleans. A float's bits
+  are flipped into an order-preserving integer, and columns longer than
+  512 rows go through a stable 16-bit radix sort. Text sorts by
+  comparison.
+- **Text at the edge, no effects.** CSV and JSON read from and write to
+  strings; the caller does the file I/O. CSV types are inferred from
+  every field, not the first 100 rows as in Polars. Floats are written
+  as Polars writes them: the shortest round-trip digits, with an
+  exponent outside 1e-5 ≤ |x| < 1e16.
+- **Eager only.** There's no lazy query plan or expression language.
+  Columns are combined with `map` and `zip_with` on typed columns.
+
+Accuracy: every operation is checked against Polars 2.2.0
+(reference/frame_fixtures.py):
+- 81 whole-column reductions;
+- 8 sorts and 6 group-bys of 26 reductions;
+- 24 joins (single and double keys, every `how`, `nulls_equal` and
+  `coalesce`);
+- 21 pivots and 3 unpivots;
+- 72 window results;
+- `unique`, CSV reading and writing, JSON reading and writing;
+- float text for 32 boundary values.
+
+Names, types and missing values must match exactly, floats to 1e-12.
+The test frames include missing values, NaN, ±∞, −0, duplicate keys,
+quotes, separators and line breaks in text. Property tests check:
+- sorts are stable permutations;
+- inner and left joins equal a nested loop;
+- group counts and sums equal per-key loops;
+- radix and comparison sorts agree on 513–3000 rows with extreme keys;
+- CSV and JSON read back what they write.
+
+All 18 mutations tried were caught. Two of them were only caught after
+adding fixtures for a leading NaN in running extremes and for `+3` in
+CSV inference.
+
+Speed (ms, hd release on one thread vs Polars 2.2.0 on 14 cores; 1M
+rows):
+
+| Benchmark | hd | Polars |
+|---|---|---|
+| group-by int key, sum + mean | 13.8 | 6.4 |
+| group-by text key, sum | 17.0 | 8.3 |
+| sort by f64 | 65 | 21 |
+| inner join with 1k-row table | 29 | 3.3 |
+| filter | 18.8 | 0.8 |
+| write CSV (2 columns) | 113 | 11.5 |
+| read CSV (2 columns) | 237 | 17 |
+
+The first versions of sort, write_csv and read_csv took 520, 436 and
+802 ms. They sorted through rank lists with comparison closures,
+formatted cell by cell, and parsed text as a list of characters.
+
+hd problems found while building it:
+- `hd fmt` turned a keyword-argument closure into code that no longer
+  parses ([hd-lang#3032](https://github.com/HerringtonDarkholme/hd-lang/issues/3032)).
+- Release builds crashed the compiler on closures in two match arms of
+  a generic method
+  ([hd-lang#3033](https://github.com/HerringtonDarkholme/hd-lang/issues/3033)).
+  The sort helpers are free functions as a workaround.
+
+Not built:
+- dates and times, categoricals, nested types (lists, structs);
+- lazy queries;
+- cross and as-of joins;
+- window functions over groups (`over`);
+- string functions beyond `map`;
+- Parquet and Arrow IPC;
+- `@derive` row mapping;
+- multithreading.
 
 ## Principles
 

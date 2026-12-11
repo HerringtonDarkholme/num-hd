@@ -1,0 +1,382 @@
+## `DataFrame`: named columns of one height, with no row index; and
+## `GroupBy`, its rows split by key.
+
+use pkg.agg.{Agg, AggOp, aggregate}
+use pkg.csv.{write_csv}
+use pkg.join.{JoinHow, join_frames}
+use pkg.json.{write_json}
+use pkg.reshape.{pivot_frame, unpivot_frame}
+use pkg.column.{Column, first_rows}
+use pkg.series.{Dtype, Element, Series, same_dtype, sort_order}
+use std.cmp.{max, min}
+use std.contract.require
+use std.text.{StringBuilder}
+
+## Columns of equal height with distinct names.
+pub struct DataFrame:
+    columns: List[Series]
+
+impl DataFrame:
+    ## A frame of `columns`, which must have one height and distinct names.
+    pub fn new(columns: List[Series]) -> DataFrame:
+        for i in 0..columns.len():
+            require(
+                "column `${columns[i].name()}` has ${columns[i].len()} rows, and `${columns[0].name()}` has ${columns[0].len()}",
+            ):
+                columns[i].len() == columns[0].len()
+            for j in 0..i:
+                require("two columns are named `${columns[i].name()}`"):
+                    columns[j].name() != columns[i].name()
+        DataFrame { columns }
+
+    ## A frame with no columns.
+    pub fn empty() -> DataFrame:
+        DataFrame { columns: [] }
+
+    pub fn height(&self) -> usize:
+        if self.columns.is_empty(): 0 else: self.columns[0].len()
+
+    pub fn width(&self) -> usize:
+        self.columns.len()
+
+    ## (height, width).
+    pub fn shape(&self) -> (usize, usize):
+        (self.height(), self.width())
+
+    pub fn names(&self) -> List[string]:
+        [for c in self.columns => c.name()]
+
+    pub fn dtypes(&self) -> List[Dtype]:
+        [for c in self.columns => c.dtype()]
+
+    pub fn columns(&self) -> List[Series]:
+        self.columns
+
+    pub fn has_column(&self, name: string) -> bool:
+        self.index_of(name).is_some()
+
+    fn index_of(&self, name: string) -> usize?:
+        for i in 0..self.columns.len():
+            if self.columns[i].name() == name:
+                return .Some(i)
+        .None
+
+    ## The column named `name`, which must exist.
+    pub fn column(&self, name: string) -> Series:
+        match self.index_of(name):
+            .Some(i) => self.columns[i]
+            .None =>
+                require("no column named `$name`; the columns are ${debug(self.names())}"):
+                    false
+                self.columns[0]
+
+    ## The column named `name` as a typed column, which must hold `T`.
+    pub fn get[T < Element](&self, name: string) -> Column[T]:
+        self.column(name).column::[T]()
+
+    ## The frame with `series` added, or replacing the column of its name.
+    pub fn with_column(&self, series: Series) -> DataFrame:
+        if !self.columns.is_empty():
+            require(
+                "`${series.name()}` has ${series.len()} rows, and the frame has ${self.height()}",
+            ):
+                series.len() == self.height()
+        let mut columns = self.columns
+        match self.index_of(series.name()):
+            .Some(i) => columns[i] = series
+            .None => columns.push(series)
+        DataFrame { columns }
+
+    ## The columns named in `names`, in that order.
+    pub fn select(&self, names: List[string]) -> DataFrame:
+        DataFrame::new([for n in names => self.column(n)])
+
+    ## The frame without the columns named in `names`.
+    pub fn drop(&self, names: List[string]) -> DataFrame:
+        for n in names:
+            _ := self.column(n)
+        DataFrame { columns: [for c in self.columns if !names.contains(&c.name()) => c] }
+
+    ## The frame with column `old` renamed `new`.
+    pub fn rename(&self, old: string, new: string) -> DataFrame:
+        i := self.index_of(old)
+        require("no column named `$old`"):
+            i.is_some()
+        DataFrame::new([for c in self.columns => if c.name() == old: c.rename(new) else: c])
+
+    ## The rows where `mask` is true (a missing mask value drops the row).
+    pub fn filter(&self, mask: &Column[bool]) -> DataFrame:
+        DataFrame { columns: [for c in self.columns => c.filter(mask)] }
+
+    ## The rows at `rows`, in that order.
+    pub fn take(&self, rows: &List[usize]) -> DataFrame:
+        DataFrame { columns: [for c in self.columns => c.take(rows)] }
+
+    ## Rows by index, where −1 gives a row of missing values.
+    pub fn gather(&self, rows: &List[i64]) -> DataFrame:
+        DataFrame { columns: [for c in self.columns => c.gather(rows)] }
+
+    ## `len` rows from `offset`, clipped to the frame.
+    pub fn slice(&self, offset: usize, len: usize) -> DataFrame:
+        DataFrame { columns: [for c in self.columns => c.slice(offset, len)] }
+
+    pub fn head(&self, n: usize = 5) -> DataFrame:
+        self.slice(0, n)
+
+    pub fn tail(&self, n: usize = 5) -> DataFrame:
+        self.slice(self.height() - min(n, self.height()), n)
+
+    ## The rows sorted by the columns `by`, compared in turn, each
+    ## ascending unless its `descending` flag is set (one flag applies to
+    ## all). Stable; NaN sorts above every number; missing values come
+    ## first unless `nulls_last`.
+    pub fn sort(
+        &self,
+        by: List[string],
+        descending: List[bool] = [],
+        nulls_last: bool = false,
+    ) -> DataFrame:
+        require("one descending flag per column, one for all, or none"):
+            descending.len() <= 1 || descending.len() == by.len()
+        flags := [for k in 0..by.len() => if descending.is_empty():
+            false
+        else if descending.len() == 1:
+            descending[0]
+        else:
+            descending[k]]
+        if by.len() == 1:
+            return self.take(&self.column(by[0]).arg_sort(flags[0], nulls_last))
+        ranks := [for n in by => self.column(n).ranks()]
+        self.take(&sort_order(&ranks, &flags, nulls_last))
+
+    ## Dense codes for the rows' values in the columns `names`, in order
+    ## of first appearance, a missing value counting as a value; and the
+    ## number of codes.
+    pub fn row_codes(&self, names: &List[string]) -> (List[i64], usize):
+        if names.is_empty():
+            return ([for _ in 0..self.height() => 0], if self.height() == 0: 0 else: 1)
+        let (codes, count) = self.column(names[0]).codes()
+        for k in 1..names.len():
+            let (next, n) = self.column(names[k]).codes()
+            let (c, m) = combine_codes(&codes, count, &next, n)
+            codes = c
+            count = m
+        (codes, count)
+
+    ## The first row of each distinct combination of the columns `subset`
+    ## (all columns when empty), in order.
+    pub fn unique(&self, subset: List[string] = []) -> DataFrame:
+        names := if subset.is_empty(): self.names() else: subset
+        let (codes, count) = self.row_codes(&names)
+        self.take(&first_rows(&codes, count))
+
+    ## This frame's rows followed by `other`'s; the columns must match in
+    ## name and dtype.
+    pub fn vstack(&self, other: &DataFrame) -> DataFrame:
+        require("the frames have the columns ${debug(self.names())} and ${debug(other.names())}"):
+            self.names() == other.names()
+        DataFrame {
+            columns: [for i in 0..self.width() => self.columns[i].append(&other.columns[i])],
+        }
+
+    ## This frame's columns followed by `other`'s.
+    pub fn hstack(&self, other: &DataFrame) -> DataFrame:
+        let mut columns = self.columns
+        for c in other.columns:
+            columns.push(c)
+        DataFrame::new(columns)
+
+    ## Whether the frames have the same column names, dtypes and rows.
+    pub fn equals(&self, other: &DataFrame) -> bool:
+        if self.names() != other.names():
+            return false
+        for i in 0..self.width():
+            if !self.columns[i].equals(&other.columns[i]):
+                return false
+        true
+
+    ## The rows grouped by their values in the columns `keys`, groups in
+    ## order of first appearance; a missing key is a key of its own.
+    pub fn group_by(&self, keys: List[string]) -> GroupBy:
+        let (codes, count) = self.row_codes(&keys)
+        GroupBy { frame: *self, keys, codes, count }
+
+    ## This frame joined with `right` on the key columns `on`. Missing keys
+    ## match nothing unless `nulls_equal`. Rows follow this frame, and each
+    ## row's matches follow `right`; a full join then adds the unmatched
+    ## right rows. The output has this frame's columns, then `right`'s
+    ## other columns, a name already taken getting `suffix`. A full join
+    ## keeps both sides' keys (the right's with `suffix`) unless
+    ## `coalesce` merges them; semi and anti joins keep this frame's
+    ## columns only.
+    pub fn join(
+        &self,
+        right: &DataFrame,
+        on: List[string],
+        how: JoinHow = JoinHow.Inner,
+        nulls_equal: bool = false,
+        coalesce: bool = false,
+        suffix: string = "_right",
+    ) -> DataFrame:
+        join_frames(self, right, &on, how, nulls_equal, coalesce, suffix)
+
+    ## Long to wide: a row per distinct `index`, a column per distinct
+    ## `on` value (named by its text), each cell `op` of the `values` in
+    ## its rows; see `pivot_frame`.
+    pub fn pivot(
+        &self,
+        on: string,
+        index: List[string],
+        values: string,
+        op: AggOp = AggOp.First,
+    ) -> DataFrame:
+        pivot_frame(self, on, &index, values, op)
+
+    ## Wide to long (pandas' `melt`): the `on` columns stacked into
+    ## `variable` and `value`; see `unpivot_frame`.
+    pub fn unpivot(&self, index: List[string], on: List[string] = []) -> DataFrame:
+        unpivot_frame(self, &index, &on)
+
+    ## The frame as CSV text; see `write_csv`.
+    pub fn to_csv(&self, separator: char = ',') -> string:
+        write_csv(self, separator)
+
+    ## The frame as a JSON array of row objects; see `write_json`.
+    pub fn to_json(&self) -> string:
+        write_json(self)
+
+    ## The frame as a table, Polars' layout: the shape, then a box with the
+    ## names, dtypes and rows, the middle elided past `max_rows`.
+    pub fn to_table(&self, max_rows: usize = 10) -> string:
+        h := self.height()
+        rows := if h <= max_rows: [for i in 0..h => i64(i)] else: elided(h, max_rows)
+        let mut cells: List[List[string]] = []
+        for c in self.columns:
+            cells.push([for r in rows => if r < 0: "…" else: c.text(usize(r)).unwrap_or("null")])
+        widths := [for k in 0..self.width() => column_width(&self.columns[k], &cells[k])]
+        let out = "shape: (${self.height()}, ${self.width()})\n"
+        out += rule("┌", "┬", "┐", "─", &widths)
+        out += line(&[for c in self.columns => c.name()], &widths)
+        out += line(&[for _ in self.columns => "---"], &widths)
+        out += line(&[for c in self.columns => c.dtype().name()], &widths)
+        out += rule("╞", "╪", "╡", "═", &widths)
+        for i in 0..rows.len():
+            out += line(&[for k in 0..self.width() => cells[k][i]], &widths)
+        out + rule("└", "┴", "┘", "─", &widths).trim_end_matches("\n")
+
+impl Display for DataFrame:
+    ## The frame as `to_table` shows it.
+    fn to_string(&self) -> string:
+        self.to_table()
+
+    fn write(&self, out: &mut StringBuilder) -> void:
+        out.push(self.to_table())
+
+## The rows of a frame split into groups.
+pub struct GroupBy:
+    frame: DataFrame
+    keys: List[string]
+    codes: List[i64]
+    count: usize
+
+impl GroupBy:
+    ## The number of groups.
+    pub fn len(&self) -> usize:
+        self.count
+
+    ## Each row's group.
+    pub fn codes(&self) -> List[i64]:
+        self.codes
+
+    ## One row per group: its key values, then each reduction in `aggs`.
+    pub fn agg(&self, aggs: List[Agg]) -> DataFrame:
+        let mut columns = [for k in self.keys => self.frame.column(k)
+            .take(&first_rows(&self.codes, self.count))]
+        let (order, starts) = group_order(&self.codes, self.count)
+        for a in aggs:
+            source := if a.column().is_empty():
+                self.frame.columns[0]
+            else:
+                self.frame.column(a.column())
+            data := aggregate(&source.take(&order), a.op(), &starts)
+            columns.push(Series::from_data(a.name(), data))
+        DataFrame::new(columns)
+
+## The rows ordered by code, stably, and where each code's rows start
+## (with the end appended).
+pub fn group_order(codes: &List[i64], count: usize) -> (List[usize], List[usize]):
+    let mut starts = [for _ in 0..count + 1 => 0]
+    for c in codes:
+        starts[usize(c) + 1] += 1
+    for k in 0..count:
+        starts[k + 1] += starts[k]
+    let mut next = starts
+    let mut order = [for _ in 0..codes.len() => 0]
+    for i in 0..codes.len():
+        c := usize(codes[i])
+        order[next[c]] = i
+        next[c] += 1
+    (order, starts)
+
+## Codes for pairs (a, b), dense and in order of first appearance.
+pub fn combine_codes(a: &List[i64], na: usize, b: &List[i64], nb: usize) -> (List[i64], usize):
+    let mut out: List[i64] = List::with_capacity(a.len())
+    let next: i64 = 0
+    if na * nb <= 4 * a.len() + 64:
+        let mut seen = [for _ in 0..na * nb => -1]
+        for i in 0..a.len():
+            key := usize(a[i]) * nb + usize(b[i])
+            if seen[key] < 0:
+                seen[key] = next
+                next += 1
+            out.push(seen[key])
+        return (out, usize(next))
+    let mut seen: Map[i64, i64] = Map::with_capacity(16)
+    for i in 0..a.len():
+        key := a[i] * i64(nb) + b[i]
+        match seen.get(key):
+            .Some(c) => out.push(c)
+            .None =>
+                _ := seen.insert(key, next)
+                out.push(next)
+                next += 1
+    (out, usize(next))
+
+fn elided(h: usize, max_rows: usize) -> List[i64]:
+    top := (max_rows + 1) / 2
+    bottom := max_rows / 2
+    let mut rows = [for i in 0..top => i64(i)]
+    rows.push(-1)
+    for i in h - bottom..h:
+        rows.push(i64(i))
+    rows
+
+fn width_of(s: string) -> usize:
+    let n: usize = 0
+    for _ in s.chars():
+        n += 1
+    n
+
+fn column_width(c: &Series, cells: &List[string]) -> usize:
+    let w = max(max(width_of(c.name()), 3), width_of(c.dtype().name()))
+    for s in cells:
+        w = max(w, width_of(s))
+    w
+
+fn line(cells: &List[string], widths: &List[usize]) -> string:
+    let out = "│"
+    for k in 0..cells.len():
+        out += (
+            " "
+            + cells[k]
+            + " ".repeat(widths[k] - width_of(cells[k]))
+            + " "
+            + (if k + 1 < cells.len(): "┆" else: "│")
+        )
+    out + "\n"
+
+fn rule(left: string, mid: string, right: string, fill: string, widths: &List[usize]) -> string:
+    let out = left
+    for k in 0..widths.len():
+        out += fill.repeat(widths[k] + 2) + (if k + 1 < widths.len(): mid else: right)
+    out + "\n"

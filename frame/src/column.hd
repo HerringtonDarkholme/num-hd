@@ -1,0 +1,440 @@
+## `Column[T]`: values with explicit missing ones, Arrow's layout. A
+## missing value is a cleared validity flag, never a sentinel, so a
+## `Column[i64]` with gaps stays `i64`.
+
+use pkg.agg.{max_range, mean_range, min_range, quantile_range, var_range}
+use pkg.series.{Element, Numeric}
+use pkg.window.{
+    cum_extreme,
+    cum_sum,
+    diff,
+    rolling_max,
+    rolling_mean,
+    rolling_min,
+    rolling_sum,
+    rolling_var,
+}
+use std.cmp.{min}
+use std.contract.require
+use std.ops.{FnMut}
+
+## A column of `T` with a validity flag per value.
+pub struct Column[T]:
+    values: List[T]
+    # Empty when every value is present.
+    valid: List[bool]
+
+impl[T] Column[T]:
+    ## A column with every value present.
+    pub fn new(values: List[T]) -> Column[T]:
+        Column { values, valid: [] }
+
+    ## The values with their validity flags; `valid` is empty or as long
+    ## as `values`. The value under a cleared flag is ignored.
+    pub fn with_validity(values: List[T], valid: List[bool]) -> Column[T]:
+        require("one flag per value, or none"):
+            valid.is_empty() || valid.len() == values.len()
+        Column { values, valid: if all_true(&valid): [] else: valid }
+
+    pub fn len(&self) -> usize:
+        self.values.len()
+
+    pub fn is_empty(&self) -> bool:
+        self.values.is_empty()
+
+    ## The stored values, including those under missing rows.
+    pub fn values(&self) -> List[T]:
+        self.values
+
+    ## The validity flags: empty when every value is present.
+    pub fn validity(&self) -> List[bool]:
+        self.valid
+
+    ## Whether row i holds a value.
+    pub fn is_valid(&self, i: usize) -> bool:
+        self.valid.is_empty() || self.valid[i]
+
+    ## The number of missing values.
+    pub fn null_count(&self) -> usize:
+        let n: usize = 0
+        for v in self.valid:
+            if !v:
+                n += 1
+        n
+
+    ## Row i, or `None` when it is missing.
+    pub fn get(&self, i: usize) -> T?:
+        if self.is_valid(i): .Some(self.values[i]) else: .None
+
+    ## The rows as options.
+    pub fn to_options(&self) -> List[T?]:
+        [for i in 0..self.len() => self.get(i)]
+
+    ## The present values, in order.
+    pub fn present(&self) -> List[T]:
+        if self.valid.is_empty():
+            return self.values
+        [for i in 0..self.len() if self.valid[i] => self.values[i]]
+
+    ## The validity flags as a column of `bool` with none missing.
+    pub fn is_not_null(&self) -> Column[bool]:
+        Column::new([for i in 0..self.len() => self.is_valid(i)])
+
+    pub fn is_null(&self) -> Column[bool]:
+        Column::new([for i in 0..self.len() => !self.is_valid(i)])
+
+    ## The rows at `rows`, in that order.
+    pub fn take(&self, rows: &List[usize]) -> Column[T]:
+        values := [for r in rows => self.values[r]]
+        if self.valid.is_empty():
+            return Column { values, valid: [] }
+        Column::with_validity(values, [for r in rows => self.valid[r]])
+
+    ## The rows where `mask` is true; a missing mask value drops the row,
+    ## as Polars does.
+    pub fn filter(&self, mask: &Column[bool]) -> Column[T]:
+        require("the mask has one value per row"):
+            mask.len() == self.len()
+        rows := [for i in 0..self.len() if mask.is_valid(i) && mask.values[i] => i]
+        self.take(&rows)
+
+    ## `len` rows from `offset`, clipped to the column.
+    pub fn slice(&self, offset: usize, len: usize) -> Column[T]:
+        start := min(offset, self.len())
+        end := min(start + min(len, self.len()), self.len())
+        self.take(&[for i in start..end => i])
+
+    ## This column followed by `other`.
+    pub fn append(&self, other: &Column[T]) -> Column[T]:
+        let mut values = self.values
+        for v in other.values:
+            values.push(v)
+        if self.valid.is_empty() && other.valid.is_empty():
+            return Column { values, valid: [] }
+        let mut valid = [for i in 0..self.len() => self.is_valid(i)]
+        for i in 0..other.len():
+            valid.push(other.is_valid(i))
+        Column::with_validity(values, valid)
+
+    ## The rows in reverse order.
+    pub fn reverse(&self) -> Column[T]:
+        n := self.len()
+        self.take(&[for i in 0..n => n - 1 - i])
+
+    ## Missing values replaced by `value`.
+    pub fn fill_null(&self, value: T) -> Column[T]:
+        Column::new([for i in 0..self.len() => if self.is_valid(i): self.values[i] else: value])
+
+    ## Each missing value replaced by the last present one before it;
+    ## leading gaps stay missing.
+    pub fn fill_forward(&self) -> Column[T]:
+        let mut values = self.values
+        let mut valid = [for i in 0..self.len() => self.is_valid(i)]
+        let last: i64 = -1
+        for i in 0..self.len():
+            if valid[i]:
+                last = i64(i)
+            else if last >= 0:
+                values[i] = values[usize(last)]
+                valid[i] = true
+        Column::with_validity(values, valid)
+
+    ## Each missing value replaced by the next present one after it;
+    ## trailing gaps stay missing.
+    pub fn fill_backward(&self) -> Column[T]:
+        self.reverse().fill_forward().reverse()
+
+impl[T < Element] Column[T]:
+    ## A column from options: `None` is missing.
+    pub fn from_options(items: List[T?]) -> Column[T]:
+        values := [for v in items => v.unwrap_or(T::filler())]
+        Column::with_validity(values, [for v in items => v.is_some()])
+
+    ## `n` missing values.
+    pub fn nulls(n: usize) -> Column[T]:
+        Column { values: [for _ in 0..n => T::filler()], valid: [for _ in 0..n => false] }
+
+    ## Rows by index, where −1 gives a missing value (a join's unmatched
+    ## side).
+    pub fn gather(&self, rows: &List[i64]) -> Column[T]:
+        values := [for r in rows => if r >= 0: self.values[usize(r)] else: T::filler()]
+        valid := [for r in rows => r >= 0 && self.is_valid(usize(r))]
+        Column::with_validity(values, valid)
+
+    ## `f` of each present value; missing stays missing.
+    pub fn map[U < Element, F < ?Copy & FnMut(T) -> U](&self, mut f: F) -> Column[U]:
+        values := [for i in 0..self.len() => if self.is_valid(i):
+            f(self.values[i])
+        else:
+            U::filler()]
+        Column { values, valid: self.valid }
+
+    ## `f` of the values in each row of this column and `other`; missing
+    ## where either is.
+    pub fn zip_with[V < Element, U < Element, F < ?Copy & FnMut(T, V) -> U](
+        &self,
+        other: &Column[V],
+        mut f: F,
+    ) -> Column[U]:
+        require("the columns have the same length"):
+            other.len() == self.len()
+        valid := [for i in 0..self.len() => self.is_valid(i) && other.is_valid(i)]
+        values := [for i in 0..self.len() => if valid[i]:
+            f(self.values[i], other.raw(i))
+        else:
+            U::filler()]
+        Column::with_validity(values, valid)
+
+    ## Shifted down by `n` rows (up when negative), with missing values
+    ## shifted in.
+    pub fn shift(&self, n: i64) -> Column[T]:
+        len := i64(self.len())
+        self.gather(&[for i in 0..len => if i - n >= 0 && i - n < len: i - n else: -1])
+
+    ## Whether the two columns hold the same rows: missing where the
+    ## other is missing, equal values elsewhere (NaN equal to NaN, −0 to 0).
+    pub fn equals(&self, other: &Column[T]) -> bool:
+        if self.len() != other.len():
+            return false
+        for i in 0..self.len():
+            if self.is_valid(i) != other.is_valid(i):
+                return false
+            if self.is_valid(i) && T::compare(self.values[i], other.values[i]) != Ordering.Equal:
+                return false
+        true
+
+    ## The number of distinct values, a missing value counting as one
+    ## (−0 and 0 are one value, as are all NaNs).
+    pub fn n_unique(&self) -> usize:
+        let (_, count) = T::codes(self)
+        count
+
+    ## Each row's rank among the distinct values in ascending order (NaN
+    ## last), −1 when missing.
+    pub fn ranks(&self) -> List[i64]:
+        rows := self.sorted_rows(false)
+        let mut ranks = [for _ in 0..self.len() => -1]
+        let rank: i64 = -1
+        match T::sort_keys(self):
+            .Some(keys) =>
+                for k in 0..rows.len():
+                    if k == 0 || keys[rows[k - 1]] != keys[rows[k]]:
+                        rank += 1
+                    ranks[rows[k]] = rank
+            .None =>
+                for k in 0..rows.len():
+                    if (
+                        k == 0
+                        || T::compare(
+                            self.values[rows[k - 1]],
+                            self.values[rows[k]],
+                        ) != Ordering.Equal
+                    ):
+                        rank += 1
+                    ranks[rows[k]] = rank
+        ranks
+
+    # The present rows in sorted order, stable, by integer keys when the
+    # type has them.
+    fn sorted_rows(&self, descending: bool) -> List[usize]:
+        let mut rows = [for i in 0..self.len() if self.is_valid(i) => i]
+        match T::sort_keys(self):
+            .Some(keys) => sort_by_keys(&mut rows, &keys, descending)
+            .None => sort_by_compare(&mut rows, &self.values, descending)
+        rows
+
+    ## The row order that sorts the column: stable, NaN above every
+    ## number, missing values first unless `nulls_last`.
+    pub fn arg_sort(&self, descending: bool = false, nulls_last: bool = false) -> List[usize]:
+        sorted := self.sorted_rows(descending)
+        if sorted.len() == self.len():
+            return sorted
+        nulls := [for i in 0..self.len() if !self.is_valid(i) => i]
+        let mut out: List[usize] = List::with_capacity(self.len())
+        first := if nulls_last: sorted else: nulls
+        second := if nulls_last: nulls else: sorted
+        for r in first:
+            out.push(r)
+        for r in second:
+            out.push(r)
+        out
+
+    ## The column sorted; see `arg_sort`.
+    pub fn sort(&self, descending: bool = false, nulls_last: bool = false) -> Column[T]:
+        self.take(&self.arg_sort(descending, nulls_last))
+
+    ## The first row of each distinct value, in order of appearance.
+    pub fn unique(&self) -> Column[T]:
+        let (codes, count) = T::codes(self)
+        self.take(&first_rows(&codes, count))
+
+    ## The value in row `i`, ignoring validity.
+    pub fn raw(&self, i: usize) -> T:
+        self.values[i]
+
+impl[T < Element] Column[T]:
+    ## The number of present values.
+    pub fn count(&self) -> usize:
+        self.len() - self.null_count()
+
+    ## The first row, which may be missing.
+    pub fn first(&self) -> T?:
+        if self.is_empty(): .None else: self.get(0)
+
+    ## The last row, which may be missing.
+    pub fn last(&self) -> T?:
+        if self.is_empty(): .None else: self.get(self.len() - 1)
+
+    ## The smallest present value; NaN only when every value is NaN.
+    pub fn min(&self) -> T?:
+        min_range(self, 0, self.len())
+
+    ## The largest present value other than NaN; NaN only when every
+    ## value is NaN.
+    pub fn max(&self) -> T?:
+        max_range(self, 0, self.len())
+
+impl[T < Numeric] Column[T]:
+    ## The sum of the present values; 0 when there are none.
+    pub fn sum(&self) -> T:
+        T::sum_range(&self.values(), &self.validity(), 0, self.len())
+
+    ## The mean of the present values.
+    pub fn mean(&self) -> f64?:
+        mean_range(self, 0, self.len())
+
+    ## The variance of the present values, divided by n − ddof; `None`
+    ## when n ≤ ddof.
+    pub fn var(&self, ddof: usize = 1) -> f64?:
+        var_range(self, 0, self.len(), ddof)
+
+    pub fn std(&self, ddof: usize = 1) -> f64?:
+        var_range(self, 0, self.len(), ddof).map(fn(v: f64) -> f64: v.sqrt())
+
+    ## The median of the present values, NaN counting as the largest.
+    pub fn median(&self) -> f64?:
+        quantile_range(self, 0, self.len(), 0.5)
+
+    ## The q-th quantile of the present values, interpolated linearly
+    ## (Polars' `linear`, NumPy's default).
+    pub fn quantile(&self, q: f64) -> f64?:
+        require("q is in [0, 1]"):
+            q >= 0.0 && q <= 1.0
+        quantile_range(self, 0, self.len(), q)
+
+impl[T < Element] Column[T]:
+    ## The smallest value in each window of the last `window` rows;
+    ## missing unless the window holds `min_samples` present values (0
+    ## means `window`).
+    pub fn rolling_min(&self, window: usize, min_samples: usize = 0) -> Column[T]:
+        rolling_min(self, window, min_samples)
+
+    ## The largest value in each window; see `rolling_min`.
+    pub fn rolling_max(&self, window: usize, min_samples: usize = 0) -> Column[T]:
+        rolling_max(self, window, min_samples)
+
+    ## The running minimum; missing rows stay missing.
+    pub fn cum_min(&self) -> Column[T]:
+        cum_extreme(self, false)
+
+    ## The running maximum; missing rows stay missing.
+    pub fn cum_max(&self) -> Column[T]:
+        cum_extreme(self, true)
+
+impl[T < Numeric] Column[T]:
+    ## The sum of each window; see `rolling_min`.
+    pub fn rolling_sum(&self, window: usize, min_samples: usize = 0) -> Column[T]:
+        rolling_sum(self, window, min_samples)
+
+    ## The mean of each window; see `rolling_min`.
+    pub fn rolling_mean(&self, window: usize, min_samples: usize = 0) -> Column[f64]:
+        rolling_mean(self, window, min_samples)
+
+    ## The variance of each window (ddof 1); see `rolling_min`.
+    pub fn rolling_var(&self, window: usize, min_samples: usize = 0) -> Column[f64]:
+        rolling_var(self, window, min_samples, 1)
+
+    ## The standard deviation of each window (ddof 1); see `rolling_min`.
+    pub fn rolling_std(&self, window: usize, min_samples: usize = 0) -> Column[f64]:
+        rolling_var(self, window, min_samples, 1).map(sqrt)
+
+    ## The running sum; missing rows stay missing and are skipped.
+    pub fn cum_sum(&self) -> Column[T]:
+        cum_sum(self)
+
+    ## `x[i] − x[i − n]`, missing where either is.
+    pub fn diff(&self, n: usize = 1) -> Column[T]:
+        diff(self, n)
+
+fn sqrt(v: f64) -> f64:
+    v.sqrt()
+
+# Free functions, not methods: the same closures inside a generic method's
+# match arms crash release builds (hd-lang#3033).
+fn sort_by_keys(rows: &mut List[usize], keys: &List[i64], descending: bool) -> void:
+    if rows.len() > 512:
+        radix(rows, keys, descending)
+        return
+    k := *keys
+    if descending:
+        rows.sort_by_key(fn(i: &usize) -> i64: -1 - k[*i])
+    else:
+        rows.sort_by_key(fn(i: &usize) -> i64: k[*i])
+
+# A stable least-significant-digit radix sort of `rows` by `keys`, 16
+# bits per pass, skipping passes where every key has the same digit.
+fn radix(rows: &mut List[usize], keys: &List[i64], descending: bool) -> void:
+    n := rows.len()
+    # Unsigned keys in the same order: the sign bit flipped (and every
+    # bit flipped again for a descending sort).
+    let flip: u64 = if descending: 0x7fffffffffffffff else: 0x8000000000000000
+    let mut u = [for r in *rows => u64(keys[r]) ^ flip]
+    let mut order = *rows
+    let mut u_next = [for _ in 0..n => 0u64]
+    let mut order_next = [for _ in 0..n => 0usize]
+    for digit in 0..4:
+        shift := u64(16 * digit)
+        let mut count = [for _ in 0..65537 => 0usize]
+        for v in u:
+            count[usize((v >> shift) & 0xffff) + 1] += 1
+        if count[usize((u[0] >> shift) & 0xffff) + 1] == n:
+            continue
+        for d in 0..65536:
+            count[d + 1] += count[d]
+        for i in 0..n:
+            d := usize((u[i] >> shift) & 0xffff)
+            at := count[d]
+            count[d] = at + 1
+            u_next[at] = u[i]
+            order_next[at] = order[i]
+        let t = u
+        u = u_next
+        u_next = t
+        let o = order
+        order = order_next
+        order_next = o
+    *rows = order
+
+fn sort_by_compare[T < Element](rows: &mut List[usize], values: &List[T], descending: bool) -> void:
+    v := *values
+    if descending:
+        rows.sort_by(fn(a: &usize, b: &usize) -> Ordering: T::compare(v[*b], v[*a]))
+    else:
+        rows.sort_by(fn(a: &usize, b: &usize) -> Ordering: T::compare(v[*a], v[*b]))
+
+## The first row holding each code, in order of appearance.
+pub fn first_rows(codes: &List[i64], count: usize) -> List[usize]:
+    let mut seen = [for _ in 0..count => false]
+    let mut rows: List[usize] = List::with_capacity(count)
+    for i in 0..codes.len():
+        c := usize(codes[i])
+        if !seen[c]:
+            seen[c] = true
+            rows.push(i)
+    rows
+
+fn all_true(v: &List[bool]) -> bool:
+    for b in v:
+        if !b:
+            return false
+    true

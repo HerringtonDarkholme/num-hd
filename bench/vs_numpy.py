@@ -1,4 +1,4 @@
-import time, numpy as np, scipy, scipy.signal as sg
+import io, time, numpy as np, scipy, scipy.signal as sg
 def best(f, k=5):
     ts=[]
     for _ in range(k):
@@ -124,3 +124,20 @@ ms,r=best(lambda: st.rankdata(x)); print(f"stats rankdata 1M    {ms:8.3f} ms")
 ms,r=best(lambda: st.ttest_ind(x,y).pvalue); print(f"stats ttest_ind 1M   {ms:8.3f} ms")
 ms,r=best(lambda: st.mannwhitneyu(x,y).pvalue); print(f"stats mannwhitney 1M {ms:8.3f} ms")
 ms,r=best(lambda: st.kendalltau(x,y,method='asymptotic').statistic); print(f"stats kendalltau 1M  {ms:8.3f} ms")
+
+# frame: the same operations as main.hd's frame_bench, in Polars (run
+# with --with polars).
+import polars as pl
+g=np.random.default_rng(11)
+keys=g.integers(0,1000,1_000_000)
+df=pl.DataFrame({"k":keys,"s":[f"key{k}" for k in keys.tolist()],"v":g.standard_normal(1_000_000)})
+lookup=pl.DataFrame({"k":np.arange(1000),"w":np.arange(1000)*0.5})
+text=df.select("k","v").write_csv()
+print("polars", pl.__version__)
+ms,r=best(lambda: df.group_by("k").agg(pl.col("v").sum(), pl.col("v").mean().alias("m")).height); print(f"frame group_by int 1M  {ms:8.3f} ms")
+ms,r=best(lambda: df.group_by("s").agg(pl.col("v").sum()).height); print(f"frame group_by str 1M  {ms:8.3f} ms")
+ms,r=best(lambda: df.sort("v").height); print(f"frame sort f64 1M      {ms:8.3f} ms")
+ms,r=best(lambda: df.join(lookup,on="k").height); print(f"frame join 1M x 1k     {ms:8.3f} ms")
+ms,r=best(lambda: df.filter(pl.col("v")>0).height); print(f"frame filter 1M        {ms:8.3f} ms")
+ms,r=best(lambda: len(df.select("k","v").write_csv()),3); print(f"frame write_csv 1M     {ms:8.3f} ms")
+ms,r=best(lambda: pl.read_csv(io.StringIO(text)).height,3); print(f"frame read_csv 1M      {ms:8.3f} ms")

@@ -1,0 +1,306 @@
+## CSV text to and from a `DataFrame` (RFC 4180, with Polars' reading
+## and writing rules). Text in, text out: the caller does the file I/O.
+
+use pkg.column.{Column}
+use pkg.frame.{DataFrame}
+use pkg.series.{Series, format_float}
+use std.text.{StringBuilder}
+
+## Why CSV text could not be read.
+@derive(Eq, Debug)
+pub enum CsvError:
+    ## There was no header row.
+    Empty
+    ## A record on `line` has `found` fields instead of `expected`.
+    Ragged(line: usize, expected: usize, found: usize)
+    ## A quoted field opened on `line` never closes.
+    UnclosedQuote(line: usize)
+    ## Two header fields are both `name`.
+    DuplicateName(name: string)
+
+impl Display for CsvError:
+    fn to_string(&self) -> string:
+        self.message()
+
+    fn write(&self, out: &mut StringBuilder) -> void:
+        out.push(self.message())
+
+impl CsvError:
+    pub fn message(self) -> string:
+        match self:
+            .Empty => "the text has no header row"
+            .Ragged(line, expected, found) => "line $line has $found fields, not $expected"
+            .UnclosedQuote(line) => "the quoted field opened on line $line never closes"
+            .DuplicateName(name) => "two columns are named `$name`"
+
+# The fields of `text` in one flat list, row after row, each with a flag
+# for an empty unquoted field (missing); and the fields per row.
+struct Cells:
+    text: List[string]
+    missing: List[bool]
+    width: usize
+
+fn cells(text: string, separator: char) -> Result[Cells, CsvError]:
+    bytes := text.to_utf8()
+    sep := u8(separator.to_u32())
+    n := bytes.len()
+    let mut out: List[string] = []
+    let mut missing: List[bool] = []
+    let width: usize = 0
+    let fields: usize = 0
+    let line: usize = 1
+    let start_line: usize = 1
+    let i: usize = 0
+    while i < n:
+        # One field, starting at i.
+        if bytes[i] == 34:
+            open := line
+            let j = i + 1
+            let doubled = false
+            let closed = false
+            while j < n:
+                if bytes[j] == 34:
+                    if j + 1 < n && bytes[j + 1] == 34:
+                        doubled = true
+                        j += 2
+                        continue
+                    closed = true
+                    break
+                if bytes[j] == 10:
+                    line += 1
+                j += 1
+            if !closed:
+                return .Err(CsvError.UnclosedQuote(open))
+            field := text.slice(i + 1, j)
+            out.push(if doubled: field.replace("\"\"", "\"") else: field)
+            missing.push(false)
+            i = j + 1
+        else:
+            let j = i
+            while j < n && bytes[j] != sep && bytes[j] != 10 && bytes[j] != 13:
+                j += 1
+            out.push(text.slice(i, j))
+            missing.push(j == i)
+            i = j
+        fields += 1
+        # What ends the field: a separator, a line break, or the end.
+        if i < n && bytes[i] == sep:
+            i += 1
+            if i == n:
+                out.push("")
+                missing.push(true)
+                fields += 1
+            else:
+                continue
+        else if i < n && bytes[i] != 10 && bytes[i] != 13:
+            # Text after a closing quote runs on to the next separator.
+            let j = i
+            while j < n && bytes[j] != sep && bytes[j] != 10 && bytes[j] != 13:
+                j += 1
+            k := out.len() - 1
+            out[k] = out[k] + text.slice(i, j)
+            i = j
+            continue
+        if i < n && bytes[i] == 13:
+            i += 1
+        if i < n && bytes[i] == 10:
+            i += 1
+        if width == 0:
+            width = fields
+        else if fields != width:
+            return .Err(CsvError.Ragged(start_line, width, fields))
+        fields = 0
+        line += 1
+        start_line = line
+    if width == 0:
+        return .Err(CsvError.Empty)
+    .Ok(Cells { text: out, missing, width })
+
+## A `DataFrame` from CSV text. The first record names the columns
+## (`column_1`, `column_2`, … when `has_header` is false). An empty
+## unquoted field is missing; `""` is the empty string. Each column's
+## type is inferred from all its present fields: `i64` if every one is
+## an integer (`-?[0-9]+`) that fits, else `f64` if every one is an
+## integer or a decimal or exponent number, `inf` or `NaN` (optionally
+## signed), else `bool` if every one is `true` or `false` in any case,
+## else `str`. A column with no present field is `str`. The separator
+## must be an ASCII character.
+pub fn read_csv(
+    text: string,
+    separator: char = ',',
+    has_header: bool = true,
+) -> Result[DataFrame, CsvError]:
+    let all = Cells { text: [], missing: [], width: 0 }
+    match cells(text, separator):
+        .Ok(c) => all = c
+        .Err(e) => return .Err(e)
+    width := all.width
+    names := if has_header: all.text.slice(0, width) else: [for k in 0..width => "column_${k + 1}"]
+    for i in 0..names.len():
+        for j in 0..i:
+            if names[i] == names[j]:
+                return .Err(CsvError.DuplicateName(names[i]))
+    first := if has_header: 1 else: 0
+    rows := all.text.len() / width - first
+    let mut columns: List[Series] = []
+    for k in 0..width:
+        at := [for r in 0..rows => (r + first) * width + k]
+        columns.push(
+            infer(names[k], [for p in at => all.text[p]], [for p in at => !all.missing[p]]),
+        )
+    .Ok(DataFrame::new(columns))
+
+fn infer(name: string, cells: List[string], valid: List[bool]) -> Series:
+    let present: usize = 0
+    let ints = true
+    let floats = true
+    let bools = true
+    for i in 0..cells.len():
+        if !valid[i]:
+            continue
+        present += 1
+        t := cells[i]
+        if ints && !is_int(t):
+            ints = false
+        if floats && !ints && !is_float(t) && !is_int(t):
+            floats = false
+        if bools && !is_bool(t):
+            bools = false
+        if !ints && !floats && !bools:
+            break
+    if present > 0 && ints:
+        let mut values: List[i64] = List::with_capacity(cells.len())
+        let fits = true
+        for i in 0..cells.len():
+            if !valid[i]:
+                values.push(0)
+                continue
+            match cells[i].parse::[i64]():
+                .Ok(v) => values.push(v)
+                .Err(_) =>
+                    fits = false
+                    break
+        if fits:
+            return Series::new(name, Column::with_validity(values, valid))
+    if present > 0 && floats:
+        return Series::new(
+            name,
+            Column::with_validity(
+                [for i in 0..cells.len() => if valid[i]: parse_float(cells[i]) else: 0.0],
+                valid,
+            )
+        )
+    if present > 0 && bools:
+        return Series::new(
+            name,
+            Column::with_validity([for t in cells => t.lower() == "true"], valid),
+        )
+    Series::new(name, Column::with_validity(cells, valid))
+
+fn is_digit(b: u8) -> bool:
+    b >= 48 && b <= 57
+
+fn is_int(text: string) -> bool:
+    let digits: usize = 0
+    let first = true
+    for b in text.bytes():
+        if first && b == 45:
+            first = false
+            continue
+        first = false
+        if !is_digit(b):
+            return false
+        digits += 1
+    digits > 0
+
+## `[-+]?(digits.digits|digits.|.digits|digits)([eE][-+]?digits)?`,
+## with a point or an exponent, or `inf` or `NaN`.
+fn is_float(text: string) -> bool:
+    rest := if text.starts_with("-") || text.starts_with("+"): text.slice(1, text.len()) else: text
+    if rest == "inf" || rest == "NaN":
+        return true
+    # States: 0 whole digits, 1 fraction digits, 2 after e, 3 exponent
+    # digits (after an optional sign).
+    let state = 0
+    let mantissa: usize = 0
+    let exponent: usize = 0
+    let point = false
+    let marked = false
+    for b in rest.bytes():
+        if is_digit(b):
+            if state <= 1:
+                mantissa += 1
+            else:
+                state = 3
+                exponent += 1
+        else if b == 46 && state == 0:
+            state = 1
+            point = true
+        else if (b == 101 || b == 69) && state <= 1 && mantissa > 0:
+            state = 2
+            marked = true
+        else if (b == 45 || b == 43) && state == 2 && exponent == 0:
+            state = 3
+        else:
+            return false
+    mantissa > 0 && (point || marked) && (!marked || exponent > 0)
+
+fn is_bool(text: string) -> bool:
+    l := text.lower()
+    l == "true" || l == "false"
+
+fn parse_float(text: string) -> f64:
+    negative := text.starts_with("-")
+    rest := if negative || text.starts_with("+"): text.slice(1, text.len()) else: text
+    v := if rest == "inf":
+        1.0 / 0.0
+    else if rest == "NaN":
+        0.0 / 0.0
+    else:
+        rest.parse::[f64]().unwrap_or(0.0)
+    if negative: -v else: v
+
+## `df` as CSV text: a header, then one line per row, each ending in
+## `\n`. Missing values are empty; text is quoted when it is empty or
+## holds the separator, a quote or a line break; floats are written as
+## `format_float` writes them.
+pub fn write_csv(df: &DataFrame, separator: char = ',') -> string:
+    let mut out = StringBuilder::new()
+    sep := "$separator"
+    columns := df.columns()
+    for k in 0..columns.len():
+        if k > 0:
+            out.push(sep)
+        out.push(quote(columns[k].name(), sep))
+    out.push_char('\n')
+    texts := [for c in columns => column_text(&c, sep)]
+    for i in 0..df.height():
+        for k in 0..texts.len():
+            if k > 0:
+                out.push(sep)
+            out.push(texts[k][i])
+        out.push_char('\n')
+    out.build()
+
+# Each row's field, empty when missing.
+fn column_text(s: &Series, sep: string) -> List[string]:
+    match s.data():
+        .Int(c) =>
+            [for i in 0..c.len() => if c.is_valid(i): "${c.raw(i)}" else: ""]
+        .Float(c) =>
+            [for i in 0..c.len() => if c.is_valid(i): format_float(c.raw(i)) else: ""]
+        .Str(c) =>
+            [for i in 0..c.len() => if c.is_valid(i): quote(c.raw(i), sep) else: ""]
+        .Bool(c) =>
+            [for i in 0..c.len() => if c.is_valid(i): (if c.raw(i): "true" else: "false") else: ""]
+
+fn quote(text: string, sep: string) -> string:
+    if (
+        text.is_empty()
+        || text.contains(sep)
+        || text.contains("\"")
+        || text.contains("\n")
+        || text.contains("\r")
+    ):
+        return "\"" + text.replace("\"", "\"\"") + "\""
+    text

@@ -1,0 +1,125 @@
+## Joins on key columns, with Polars' semantics: missing keys never match
+## unless `nulls_equal`; rows follow the left frame, and a left row's
+## matches follow the right frame.
+
+use pkg.frame.{DataFrame, combine_codes, group_order}
+use pkg.series.{Series, same_dtype}
+use std.contract.require
+
+## Which rows a join keeps.
+@derive(Eq, Debug)
+pub enum JoinHow:
+    ## Pairs of rows whose keys match.
+    Inner
+    ## Every left row, with its matches or a row of missing values.
+    Left
+    ## A left join, then the right rows no left row matched.
+    Full
+    ## The left rows that have a match, once each.
+    Semi
+    ## The left rows that have no match.
+    Anti
+
+## `left` joined with `right` on the columns `on`; see `DataFrame.join`.
+pub fn join_frames(
+    left: &DataFrame,
+    right: &DataFrame,
+    on: &List[string],
+    how: JoinHow,
+    nulls_equal: bool,
+    coalesce: bool,
+    suffix: string,
+) -> DataFrame:
+    require("a join needs at least one key"):
+        !on.is_empty()
+    nl := left.height()
+    nr := right.height()
+    let codes: List[i64] = []
+    let count: usize = 0
+    let mut blocked = [for _ in 0..nl + nr => false]
+    for k in 0..on.len():
+        a := left.column(on[k])
+        b := right.column(on[k])
+        require(
+            "key `${on[k]}` is ${a.dtype().name()} on the left and ${b.dtype().name()} on the right",
+        ):
+            same_dtype(a.dtype(), b.dtype())
+        both := a.append(&b)
+        for i in 0..nl + nr:
+            if !both.is_valid(i) && !nulls_equal:
+                blocked[i] = true
+        let (c, n) = both.codes()
+        if k == 0:
+            codes = c
+            count = n
+        else:
+            let (cc, nn) = combine_codes(&codes, count, &c, n)
+            codes = cc
+            count = nn
+    # The right rows that can match, bucketed by code in right order.
+    right_codes := [for j in 0..nr => if blocked[nl + j]: i64(count) else: codes[nl + j]]
+    let (order, starts) = group_order(&right_codes, count + 1)
+    let mut hit = [for _ in 0..count => false]
+    let mut li: List[i64] = []
+    let mut ri: List[i64] = []
+    let mut kept: List[usize] = []
+    for i in 0..nl:
+        let lo: usize = 0
+        let hi: usize = 0
+        if !blocked[i]:
+            c := usize(codes[i])
+            lo = starts[c]
+            hi = starts[c + 1]
+            if hi > lo:
+                hit[c] = true
+        match how:
+            .Semi =>
+                if hi > lo:
+                    kept.push(i)
+            .Anti =>
+                if hi == lo:
+                    kept.push(i)
+            _ =>
+                for m in lo..hi:
+                    li.push(i64(i))
+                    ri.push(i64(order[m]))
+                if hi == lo && !is_inner(how):
+                    li.push(i64(i))
+                    ri.push(-1)
+    match how:
+        .Semi => return left.take(&kept)
+        .Anti => return left.take(&kept)
+        .Full =>
+            for j in 0..nr:
+                if blocked[nl + j] || !hit[usize(codes[nl + j])]:
+                    li.push(-1)
+                    ri.push(i64(j))
+        _ => ()
+    full := is_full(how)
+    let mut columns: List[Series] = []
+    for c in left.columns():
+        if full && coalesce && on.contains(&c.name()):
+            both := c.append(&right.column(c.name()))
+            columns.push(
+                both.gather(&[for k in 0..li.len() => if li[k] >= 0: li[k] else: i64(nl) + ri[k]])
+            )
+        else:
+            columns.push(c.gather(&li))
+    names := left.names()
+    for c in right.columns():
+        is_key := on.contains(&c.name())
+        if is_key && (!full || coalesce):
+            continue
+        name := if names.contains(&c.name()): c.name() + suffix else: c.name()
+        columns.push(c.gather(&ri).rename(name))
+    DataFrame::new(columns)
+
+fn is_inner(how: JoinHow) -> bool:
+    match how:
+        .Inner => true
+        _ => false
+
+fn is_full(how: JoinHow) -> bool:
+    match how:
+        .Full => true
+        _ => false

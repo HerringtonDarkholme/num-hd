@@ -1,0 +1,85 @@
+## Reshaping: `pivot` (long to wide) and `unpivot` (wide to long,
+## pandas' `melt`).
+
+use pkg.agg.{AggOp, aggregate}
+use pkg.column.{Column, first_rows}
+use pkg.frame.{DataFrame, combine_codes, group_order}
+use pkg.series.{Dtype, Series, same_dtype}
+use std.contract.require
+
+## One row per distinct `index` combination and one column per distinct
+## `on` value, both in order of first appearance; each cell is `op` of
+## the `values` in its rows. Empty cells are missing, or 0 for `Sum`,
+## `Count`, `Len` and `NullCount`, as in Polars.
+pub fn pivot_frame(
+    df: &DataFrame,
+    on: string,
+    index: &List[string],
+    values: string,
+    op: AggOp,
+) -> DataFrame:
+    let (rows, nrows) = df.row_codes(index)
+    let (cols, ncols) = df.column(on).codes()
+    let (cells, ncells) = combine_codes(&rows, nrows, &cols, ncols)
+    let (order, starts) = group_order(&cells, ncells)
+    reduced := Series::from_data(values, aggregate(&df.column(values).take(&order), op, &starts))
+    let mut slot = [for _ in 0..nrows * ncols => -1]
+    for r in first_rows(&cells, ncells):
+        slot[usize(rows[r]) * ncols + usize(cols[r])] = cells[r]
+    let mut columns = [for name in index => df.column(name).take(&first_rows(&rows, nrows))]
+    names := df.column(on)
+    zero := fills_zero(op)
+    for r in first_rows(&cols, ncols):
+        j := usize(cols[r])
+        cell := reduced.gather(&[for i in 0..nrows => slot[i * ncols + j]])
+        filled := if zero: cell.fill_zero() else: cell
+        columns.push(filled.rename(names.text(r).unwrap_or("null")))
+    DataFrame::new(columns)
+
+fn fills_zero(op: AggOp) -> bool:
+    match op:
+        .Sum => true
+        .Count => true
+        .Len => true
+        .NullCount => true
+        _ => false
+
+## The columns `on` stacked into two, `variable` (the column's name) and
+## `value`, with the `index` columns repeated alongside; `on` empty means
+## every column not in `index`. The `on` columns must share a dtype,
+## except that integers mix with floats as floats.
+pub fn unpivot_frame(df: &DataFrame, index: &List[string], on: &List[string]) -> DataFrame:
+    stacked := if on.is_empty(): [for n in df.names() if !index.contains(&n) => n] else: *on
+    require("unpivot needs at least one column to stack"):
+        !stacked.is_empty()
+    let mut parts = [for n in stacked => df.column(n)]
+    if any_float(&parts):
+        parts = [for p in parts => p.to_float()]
+    for p in parts:
+        require(
+            "`${p.name()}` is ${p.dtype().name()} and `${parts[0].name()}` is ${parts[0].dtype().name()}",
+        ):
+            same_dtype(p.dtype(), parts[0].dtype())
+    h := df.height()
+    let mut rows: List[usize] = []
+    for _ in stacked:
+        for i in 0..h:
+            rows.push(i)
+    let mut columns = [for n in index => df.column(n).take(&rows)]
+    let mut variable: List[string] = []
+    for n in stacked:
+        for _ in 0..h:
+            variable.push(n)
+    columns.push(Series::new("variable", Column::new(variable)))
+    let mut value = parts[0]
+    for k in 1..parts.len():
+        value = value.append(&parts[k])
+    columns.push(value.rename("value"))
+    DataFrame::new(columns)
+
+fn any_float(parts: &List[Series]) -> bool:
+    for p in parts:
+        match p.dtype():
+            .Float => return true
+            _ => ()
+    false

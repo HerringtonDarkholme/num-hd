@@ -1,8 +1,33 @@
-## Tables of typed columns: `Column[T]` with explicit missing values,
-## `DataFrame` of named columns, and the operations on them: select, filter,
-## sort, group-by with aggregation, join, pivot and melt, rolling windows,
-## and CSV and JSON reading and writing at the edge.
+## Tables of typed columns, designed after Polars: `Column[T]` holds
+## values of one type with an explicit validity flag, so a missing value
+## is never a sentinel and an integer column with gaps stays integer;
+## `Series` names a column; `DataFrame` is named columns of one height,
+## with no row index. Operations: select, filter, sort, group-by with
+## aggregation, joins, pivot and unpivot, rolling and running windows,
+## and CSV and JSON text at the edge.
 ##
 ## Counterpart: pandas; designed after Polars.
 ##
-## Not started. The plan is in docs/DESIGN.md at the repository root.
+## ```hd
+## use pkg.{Agg, Column, DataFrame, JoinHow, Series, read_csv}
+##
+## trades := read_csv("sym,qty,px\nA,10,1.5\nB,,2.0\nA,5,1.25\n").unwrap()
+## assert(trades.get::[i64]("qty").null_count() == 1)
+## by_sym := trades.group_by(["sym"]).agg([Agg::sum("qty"), Agg::mean("px").alias("avg")])
+## assert(by_sym.to_csv() == "sym,qty,avg\nA,15,1.375\nB,0,2.0\n")
+## names := DataFrame::new([
+##     Series::new("sym", Column::new(["A", "C"])),
+##     Series::new("name", Column::new(["Acme", "Cyan"])),
+## ])
+## joined := by_sym.join(&names, ["sym"], JoinHow.Left)
+## names_out := joined.get::[string]("name")
+## assert(names_out.get(0) == .Some("Acme") && names_out.get(1).is_none())
+## ```
+
+pub use self.agg.{Agg, AggOp}
+pub use self.column.{Column, first_rows}
+pub use self.csv.{CsvError, read_csv, write_csv}
+pub use self.frame.{DataFrame, GroupBy, combine_codes, group_order}
+pub use self.join.{JoinHow}
+pub use self.json.{JsonReadError, read_json, write_json}
+pub use self.series.{Data, Dtype, Element, Numeric, Series, format_float, same_dtype, sort_order}

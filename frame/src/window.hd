@@ -1,0 +1,113 @@
+## Window functions: rolling reductions over the last `window` rows, and
+## running ones from the first row. A rolling result is missing unless
+## the window holds at least `min_samples` present values, as in Polars;
+## each window is reduced on its own, so no rounding carries over.
+
+use pkg.agg.{count_range, max_range, mean_range, min_range, var_range}
+use pkg.column.{Column}
+use pkg.series.{Element, Numeric}
+use std.contract.require
+
+fn windows(n: usize, window: usize) -> List[usize]:
+    [for i in 0..n => if i + 1 >= window: i + 1 - window else: 0]
+
+fn enough(min_samples: usize, window: usize) -> usize:
+    require("the window holds at least one row"):
+        window >= 1
+    if min_samples == 0: window else: min_samples
+
+pub fn rolling_sum[T < Numeric](c: &Column[T], window: usize, min_samples: usize) -> Column[T]:
+    need := enough(min_samples, window)
+    starts := windows(c.len(), window)
+    values := c.values()
+    valid := c.validity()
+    Column::from_options(
+        [for i in 0..c.len() => if count_range(c, starts[i], i + 1) >= need:
+            .Some(T::sum_range(&values, &valid, starts[i], i + 1))
+        else:
+            .None]
+    )
+
+pub fn rolling_mean[T < Numeric](c: &Column[T], window: usize, min_samples: usize) -> Column[f64]:
+    need := enough(min_samples, window)
+    starts := windows(c.len(), window)
+    Column::from_options(
+        [for i in 0..c.len() => if count_range(c, starts[i], i + 1) >= need:
+            mean_range(c, starts[i], i + 1)
+        else:
+            .None]
+    )
+
+pub fn rolling_var[T < Numeric](
+    c: &Column[T],
+    window: usize,
+    min_samples: usize,
+    ddof: usize,
+) -> Column[f64]:
+    need := enough(min_samples, window)
+    starts := windows(c.len(), window)
+    Column::from_options(
+        [for i in 0..c.len() => if count_range(c, starts[i], i + 1) >= need:
+            var_range(c, starts[i], i + 1, ddof)
+        else:
+            .None]
+    )
+
+pub fn rolling_min[T < Element](c: &Column[T], window: usize, min_samples: usize) -> Column[T]:
+    need := enough(min_samples, window)
+    starts := windows(c.len(), window)
+    Column::from_options(
+        [for i in 0..c.len() => if count_range(c, starts[i], i + 1) >= need:
+            min_range(c, starts[i], i + 1)
+        else:
+            .None]
+    )
+
+pub fn rolling_max[T < Element](c: &Column[T], window: usize, min_samples: usize) -> Column[T]:
+    need := enough(min_samples, window)
+    starts := windows(c.len(), window)
+    Column::from_options(
+        [for i in 0..c.len() => if count_range(c, starts[i], i + 1) >= need:
+            max_range(c, starts[i], i + 1)
+        else:
+            .None]
+    )
+
+## The running sum; a missing row stays missing and is skipped.
+pub fn cum_sum[T < Numeric](c: &Column[T]) -> Column[T]:
+    let mut out: List[T] = List::with_capacity(c.len())
+    let total = T::sum_range(&[], &[], 0, 0)
+    for i in 0..c.len():
+        if c.is_valid(i):
+            total = T::add(total, c.raw(i))
+        out.push(total)
+    Column::with_validity(out, c.validity())
+
+## The running minimum (`largest` false) or maximum; missing rows stay
+## missing, and NaN is passed over once a number has been seen.
+pub fn cum_extreme[T < Element](c: &Column[T], largest: bool) -> Column[T]:
+    let mut out: List[T] = List::with_capacity(c.len())
+    let best: T? = .None
+    for i in 0..c.len():
+        if c.is_valid(i):
+            v := c.raw(i)
+            match best:
+                .None => best = .Some(v)
+                .Some(b) =>
+                    if T::is_nan(b) && !T::is_nan(v):
+                        best = .Some(v)
+                    else if !T::is_nan(v):
+                        o := T::compare(v, b)
+                        if (largest && o == Ordering.Greater) || (!largest && o == Ordering.Less):
+                            best = .Some(v)
+        out.push(best.unwrap_or(T::filler()))
+    Column::with_validity(out, c.validity())
+
+## `x[i] − x[i − n]`, missing where either is or for the first n rows.
+pub fn diff[T < Numeric](c: &Column[T], n: usize) -> Column[T]:
+    Column::from_options(
+        [for i in 0..c.len() => if i >= n && c.is_valid(i) && c.is_valid(i - n):
+            .Some(T::sub(c.raw(i), c.raw(i - n)))
+        else:
+            .None]
+    )

@@ -1,0 +1,267 @@
+## Aggregations: whole-column reductions on `Column[T]`, and `Agg`, the
+## per-group reductions a `GroupBy` applies. Missing values are skipped,
+## as in Polars.
+
+use pkg.column.{Column}
+use pkg.series.{Data, Element, Numeric, Series}
+use std.contract.require
+
+## A reduction.
+@derive(Eq, Debug)
+pub enum AggOp:
+    Sum
+    Mean
+    Median
+    Min
+    Max
+    Std
+    Var
+    ## Present values.
+    Count
+    ## Rows, present or not.
+    Len
+    First
+    Last
+    NUnique
+    NullCount
+
+impl AggOp:
+    pub fn name(self) -> string:
+        match self:
+            .Sum => "sum"
+            .Mean => "mean"
+            .Median => "median"
+            .Min => "min"
+            .Max => "max"
+            .Std => "std"
+            .Var => "var"
+            .Count => "count"
+            .Len => "len"
+            .First => "first"
+            .Last => "last"
+            .NUnique => "n_unique"
+            .NullCount => "null_count"
+
+    ## Whether the reduction needs a number column.
+    pub fn is_numeric(self) -> bool:
+        match self:
+            .Sum => true
+            .Mean => true
+            .Median => true
+            .Std => true
+            .Var => true
+            _ => false
+
+## One reduction of one column, and its output name (the column's name
+## unless renamed with `alias`).
+pub struct Agg:
+    column: string
+    op: AggOp
+    name: string
+
+impl Agg:
+    pub fn new(column: string, op: AggOp) -> Agg:
+        Agg { column, op, name: if column.is_empty(): op.name() else: column }
+
+    pub fn sum(column: string) -> Agg:
+        Agg::new(column, AggOp.Sum)
+
+    pub fn mean(column: string) -> Agg:
+        Agg::new(column, AggOp.Mean)
+
+    pub fn median(column: string) -> Agg:
+        Agg::new(column, AggOp.Median)
+
+    pub fn min(column: string) -> Agg:
+        Agg::new(column, AggOp.Min)
+
+    pub fn max(column: string) -> Agg:
+        Agg::new(column, AggOp.Max)
+
+    ## The standard deviation with ddof = 1.
+    pub fn std(column: string) -> Agg:
+        Agg::new(column, AggOp.Std)
+
+    ## The variance with ddof = 1.
+    pub fn var(column: string) -> Agg:
+        Agg::new(column, AggOp.Var)
+
+    pub fn count(column: string) -> Agg:
+        Agg::new(column, AggOp.Count)
+
+    ## The number of rows in each group, named `len`.
+    pub fn len() -> Agg:
+        Agg::new("", AggOp.Len)
+
+    pub fn first(column: string) -> Agg:
+        Agg::new(column, AggOp.First)
+
+    pub fn last(column: string) -> Agg:
+        Agg::new(column, AggOp.Last)
+
+    pub fn n_unique(column: string) -> Agg:
+        Agg::new(column, AggOp.NUnique)
+
+    pub fn null_count(column: string) -> Agg:
+        Agg::new(column, AggOp.NullCount)
+
+    ## The same reduction under the output name `name`.
+    pub fn alias(&self, name: string) -> Agg:
+        Agg { column: self.column, op: self.op, name }
+
+    pub fn column(&self) -> string:
+        self.column
+
+    pub fn op(&self) -> AggOp:
+        self.op
+
+    pub fn name(&self) -> string:
+        self.name
+
+pub fn count_range[T < Element](c: &Column[T], start: usize, end: usize) -> usize:
+    let n: usize = 0
+    for i in start..end:
+        if c.is_valid(i):
+            n += 1
+    n
+
+pub fn min_range[T < Element](c: &Column[T], start: usize, end: usize) -> T?:
+    let best: T? = .None
+    for i in start..end:
+        if c.is_valid(i):
+            v := c.raw(i)
+            match best:
+                .Some(b) =>
+                    if T::compare(v, b) == Ordering.Less:
+                        best = .Some(v)
+                .None => best = .Some(v)
+    best
+
+pub fn max_range[T < Element](c: &Column[T], start: usize, end: usize) -> T?:
+    let best: T? = .None
+    let nan: T? = .None
+    for i in start..end:
+        if c.is_valid(i):
+            v := c.raw(i)
+            if T::is_nan(v):
+                nan = .Some(v)
+                continue
+            match best:
+                .Some(b) =>
+                    if T::compare(v, b) == Ordering.Greater:
+                        best = .Some(v)
+                .None => best = .Some(v)
+    if best.is_some(): best else: nan
+
+pub fn mean_range[T < Numeric](c: &Column[T], start: usize, end: usize) -> f64?:
+    n := count_range(c, start, end)
+    if n == 0:
+        return .None
+    .Some(T::to_f64(T::sum_range(&c.values(), &c.validity(), start, end)) / f64(n))
+
+pub fn var_range[T < Numeric](c: &Column[T], start: usize, end: usize, ddof: usize) -> f64?:
+    n := count_range(c, start, end)
+    if n <= ddof:
+        return .None
+    mean := mean_range(c, start, end).unwrap_or(0.0)
+    let s = 0.0
+    for i in start..end:
+        if c.is_valid(i):
+            d := T::to_f64(c.raw(i)) - mean
+            s += d * d
+    .Some(s / f64(n - ddof))
+
+pub fn quantile_range[T < Numeric](c: &Column[T], start: usize, end: usize, q: f64) -> f64?:
+    let mut x: List[f64] = []
+    for i in start..end:
+        if c.is_valid(i):
+            x.push(T::to_f64(c.raw(i)))
+    if x.is_empty():
+        return .None
+    # NaN sorts above every number and takes part in the interpolation,
+    # as in Polars: the median of [1, NaN, 2] is 2.
+    x.sort_by(fn(a: &f64, b: &f64) -> Ordering: f64::compare(*a, *b))
+    h := q * f64(x.len() - 1)
+    lo := usize(h.floor())
+    t := h - f64(lo)
+    # Equal neighbours give that value even when infinite.
+    if t == 0.0 || lo + 1 >= x.len() || x[lo] == x[lo + 1]:
+        return .Some(x[lo])
+    .Some(x[lo] + t * (x[lo + 1] - x[lo]))
+
+fn n_unique_range[T < Element](c: &Column[T], start: usize, end: usize) -> usize:
+    c.slice(start, end - start).n_unique()
+
+## `op` of each group of `col`, whose rows are grouped: group g is rows
+## `starts[g]..starts[g + 1]`.
+pub fn aggregate(col: &Series, op: AggOp, starts: &List[usize]) -> Data:
+    match col.data():
+        .Int(c) => aggregate_numeric(&c, op, starts)
+        .Float(c) => aggregate_numeric(&c, op, starts)
+        .Str(c) => aggregate_any(&c, op, starts, col.name())
+        .Bool(c) => aggregate_any(&c, op, starts, col.name())
+
+fn aggregate_numeric[T < Numeric](c: &Column[T], op: AggOp, starts: &List[usize]) -> Data:
+    g := starts.len() - 1
+    values := c.values()
+    valid := c.validity()
+    match op:
+        .Sum =>
+            T::wrap(
+                Column::new(
+                    [for k in 0..g => T::sum_range(&values, &valid, starts[k], starts[k + 1])],
+                ),
+            )
+        .Mean =>
+            Data.Float(
+                Column::from_options([for k in 0..g => mean_range(c, starts[k], starts[k + 1])]),
+            )
+        .Median =>
+            Data.Float(
+                Column::from_options(
+                    [for k in 0..g => quantile_range(c, starts[k], starts[k + 1], 0.5)],
+                ),
+            )
+        .Var =>
+            Data.Float(
+                Column::from_options([for k in 0..g => var_range(c, starts[k], starts[k + 1], 1)]),
+            )
+        .Std =>
+            Data.Float(
+                Column::from_options(
+                    [for k in 0..g => var_range(c, starts[k], starts[k + 1], 1).map(root)],
+                ),
+            )
+        _ => aggregate_any(c, op, starts, "")
+
+fn aggregate_any[T < Element](c: &Column[T], op: AggOp, starts: &List[usize], name: string) -> Data:
+    g := starts.len() - 1
+    match op:
+        .Min =>
+            T::wrap(Column::from_options([for k in 0..g => min_range(c, starts[k], starts[k + 1])]))
+        .Max =>
+            T::wrap(Column::from_options([for k in 0..g => max_range(c, starts[k], starts[k + 1])]))
+        .First => T::wrap(c.take(&[for k in 0..g => starts[k]]))
+        .Last => T::wrap(c.take(&[for k in 0..g => starts[k + 1] - 1]))
+        .Count =>
+            Data.Int(Column::new([for k in 0..g => i64(count_range(c, starts[k], starts[k + 1]))]))
+        .Len => Data.Int(Column::new([for k in 0..g => i64(starts[k + 1] - starts[k])]))
+        .NullCount =>
+            Data.Int(
+                Column::new(
+                    [for k in 0..g => i64(
+                        starts[k + 1] - starts[k] - count_range(c, starts[k], starts[k + 1]),
+                    )],
+                ),
+            )
+        .NUnique =>
+            Data.Int(
+                Column::new([for k in 0..g => i64(n_unique_range(c, starts[k], starts[k + 1]))]),
+            )
+        _ =>
+            require("`${op.name()}` needs a number column, and `$name` is not one"):
+                false
+            Data.Int(Column::new([]))
+
+fn root(v: f64) -> f64:
+    v.sqrt()

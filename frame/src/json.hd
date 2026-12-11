@@ -1,0 +1,160 @@
+## JSON text to and from a `DataFrame`, as an array of row objects (what
+## Polars' `write_json` and `read_json` use).
+
+use pkg.column.{Column}
+use pkg.frame.{DataFrame}
+use pkg.series.{Series}
+use std.text.{StringBuilder}
+use std.encoding.json.{Json, parse}
+
+## Why JSON text could not be read as a frame.
+@derive(Eq, Debug)
+pub enum JsonReadError:
+    ## The text is not JSON; `message` says why.
+    Syntax(message: string)
+    ## The JSON is not an array of objects.
+    NotRows
+    ## Column `name` mixes values of different types.
+    MixedTypes(name: string)
+
+impl Display for JsonReadError:
+    fn to_string(&self) -> string:
+        self.message()
+
+    fn write(&self, out: &mut StringBuilder) -> void:
+        out.push(self.message())
+
+impl JsonReadError:
+    pub fn message(self) -> string:
+        match self:
+            .Syntax(m) => "not JSON: $m"
+            .NotRows => "the JSON is not an array of objects"
+            .MixedTypes(name) => "column `$name` mixes types"
+
+## `df` as a JSON array with one object per row, keys in column order;
+## missing values, NaN and ±∞ are `null`.
+pub fn write_json(df: &DataFrame) -> string:
+    let mut out = StringBuilder::new()
+    columns := df.columns()
+    keys := [for c in columns => escape(c.name()) + ":"]
+    out.push_char('[')
+    for i in 0..df.height():
+        if i > 0:
+            out.push_char(',')
+        out.push_char('{')
+        for k in 0..columns.len():
+            if k > 0:
+                out.push_char(',')
+            out.push(keys[k])
+            match columns[k].text(i):
+                .Some(t) =>
+                    match columns[k].dtype():
+                        .Str => out.push(escape(t))
+                        .Float =>
+                            out.push(if t == "NaN" || t == "inf" || t == "-inf": "null" else: t)
+                        _ => out.push(t)
+                .None => out.push("null")
+        out.push_char('}')
+    out.push_char(']')
+    out.build()
+
+fn hex(d: u32) -> char:
+    "0123456789abcdef".chars().nth(usize(d)).unwrap_or('0')
+
+## `text` as a JSON string: quotes, backslashes and control characters
+## escaped, everything else as it is.
+pub fn escape(text: string) -> string:
+    let mut out = StringBuilder::new()
+    out.push_char('"')
+    for c in text.chars():
+        if c == '"':
+            out.push("\\\"")
+        else if c == '\\':
+            out.push("\\\\")
+        else if c == '\n':
+            out.push("\\n")
+        else if c == '\r':
+            out.push("\\r")
+        else if c == '\t':
+            out.push("\\t")
+        else if c.to_u32() < 0x20:
+            code := c.to_u32()
+            out.push("\\u00")
+            out.push_char(hex(code / 16))
+            out.push_char(hex(code % 16))
+        else:
+            out.push_char(c)
+    out.push_char('"')
+    out.build()
+
+## A `DataFrame` from a JSON array of row objects. The columns are the
+## keys in order of first appearance; a key a row lacks is missing there.
+## A column of integers is `i64`; integers and floats together are `f64`;
+## then `bool`, `str`; a column with only nulls is `str`.
+pub fn read_json(text: string) -> Result[DataFrame, JsonReadError]:
+    let rows: List[Json] = []
+    match parse(text):
+        .Ok(.Array(items)) => rows = items
+        .Ok(_) => return .Err(JsonReadError.NotRows)
+        .Err(e) => return .Err(JsonReadError.Syntax("${debug(e)}"))
+    let mut names: List[string] = []
+    for r in rows:
+        match r:
+            .Object(fields) =>
+                for k in fields.keys():
+                    if !names.contains(&k):
+                        names.push(k)
+            _ => return .Err(JsonReadError.NotRows)
+    let mut columns: List[Series] = []
+    for name in names:
+        cells := [for r in rows => r.get(name).unwrap_or(Json.Null)]
+        match column_of(name, &cells):
+            .Some(s) => columns.push(s)
+            .None => return .Err(JsonReadError.MixedTypes(name))
+    .Ok(DataFrame::new(columns))
+
+fn column_of(name: string, cells: &List[Json]) -> Series?:
+    let ints: usize = 0
+    let floats: usize = 0
+    let bools: usize = 0
+    let texts: usize = 0
+    for c in cells:
+        match c:
+            .Null => ()
+            .Bool(_) => bools += 1
+            .Text(_) => texts += 1
+            .Number(n) =>
+                if n.as_i64().is_some(): ints += 1 else: floats += 1
+            _ => return .None
+    valid := [for c in cells => !c.is_null()]
+    numbers := ints + floats
+    kinds := (if numbers > 0: 1 else: 0) + (if bools > 0: 1 else: 0) + (if texts > 0: 1 else: 0)
+    if kinds > 1:
+        return .None
+    if floats > 0:
+        return .Some(
+            Series::new(
+                name,
+                Column::with_validity([for c in cells => c.as_f64().unwrap_or(0.0)], valid),
+            ),
+        )
+    if ints > 0:
+        return .Some(
+            Series::new(
+                name,
+                Column::with_validity([for c in cells => c.as_i64().unwrap_or(0)], valid),
+            ),
+        )
+    if bools > 0:
+        return .Some(
+            Series::new(
+                name,
+                Column::with_validity([for c in cells => c.as_bool().unwrap_or(false)], valid),
+            ),
+        )
+    .Some(
+        Series::new(
+            name,
+            Column::with_validity([for c in cells => c.as_text().unwrap_or("")], valid),
+        ),
+    )

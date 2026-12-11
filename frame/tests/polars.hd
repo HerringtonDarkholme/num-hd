@@ -1,0 +1,352 @@
+# Every operation against Polars 2.2.0: tests/data/polars.json, written
+# by reference/frame_fixtures.py. Frames must match in names, dtypes and
+# missing values exactly; floats to 1e-12 relative (sums and means are
+# summed in another order), other values exactly.
+
+use pkg.{
+    Agg,
+    AggOp,
+    Column,
+    DataFrame,
+    Element,
+    JoinHow,
+    Numeric,
+    Series,
+    format_float,
+    read_csv,
+    read_json,
+}
+use std.encoding.json.{Json, parse}
+use std.fs.{FsRead, read_text}
+use std.path.Path
+
+fn fixtures!() -> Json $ FsRead:
+    text := read_text!(Path("tests/data/polars.json"))
+        .expect("reference/frame_fixtures.py writes tests/data/polars.json")
+    parse(text).expect("the fixture file parses")
+
+fn list(j: Json) -> List[Json]:
+    let mut out: List[Json] = []
+    let i = 0
+    while true:
+        match j.at(i):
+            .Some(v) => out.push(v)
+            .None => break
+        i += 1
+    out
+
+fn field(j: &Json, name: string) -> Json:
+    j.get(name).expect("fixture field $name")
+
+fn text(j: Json) -> string:
+    j.as_text().unwrap()
+
+fn texts(j: Json) -> List[string]:
+    [for v in list(j) => text(v)]
+
+fn float_of(j: &Json) -> f64?:
+    match j.as_text():
+        .Some(t) => .Some(t.parse::[f64]().expect("float text $t"))
+        .None => .None
+
+fn series_of(j: Json) -> Series:
+    series_from(text(field(&j, "name")), text(field(&j, "dtype")), list(field(&j, "values")))
+
+fn series_from(name: string, dtype: string, values: List[Json]) -> Series:
+    match dtype:
+        "i64" => Series::new(name, Column::from_options([for v in values => v.as_i64()]))
+        "f64" => Series::new(name, Column::from_options([for v in values => float_of(&v)]))
+        "bool" => Series::new(name, Column::from_options([for v in values => v.as_bool()]))
+        _ => Series::new(name, Column::from_options([for v in values => v.as_text()]))
+
+fn frame_of(j: Json) -> DataFrame:
+    DataFrame::new([for c in list(j) => series_of(c)])
+
+fn close(got: f64, want: f64) -> bool:
+    if want.is_nan() || got.is_nan():
+        return want.is_nan() && got.is_nan()
+    if want.is_infinite():
+        return got == want
+    (got - want).abs() <= 1.0e-12 * want.abs() + 1.0e-12
+
+fn same_series(got: &Series, want: &Series, what: string) -> void:
+    assert(got.name() == want.name(), reason="$what: column `${got.name()}`, want `${want.name()}`")
+    assert(
+        got.dtype() == want.dtype(),
+        reason="$what `${want.name()}`: ${got.dtype().name()}, want ${want.dtype().name()}",
+    )
+    assert(
+        got.len() == want.len(),
+        reason="$what `${want.name()}`: ${got.len()} rows, want ${want.len()}",
+    )
+    for i in 0..want.len():
+        g := got.text(i)
+        w := want.text(i)
+        assert(
+            g.is_some() == w.is_some(),
+            reason="$what `${want.name()}` row $i: ${debug(g)}, want ${debug(w)}",
+        )
+    match want.dtype():
+        .Float =>
+            a := got.column::[f64]()
+            b := want.column::[f64]()
+            for i in 0..want.len():
+                if b.is_valid(i):
+                    assert(
+                        close(a.raw(i), b.raw(i)),
+                        reason="$what `${want.name()}` row $i: ${a.raw(i)}, want ${b.raw(i)}",
+                    )
+        _ =>
+            for i in 0..want.len():
+                assert(
+                    got.text(i) == want.text(i),
+                    reason="$what `${want.name()}` row $i: ${debug(got.text(i))}, want ${debug(want.text(i))}",
+                )
+
+fn same_frame(got: &DataFrame, want: &DataFrame, what: string) -> void:
+    assert(
+        got.names() == want.names(),
+        reason="$what: columns ${debug(got.names())}, want ${debug(want.names())}",
+    )
+    for k in 0..want.width():
+        same_series(&got.columns()[k], &want.columns()[k], what)
+
+fn op_of(name: string) -> AggOp:
+    match name:
+        "sum" => AggOp.Sum
+        "mean" => AggOp.Mean
+        "median" => AggOp.Median
+        "min" => AggOp.Min
+        "max" => AggOp.Max
+        "std" => AggOp.Std
+        "var" => AggOp.Var
+        "count" => AggOp.Count
+        "len" => AggOp.Len
+        "first" => AggOp.First
+        "last" => AggOp.Last
+        "n_unique" => AggOp.NUnique
+        "null_count" => AggOp.NullCount
+        _ =>
+            assert(false, reason="unknown op $name")
+            AggOp.Len
+
+fn how_of(name: string) -> JoinHow:
+    match name:
+        "inner" => JoinHow.Inner
+        "left" => JoinHow.Left
+        "full" => JoinHow.Full
+        "semi" => JoinHow.Semi
+        _ => JoinHow.Anti
+
+# A reduction as a one-row series, so it compares like any column.
+fn reduce(s: &Series, op: string) -> Series:
+    match s.data():
+        .Int(c) => reduce_numeric(&c, op)
+        .Float(c) => reduce_numeric(&c, op)
+        .Str(c) => reduce_any(&c, op)
+        .Bool(c) => reduce_any(&c, op)
+
+fn one_float(v: f64?) -> Series:
+    Series::new("x", Column::from_options([v]))
+
+fn one_int(v: usize) -> Series:
+    Series::new("x", Column::new([i64(v)]))
+
+fn reduce_numeric[T < Numeric](c: &Column[T], op: string) -> Series:
+    match op:
+        "sum" => Series::new("x", Column::new([c.sum()]))
+        "mean" => one_float(c.mean())
+        "median" => one_float(c.median())
+        "std" => one_float(c.std())
+        "var" => one_float(c.var())
+        "quantile25" => one_float(c.quantile(0.25))
+        _ => reduce_any(c, op)
+
+fn reduce_any[T < Element](c: &Column[T], op: string) -> Series:
+    match op:
+        "min" => Series::new("x", Column::from_options([c.min()]))
+        "max" => Series::new("x", Column::from_options([c.max()]))
+        "first" => Series::new("x", Column::from_options([c.first()]))
+        "last" => Series::new("x", Column::from_options([c.last()]))
+        "count" => one_int(c.count())
+        "null_count" => one_int(c.null_count())
+        "n_unique" => one_int(c.n_unique())
+        _ =>
+            assert(false, reason="unknown reduction $op")
+            one_int(0)
+
+fn expected_scalar(case: &Json) -> Series:
+    values := match case.get("value"):
+        .Some(v) => [v]
+        .None => [Json.Null]
+    series_from("x", text(field(case, "dtype")), values)
+
+it("whole-column reductions against Polars"):
+    data := fixtures!()
+    base := frame_of(field(&data, "base"))
+    for case in list(field(&data, "reductions")):
+        op := text(field(&case, "op"))
+        source := match case.get("column"):
+            .Some(c) => base.column(text(c))
+            .None =>
+                Series::new(
+                    "v",
+                    Column::from_options([for v in list(field(&case, "values")) => float_of(&v)]),
+                )
+        what := "${source.name()}.$op"
+        same_series(&reduce(&source, op), &expected_scalar(&case), what)
+
+it("sorts against Polars"):
+    data := fixtures!()
+    base := frame_of(field(&data, "base"))
+    for case in list(field(&data, "sorts")):
+        by := texts(field(&case, "by"))
+        descending := [for v in list(field(&case, "descending")) => v.as_bool().unwrap()]
+        nulls_last := field(&case, "nulls_last").as_bool().unwrap()
+        got := base.sort(by, descending, nulls_last)
+        same_frame(
+            &got,
+            &frame_of(field(&case, "frame")),
+            "sort ${debug(by)} ${debug(descending)} $nulls_last",
+        )
+
+it("group-by aggregations against Polars"):
+    data := fixtures!()
+    base := frame_of(field(&data, "base"))
+    for case in list(field(&data, "group_by")):
+        keys := texts(field(&case, "keys"))
+        let mut aggs: List[Agg] = []
+        for pair in list(field(&case, "aggs")):
+            column := text(pair.at(0).unwrap())
+            op := text(pair.at(1).unwrap())
+            aggs.push(Agg::new(column, op_of(op)).alias("${column}_$op"))
+        aggs.push(Agg::len())
+        got := base.group_by(keys).agg(aggs)
+        same_frame(&got, &frame_of(field(&case, "frame")), "group_by ${debug(keys)}")
+
+it("joins against Polars"):
+    data := fixtures!()
+    left := frame_of(field(&data, "join_left"))
+    right := frame_of(field(&data, "join_right"))
+    for case in list(field(&data, "joins")):
+        on := texts(field(&case, "on"))
+        how := text(field(&case, "how"))
+        nulls_equal := field(&case, "nulls_equal").as_bool().unwrap()
+        coalesce := field(&case, "coalesce").as_bool().unwrap()
+        got := left.join(&right, on, how_of(how), nulls_equal, coalesce)
+        same_frame(
+            &got,
+            &frame_of(field(&case, "frame")),
+            "$how join on ${debug(on)} nulls_equal=$nulls_equal coalesce=$coalesce",
+        )
+
+it("pivot and unpivot against Polars"):
+    data := fixtures!()
+    base := frame_of(field(&data, "base"))
+    p := base.select(["k1", "k2", "b", "i", "g"]).rename("b", "flag")
+    for case in list(field(&data, "pivots")):
+        on := text(field(&case, "on"))
+        index := texts(field(&case, "index"))
+        values := text(field(&case, "values"))
+        op := text(field(&case, "op"))
+        got := p.pivot(on, index, values, op_of(op))
+        same_frame(
+            &got,
+            &frame_of(field(&case, "frame")),
+            "pivot on $on by ${debug(index)} $op of $values",
+        )
+    for case in list(field(&data, "unpivots")):
+        index := texts(field(&case, "index"))
+        on := texts(field(&case, "on"))
+        got := base.unpivot(index, on)
+        same_frame(&got, &frame_of(field(&case, "frame")), "unpivot ${debug(index)} ${debug(on)}")
+
+fn window_of(s: &Series, op: string, window: i64, min_samples: usize) -> Series:
+    w := usize(window.abs())
+    data := match s.data():
+        .Int(c) => window_numeric(&c, op, window, w, min_samples)
+        .Float(c) => window_numeric(&c, op, window, w, min_samples)
+        .Str(c) => window_any(&c, op, window)
+        .Bool(c) => window_any(&c, op, window)
+    data.rename(s.name())
+
+fn window_numeric[T < Numeric](
+    c: &Column[T],
+    op: string,
+    window: i64,
+    w: usize,
+    m: usize,
+) -> Series:
+    match op:
+        "rolling_sum" => Series::new("x", c.rolling_sum(w, m))
+        "rolling_mean" => Series::new("x", c.rolling_mean(w, m))
+        "rolling_min" => Series::new("x", c.rolling_min(w, m))
+        "rolling_max" => Series::new("x", c.rolling_max(w, m))
+        "rolling_std" => Series::new("x", c.rolling_std(w, m))
+        "rolling_var" => Series::new("x", c.rolling_var(w, m))
+        "cum_sum" => Series::new("x", c.cum_sum())
+        "cum_min" => Series::new("x", c.cum_min())
+        "cum_max" => Series::new("x", c.cum_max())
+        "diff" => Series::new("x", c.diff(w))
+        _ => window_any(c, op, window)
+
+fn window_any[T < Element](c: &Column[T], op: string, window: i64) -> Series:
+    match op:
+        "shift" => Series::new("x", c.shift(window))
+        "fill_forward" => Series::new("x", c.fill_forward())
+        "fill_backward" => Series::new("x", c.fill_backward())
+        _ =>
+            assert(false, reason="unknown window op $op")
+            Series::new("x", c.shift(0))
+
+it("window functions against Polars"):
+    data := fixtures!()
+    base := frame_of(field(&data, "base"))
+    for case in list(field(&data, "windows")):
+        name := text(field(&case, "column"))
+        op := text(field(&case, "op"))
+        window := field(&case, "window").as_i64().unwrap()
+        m := usize(field(&case, "min_samples").as_i64().unwrap())
+        source := match case.get("input"):
+            .Some(j) => series_of(j)
+            .None => base.column(name)
+        got := window_of(&source, op, window, m)
+        same_series(&got, &series_of(field(&case, "values")), "$name.$op($window, $m)")
+
+it("unique rows against Polars"):
+    data := fixtures!()
+    base := frame_of(field(&data, "base"))
+    for case in list(field(&data, "uniques")):
+        subset := texts(field(&case, "subset"))
+        same_frame(
+            &base.unique(subset),
+            &frame_of(field(&case, "frame")),
+            "unique ${debug(subset)}",
+        )
+
+it("CSV and JSON against Polars"):
+    data := fixtures!()
+    base := frame_of(field(&data, "base"))
+    for case in list(field(&data, "csv_reads")):
+        source := text(field(&case, "text"))
+        match read_csv(source):
+            .Ok(got) =>
+                same_frame(&got, &frame_of(field(&case, "frame")), "read_csv ${debug(source)}")
+            .Err(e) => assert(false, reason="read_csv ${debug(source)}: ${e.message()}")
+    assert(
+        base.to_csv() == text(field(&data, "csv_write")),
+        reason="write_csv: ${debug(base.to_csv())}",
+    )
+    floats := field(&data, "float_texts")
+    values := [for t in texts(field(&floats, "values")) => t.parse::[f64]().unwrap()]
+    got := DataFrame::new([Series::new("x", Column::new(values))]).to_csv()
+    assert(got == text(field(&floats, "csv")), reason="float text: ${debug(got)}")
+    assert(
+        base.to_json() == text(field(&data, "json_write")),
+        reason="write_json: ${debug(base.to_json())}",
+    )
+    for case in list(field(&data, "json_reads")):
+        source := text(field(&case, "text"))
+        match read_json(source):
+            .Ok(got) => same_frame(&got, &frame_of(field(&case, "frame")), "read_json $source")
+            .Err(e) => assert(false, reason="read_json $source: ${e.message()}")

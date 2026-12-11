@@ -1,0 +1,108 @@
+# Edge cases: empty frames, malformed CSV and JSON, typed access, the
+# table layout (Polars' own output for the same frames), and joins whose
+# column names clash.
+
+use pkg.{
+    Agg,
+    Column,
+    CsvError,
+    DataFrame,
+    Dtype,
+    JoinHow,
+    JsonReadError,
+    Series,
+    read_csv,
+    read_json,
+}
+
+fn small() -> DataFrame:
+    DataFrame::new(
+        [
+            Series::new("name", Column::from_options([.Some("a"), .Some("bb"), .None])),
+            Series::new("n", Column::[i64]::from_options([.Some(1), .None, .Some(-30)])),
+            Series::new("ok", Column::from_options([.Some(true), .Some(false), .None])),
+        ],
+    )
+
+fn csv_error(text: string) -> CsvError?:
+    match read_csv(text):
+        .Ok(_) => .None
+        .Err(e) => .Some(e)
+
+fn json_error(text: string) -> JsonReadError?:
+    match read_json(text):
+        .Ok(_) => .None
+        .Err(e) => .Some(e)
+
+it("the table layout matches Polars"):
+    want := "shape: (3, 3)\n┌──────┬──────┬───────┐\n│ name ┆ n    ┆ ok    │\n│ ---  ┆ ---  ┆ ---   │\n│ str  ┆ i64  ┆ bool  │\n╞══════╪══════╪═══════╡\n│ a    ┆ 1    ┆ true  │\n│ bb   ┆ null ┆ false │\n│ null ┆ -30  ┆ null  │\n└──────┴──────┴───────┘"
+    assert("${small()}" == want, reason="${small()}")
+    long := DataFrame::new([Series::new("x", Column::new([for i in 0..12 => i64(i)]))])
+    elided := "shape: (12, 1)\n┌─────┐\n│ x   │\n│ --- │\n│ i64 │\n╞═════╡\n│ 0   │\n│ 1   │\n│ 2   │\n│ 3   │\n│ 4   │\n│ …   │\n│ 7   │\n│ 8   │\n│ 9   │\n│ 10  │\n│ 11  │\n└─────┘"
+    assert(long.to_table() == elided, reason=long.to_table())
+    wide := DataFrame::new([Series::new("x", Column::from_options([.Some("é"), .None]))])
+    assert(
+        "$wide"
+        == "shape: (2, 1)\n┌──────┐\n│ x    │\n│ ---  │\n│ str  │\n╞══════╡\n│ é    │\n│ null │\n└──────┘",
+    )
+
+it("empty frames"):
+    df := small().head(0)
+    assert(df.shape() == (0, 3))
+    assert(df.sort(["n"]).height() == 0)
+    assert(df.group_by(["name"]).agg([Agg::sum("n")]).shape() == (0, 2))
+    assert(df.join(&small(), ["n"]).height() == 0)
+    assert(small().join(&df, ["n"], JoinHow.Left).height() == 3)
+    assert(df.to_csv() == "name,n,ok\n")
+    assert(df.to_json() == "[]")
+    header_only := read_csv("a,b\n").unwrap()
+    assert(header_only.shape() == (0, 2))
+    assert(header_only.dtypes() == [Dtype.Str, Dtype.Str])
+    assert(df.unique().height() == 0)
+    assert(small().tail(10).equals(&small()))
+    assert(small().slice(5, 2).height() == 0)
+
+it("malformed CSV is an error, not a guess"):
+    assert(csv_error("") == .Some(CsvError.Empty))
+    assert(csv_error("a,b\n1,2\n3\n") == .Some(CsvError.Ragged(3, 2, 1)))
+    assert(csv_error("a,b\n1,\"open\n2,3\n") == .Some(CsvError.UnclosedQuote(2)))
+    assert(csv_error("a,a\n1,2\n") == .Some(CsvError.DuplicateName("a")))
+    semicolons := read_csv("a;b\n1;x,y\n", separator=';').unwrap()
+    assert(semicolons.get::[string]("b").raw(0) == "x,y")
+    no_header := read_csv("1,2\n3,4\n", has_header=false).unwrap()
+    assert(no_header.names() == ["column_1", "column_2"])
+    assert(no_header.get::[i64]("column_2").sum() == 6)
+
+it("malformed JSON is an error"):
+    assert(json_error("{\"a\": 1}") == .Some(JsonReadError.NotRows))
+    assert(json_error("[1, 2]") == .Some(JsonReadError.NotRows))
+    assert(json_error("[{\"a\": 1}, {\"a\": \"x\"}]") == .Some(JsonReadError.MixedTypes("a")))
+    match read_json("[{\"a\": 1"):
+        .Err(.Syntax(_)) => ()
+        _ => assert(false, reason="unterminated JSON parsed")
+
+it("typed columns stay typed"):
+    df := small()
+    n := df.get::[i64]("n")
+    assert(n.sum() == -29 && n.null_count() == 1 && n.count() == 2)
+    assert(df.column("n").try_column::[f64]().is_none())
+    assert(df.column("n").to_float().column::[f64]().mean() == .Some(-14.5))
+    assert(Column::with_validity([1i64, 2], [true, true]).validity().is_empty())
+    assert(Column::[i64]::nulls(3).sum() == 0)
+    assert(Column::[i64]::nulls(3).mean().is_none())
+    assert(Column::new([1.5, 0.0 / 0.0]).max() == .Some(1.5))
+
+it("joins rename clashing columns and keep keys as asked"):
+    left := DataFrame::new(
+        [Series::new("id", Column::new([1i64, 2])), Series::new("v", Column::new(["l1", "l2"]))],
+    )
+    right := DataFrame::new(
+        [Series::new("id", Column::new([2i64, 3])), Series::new("v", Column::new(["r2", "r3"]))],
+    )
+    assert(left.join(&right, ["id"]).names() == ["id", "v", "v_right"])
+    assert(left.join(&right, ["id"], JoinHow.Full).names() == ["id", "v", "id_right", "v_right"])
+    full := left.join(&right, ["id"], JoinHow.Full, coalesce=true, suffix="_r")
+    assert(full.names() == ["id", "v", "v_r"])
+    assert(full.get::[i64]("id").to_options() == [.Some(1), .Some(2), .Some(3)])
+    assert(left.join(&right, ["id"], JoinHow.Semi).equals(&left.slice(1, 1)))
+    assert(left.join(&right, ["id"], JoinHow.Anti).equals(&left.head(1)))

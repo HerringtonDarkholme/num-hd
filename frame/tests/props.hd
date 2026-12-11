@@ -1,0 +1,251 @@
+# Properties on random frames with missing values, NaN, −0 and
+# duplicate keys: sorts are stable permutations in order; inner joins
+# equal a nested loop; group sums equal per-key sums; unique keeps each
+# distinct row's first appearance; filter equals take; and CSV and JSON
+# read back what they write.
+
+use pkg.{Agg, Column, DataFrame, Element, JoinHow, Series, read_csv, read_json}
+use std.testing.{Choices, it_prop_with}
+
+fn key(c: &mut Choices) -> i64?:
+    if c.int(0usize..=5) == 0: .None else: .Some(c.int(0i64..=4))
+
+fn value(c: &mut Choices) -> f64?:
+    if c.int(0usize..=6) == 0:
+        return .None
+    .Some(
+        c.choose(
+            [
+                0.0,
+                -0.0,
+                1.5,
+                -2.25,
+                0.1,
+                1.0e20,
+                3.0,
+                0.0 / 0.0,
+                1.0 / 0.0,
+                -1.0 / 0.0,
+                7.0e-6,
+                123.456,
+            ],
+        ),
+    )
+
+fn word(c: &mut Choices) -> string?:
+    if c.int(0usize..=6) == 0:
+        return .None
+    .Some(c.choose(["a", "b", "x y", "", "q\"t", "a,b", "line\nbreak", "é"]))
+
+fn rows(c: &mut Choices) -> (List[i64?], List[f64?], List[string?]):
+    n := c.int(0usize..=30)
+    keys := [for _ in 0..n => key(c)]
+    values := [for _ in 0..n => value(c)]
+    words := [for _ in 0..n => word(c)]
+    (keys, values, words)
+
+fn frame(input: &(List[i64?], List[f64?], List[string?])) -> DataFrame:
+    let (keys, values, words) = *input
+    DataFrame::new(
+        [
+            Series::new("k", Column::from_options(keys)),
+            Series::new("v", Column::from_options(values)),
+            Series::new("s", Column::from_options(words)),
+        ],
+    )
+
+it_prop_with("sorts are stable permutations in order", gen=rows, cases=300, prop=fn!(
+    input: (List[i64?], List[f64?], List[string?]),
+):
+    df := frame(&input)
+        .with_column(Series::new("row", Column::new([for i in 0..input._0.len() => i64(i)])))
+    for descending in [false, true]:
+        for nulls_last in [false, true]:
+            sorted := df.sort(["k", "v"], [descending], nulls_last)
+            assert(sorted.height() == df.height())
+            rows := sorted.get::[i64]("row")
+            ranks_k := df.column("k").ranks()
+            ranks_v := df.column("v").ranks()
+            let mut seen = [for _ in 0..df.height() => false]
+            for i in 0..rows.len():
+                seen[usize(rows.raw(i))] = true
+            assert(!seen.contains(&false), reason="not a permutation")
+            for i in 1..rows.len():
+                a := usize(rows.raw(i - 1))
+                b := usize(rows.raw(i))
+                o := order(ranks_k[a], ranks_k[b], descending, nulls_last)
+                o2 := if o == 0: order(ranks_v[a], ranks_v[b], descending, nulls_last) else: o
+                assert(o2 < 0 || (o2 == 0 && a < b), reason="rows $a, $b out of order")
+)
+
+fn two_frames(
+    c: &mut Choices,
+) -> ((List[i64?], List[f64?], List[string?]), (List[i64?], List[f64?], List[string?])):
+    (rows(c), rows(c))
+
+# −1 when a sorts first, 1 when b does, 0 when they tie.
+fn order(a: i64, b: i64, descending: bool, nulls_last: bool) -> i64:
+    if a == b:
+        return 0
+    if a < 0 || b < 0:
+        first_null := if a < 0: -1 else: 1
+        return if nulls_last: -first_null else: first_null
+    up := if a < b: -1 else: 1
+    if descending: -up else: up
+
+it_prop_with("inner and left joins equal a nested loop", gen=two_frames, cases=300, prop=fn!(
+    input: ((List[i64?], List[f64?], List[string?]), (List[i64?], List[f64?], List[string?])),
+):
+    let (l, r) = input
+    left := frame(&l)
+    right := frame(&r)
+    for nulls_equal in [false, true]:
+        let mut pairs: List[(i64, i64)] = []
+        let mut with_unmatched: List[(i64, i64)] = []
+        for i in 0..l._0.len():
+            let matched = false
+            for j in 0..r._0.len():
+                if l._0[i] == r._0[j] && (nulls_equal || l._0[i].is_some()):
+                    pairs.push((i64(i), i64(j)))
+                    with_unmatched.push((i64(i), i64(j)))
+                    matched = true
+            if !matched:
+                with_unmatched.push((i64(i), -1))
+        for (how, want) in [(JoinHow.Inner, pairs), (JoinHow.Left, with_unmatched)]:
+            got := left.join(&right, ["k"], how, nulls_equal)
+            expected := DataFrame::new(
+                [
+                    left.column("k").gather(&[for p in want => p._0]),
+                    left.column("v").gather(&[for p in want => p._0]),
+                    left.column("s").gather(&[for p in want => p._0]),
+                    right.column("v").gather(&[for p in want => p._1]).rename("v_right"),
+                    right.column("s").gather(&[for p in want => p._1]).rename("s_right"),
+                ],
+            )
+            assert(got.equals(&expected), reason="${debug(how)} join, nulls_equal=$nulls_equal")
+)
+
+it_prop_with("group counts and sums equal per-key loops; unique keeps first rows", gen=rows, cases=300, prop=fn!(
+    input: (List[i64?], List[f64?], List[string?]),
+):
+    df := frame(&input)
+    groups := df.group_by(["k"]).agg([Agg::len(), Agg::count("v").alias("n"), Agg::sum("v")])
+    keys := groups.get::[i64]("k")
+    let mut first_seen: List[i64?] = []
+    for k in input._0:
+        if !first_seen.contains(&k):
+            first_seen.push(k)
+    assert(keys.to_options() == first_seen, reason="groups not in first-appearance order")
+    for g in 0..keys.len():
+        let rows = 0
+        let present = 0
+        let sum = 0.0
+        for i in 0..input._0.len():
+            if input._0[i] == keys.get(g):
+                rows += 1
+                match input._1[i]:
+                    .Some(v) =>
+                        present += 1
+                        sum += v
+                    .None => ()
+        assert(groups.get::[i64]("len").raw(g) == rows)
+        assert(groups.get::[i64]("n").raw(g) == present)
+        got := groups.get::[f64]("v").raw(g)
+        assert(
+            (got.is_nan() && sum.is_nan())
+            || got == sum
+            || (got - sum).abs() <= 1.0e-12 * sum.abs(),
+            reason="sum $got, want $sum",
+        )
+    u := df.unique(["k", "s"])
+    assert(u.height() == df.select(["k", "s"]).unique().height())
+    assert(u.unique(["k", "s"]).equals(&u), reason="unique rows repeat")
+)
+
+it_prop_with("filter equals take of the true rows", gen=rows, cases=200, prop=fn!(
+    input: (List[i64?], List[f64?], List[string?]),
+):
+    df := frame(&input)
+    mask := df.get::[i64]("k").map(fn(k: i64) -> bool: k % 2 == 0)
+    rows := [for i in 0..mask.len() if mask.get(i) == .Some(true) => i]
+    assert(df.filter(&mask).equals(&df.take(&rows)))
+)
+
+it_prop_with("CSV and JSON read back what they write", gen=rows, cases=300, prop=fn!(
+    input: (List[i64?], List[f64?], List[string?]),
+):
+    df := frame(&input)
+    # Text that looks like a number or is all missing reads back as
+    # another type, so the round trip keeps letters in `s`.
+    letters := df.with_column(
+        Series::new("s", df.get::[string]("s").map(fn(s: string) -> string: "w" + s))
+    )
+    if (
+        df.height() > 0
+        && letters.get::[i64]("k").count() > 0
+        && letters.get::[f64]("v").count() > 0
+        && letters.get::[string]("s").count() > 0
+    ):
+        back := read_csv(letters.to_csv()).expect("CSV reads back")
+        assert(back.equals(&letters), reason="CSV round trip of ${debug(letters.to_csv())}")
+        finite := letters.with_column(Series::new("v", letters.get::[f64]("v").map(finite_or_half)))
+        again := read_json(finite.to_json()).expect("JSON reads back")
+        assert(again.equals(&finite), reason="JSON round trip of ${finite.to_json()}")
+)
+
+fn finite_or_half(v: f64) -> f64:
+    if v.is_finite(): v else: 0.5
+
+# One seed per case, expanded with SplitMix64: thousands of draws would
+# exceed what `Choices` records for a case.
+fn big_ints(c: &mut Choices) -> (List[i64], List[f64]):
+    let state = c.int(0u64..=0xffff_ffff_ffff)
+    n := c.int(513usize..=3000)
+    spread := c.choose([3u64, 1000, 0])
+    let mut ints: List[i64] = []
+    let mut floats: List[f64] = []
+    specials := [0.0, -0.0, 0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0, 1.5, -1.5, 5.0e-324, -1.0e300, 2.0]
+    extremes := [-9223372036854775807 - 1, 9223372036854775807, 0]
+    for _ in 0..n:
+        state = state.wrapping_add(0x9e3779b97f4a7c15)
+        let z = state
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb)
+        z = z ^ (z >> 31)
+        ints.push(
+            if z % 50 == 0:
+                extremes[usize((z >> 8) % 3)]
+            else if spread == 0:
+                i64(z >> 1) - 4611686018427387904
+            else:
+                i64((z >> 8) % (2 * spread + 1)) - i64(spread)
+        )
+        floats.push(specials[usize((z >> 20) % 10)])
+    (ints, floats)
+
+# The stable comparison sort the radix sort must agree with.
+fn reference[T < Element](c: &Column[T], descending: bool) -> List[usize]:
+    let mut rows = [for i in 0..c.len() => i]
+    values := c.values()
+    if descending:
+        rows.sort_by(fn(a: &usize, b: &usize) -> Ordering: T::compare(values[*b], values[*a]))
+    else:
+        rows.sort_by(fn(a: &usize, b: &usize) -> Ordering: T::compare(values[*a], values[*b]))
+    rows
+
+it_prop_with("long columns sort by radix as a stable comparison sort does", gen=big_ints, cases=60, prop=fn!(
+    input: (List[i64], List[f64]),
+):
+    let (ints, floats) = input
+    a := Column::new(ints)
+    b := Column::new(floats)
+    for descending in [false, true]:
+        assert(
+            a.arg_sort(descending) == reference(&a, descending),
+            reason="i64, descending=$descending",
+        )
+        assert(
+            b.arg_sort(descending) == reference(&b, descending),
+            reason="f64, descending=$descending",
+        )
+)

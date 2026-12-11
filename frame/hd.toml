@@ -1,2 +1,6 @@
 [package]
 name = "frame"
+
+# Polars fixtures under tests/data, written by reference/frame_fixtures.py.
+[dev-capabilities]
+FsRead = ["tests/data"]
