@@ -11,12 +11,15 @@
 ## Pure: the state is a value, never the `Random` capability or a global.
 ## Copy a generator to replay it; `spawn` gives independent children.
 ##
-## Many draws at once come as `ndarray` arrays, as NumPy's sized calls
-## return ndarrays: `rng.standard_normal_n(1000)` is NumPy's
-## `rng.standard_normal(1000)`. `shuffle` permutes the rows of an `Array`
-## in place; `permutation`, `choice`, `multinomial` and `dirichlet` return
-## one-axis arrays. Seed words and `bytes` stay lists: they are key
-## material, not data.
+## Many draws at once come as `ndarray` arrays of any shape, as NumPy's
+## `size=` calls return ndarrays: `rng.standard_normal_array([1000])` is
+## NumPy's `rng.standard_normal(1000)`, and `rng.normal_array([2, 3],
+## &[0.0, 10.0, 20.0], &1.0)` is `rng.normal([0, 10, 20], 1, size=(2, 3))`,
+## the means broadcast over the rows. Inputs are array-like: an `Array`, a
+## list or a number. `shuffle` permutes the rows of an `Array` in place;
+## `permutation`, `choice`, `multinomial` and `dirichlet` return one-axis
+## arrays. Seed words and `bytes` stay lists: they are key material, not
+## data.
 ##
 ## ```hd
 ## use dep.ndarray.{Array}
@@ -29,9 +32,15 @@
 ## # The same seed replays the same stream.
 ## assert_equal(default_rng(42).standard_normal(), x)
 ## # Five draws in one array: the stream five scalar draws give.
-## xs := default_rng(42).standard_normal_n(5)
+## xs := default_rng(42).standard_normal_array([5])
 ## assert_equal(xs.shape(), [5])
 ## assert_equal(xs[0], x)
+## # A 2 × 3 array, each column with its own mean.
+## ys := rng.normal_array([2, 3], &[0.0, 10.0, 20.0], &0.1)
+## assert(ys[(1, 2)] > 15.0)
+## # Array-like inputs: a list literal is a one-axis array.
+## p := rng.dirichlet(&[1.0, 2.0, 3.0])
+## assert((p.sum() - 1.0).abs() < 1.0e-12)
 ## # Shuffle the rows of a 3 × 2 matrix.
 ## let mut m = Array::from_list([0.0, 0.0, 1.0, 1.0, 2.0, 2.0], [3, 2])
 ## rng.shuffle(&mut m)

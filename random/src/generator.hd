@@ -3,7 +3,7 @@
 ## seed gives the same numbers.
 
 use dep.linalg.{LinalgError, cholesky}
-use dep.ndarray.{Array}
+use dep.ndarray.{Array, ArrayLike}
 use std.cmp.{max, min}
 use std.contract.require
 use pkg.bits.{BitGenerator, Pcg64, mul_hi}
@@ -138,48 +138,76 @@ impl[B < BitGenerator] Generator[B]:
             if v <= max:
                 return v
 
-    # ---- many draws at once ----
+    # ---- many draws at once: NumPy's `size=` ----
     #
-    # NumPy's sized calls (`random(n)`, `uniform(low, high, n)`, ...) draw
-    # one value after another exactly as n scalar calls do, so each of
-    # these equals n calls of its scalar form and NumPy's sized call. Each
-    # returns a one-axis array of the n draws, in order.
+    # NumPy's sized calls (`random(size)`, `normal(loc, scale, size)`, ...)
+    # draw one value after another, in row-major (C) order, exactly as
+    # scalar calls do, and leave the stream where those calls leave it.
+    # Each `*_array` form is that: an array of shape `size` (`[]` is 0-d,
+    # one draw; a 0 anywhere draws nothing). Array-like parameters
+    # broadcast to `size`, as NumPy requires, and element k is drawn with
+    # the parameters at k.
 
-    ## `n` draws of `random()`: NumPy's `random(n)`.
-    pub fn random_n(&mut self, n: usize) -> Array[f64]:
-        Array::vector([for _ in 0..n => self.random()])
+    ## `random()` draws in an array of shape `size`: NumPy's
+    ## `random(size)`.
+    pub fn random_array(&mut self, size: List[usize]) -> Array[f64]:
+        Array::from_list([for _ in 0..count(&size) => self.random()], size)
 
-    ## `n` draws of `uniform(low, high)`: NumPy's `uniform(low, high, n)`.
-    pub fn uniform_n(&mut self, n: usize, low: f64 = 0.0, high: f64 = 1.0) -> Array[f64]:
-        Array::vector([for _ in 0..n => self.uniform(low, high)])
-
-    ## `n` draws of `integers(low, high, endpoint)`: NumPy's
-    ## `integers(low, high, n, endpoint=endpoint)`.
-    pub fn integers_n(
+    ## `uniform(low, high)` draws in an array of shape `size`, `low` and
+    ## `high` broadcast to it: NumPy's `uniform(low, high, size)`.
+    pub fn uniform_array[L < ArrayLike[f64], H < ArrayLike[f64]](
         &mut self,
-        n: usize,
+        size: List[usize],
+        low: &L,
+        high: &H,
+    ) -> Array[f64]:
+        low := spread(low, &size)
+        high := spread(high, &size)
+        Array::from_list([for k in 0..low.len() => self.uniform(low[k], high[k])], size)
+
+    ## `integers(low, high, endpoint)` draws in an array of shape `size`:
+    ## NumPy's `integers(low, high, size, endpoint=endpoint)`, for number
+    ## bounds (array bounds are not built).
+    pub fn integers_array(
+        &mut self,
+        size: List[usize],
         low: i64,
         high: i64,
         endpoint: bool = false,
     ) -> Array[i64]:
-        Array::vector([for _ in 0..n => self.integers(low, high, endpoint)])
+        Array::from_list([for _ in 0..count(&size) => self.integers(low, high, endpoint)], size)
 
-    ## `n` draws of `standard_normal()`: NumPy's `standard_normal(n)`.
-    pub fn standard_normal_n(&mut self, n: usize) -> Array[f64]:
-        Array::vector([for _ in 0..n => self.standard_normal()])
+    ## `standard_normal()` draws in an array of shape `size`: NumPy's
+    ## `standard_normal(size)`.
+    pub fn standard_normal_array(&mut self, size: List[usize]) -> Array[f64]:
+        Array::from_list([for _ in 0..count(&size) => self.standard_normal()], size)
 
-    ## `n` draws of `normal(loc, scale)`: NumPy's `normal(loc, scale, n)`.
-    pub fn normal_n(&mut self, n: usize, loc: f64 = 0.0, scale: f64 = 1.0) -> Array[f64]:
-        Array::vector([for _ in 0..n => self.normal(loc, scale)])
+    ## `normal(loc, scale)` draws in an array of shape `size`, `loc` and
+    ## `scale` broadcast to it: NumPy's `normal(loc, scale, size)`.
+    pub fn normal_array[L < ArrayLike[f64], S < ArrayLike[f64]](
+        &mut self,
+        size: List[usize],
+        loc: &L,
+        scale: &S,
+    ) -> Array[f64]:
+        loc := spread(loc, &size)
+        scale := spread(scale, &size)
+        Array::from_list([for k in 0..loc.len() => self.normal(loc[k], scale[k])], size)
 
-    ## `n` draws of `standard_exponential()`: NumPy's
-    ## `standard_exponential(n)`.
-    pub fn standard_exponential_n(&mut self, n: usize) -> Array[f64]:
-        Array::vector([for _ in 0..n => self.standard_exponential()])
+    ## `standard_exponential()` draws in an array of shape `size`: NumPy's
+    ## `standard_exponential(size)`.
+    pub fn standard_exponential_array(&mut self, size: List[usize]) -> Array[f64]:
+        Array::from_list([for _ in 0..count(&size) => self.standard_exponential()], size)
 
-    ## `n` draws of `exponential(scale)`: NumPy's `exponential(scale, n)`.
-    pub fn exponential_n(&mut self, n: usize, scale: f64 = 1.0) -> Array[f64]:
-        Array::vector([for _ in 0..n => self.exponential(scale)])
+    ## `exponential(scale)` draws in an array of shape `size`, `scale`
+    ## broadcast to it: NumPy's `exponential(scale, size)`.
+    pub fn exponential_array[S < ArrayLike[f64]](
+        &mut self,
+        size: List[usize],
+        scale: &S,
+    ) -> Array[f64]:
+        scale := spread(scale, &size)
+        Array::from_list([for k in 0..scale.len() => self.exponential(scale[k])], size)
 
     # ---- normal and exponential, by ziggurat ----
 
@@ -784,10 +812,11 @@ impl[B < BitGenerator] Generator[B]:
 
     # ---- multivariate ----
 
-    ## Counts of `n` trials over outcomes with probabilities `pvals`, a
-    ## one-axis array (`multinomial(n, pvals)`): a chain of binomials. The
-    ## last probability is implied by the others.
-    pub fn multinomial(&mut self, n: i64, pvals: &Array[f64]) -> Array[i64]:
+    ## Counts of `n` trials over outcomes with probabilities `pvals`,
+    ## array-like of one axis (`multinomial(n, pvals)`): a chain of
+    ## binomials. The last probability is implied by the others.
+    pub fn multinomial[P < ArrayLike[f64]](&mut self, n: i64, pvals: &P) -> Array[i64]:
+        pvals := pvals.to_array()
         require("pvals has one axis"):
             pvals.ndim() == 1
         Array::vector(self.multinomial_list(n, &pvals.to_list()))
@@ -817,10 +846,11 @@ impl[B < BitGenerator] Generator[B]:
             out[d - 1] = dn
         out
 
-    ## A point on the simplex with concentrations `alpha`, a one-axis
-    ## array (`dirichlet`): normalized gammas, or stick-breaking betas when
-    ## every α < 0.1.
-    pub fn dirichlet(&mut self, alpha: &Array[f64]) -> Array[f64]:
+    ## A point on the simplex with concentrations `alpha`, array-like of
+    ## one axis (`dirichlet`): normalized gammas, or stick-breaking betas
+    ## when every α < 0.1.
+    pub fn dirichlet[A < ArrayLike[f64]](&mut self, alpha: &A) -> Array[f64]:
+        alpha := alpha.to_array()
         require("alpha has one axis"):
             alpha.ndim() == 1
         Array::vector(self.dirichlet_list(&alpha.to_list()))
@@ -862,18 +892,21 @@ impl[B < BitGenerator] Generator[B]:
     ## A draw from the normal with this mean and covariance, through the
     ## Cholesky factor: `multivariate_normal(mean, cov,
     ## method='cholesky')`, `mean` of one axis (length n) and `cov` an
-    ## n × n array of two axes. Fails when `cov` is not positive definite.
-    pub fn multivariate_normal(
+    ## n × n array of two axes, both array-like. Fails when `cov` is not
+    ## positive definite.
+    pub fn multivariate_normal[M < ArrayLike[f64], C < ArrayLike[f64]](
         &mut self,
-        mean: &Array[f64],
-        cov: &Array[f64],
+        mean: &M,
+        cov: &C,
     ) -> Result[Array[f64], LinalgError]:
+        mean := mean.to_array()
+        cov := cov.to_array()
         require("mean has one axis"):
             mean.ndim() == 1
         n := mean.len()
         require("cov is n×n for a mean of length n"):
             cov.shape() == [n, n]
-        l := cholesky(cov)?.to_list()
+        l := cholesky(&cov)?.to_list()
         m := mean.to_list()
         z := [for _ in 0..n => self.standard_normal()]
         .Ok(Array::vector([for i in 0..n => m[i] + dot_row(&l, i, &z)]))
@@ -979,15 +1012,16 @@ impl[B < BitGenerator] Generator[B]:
                 idx[i] = t
         [for v in idx => usize(v)]
 
-    ## `size` indices drawn with probabilities `p`, a one-axis array, as a
-    ## one-axis array (`choice(len(p), size, replace, p=p)`). Without
+    ## `size` indices drawn with probabilities `p`, array-like of one axis,
+    ## as a one-axis array (`choice(len(p), size, replace, p=p)`). Without
     ## replacement they are distinct.
-    pub fn choice_weighted(
+    pub fn choice_weighted[P < ArrayLike[f64]](
         &mut self,
-        p: &Array[f64],
+        p: &P,
         size: usize,
         replace: bool = true,
     ) -> Array[usize]:
+        p := p.to_array()
         require("p has one axis"):
             p.ndim() == 1
         Array::vector(self.choice_weighted_list(&p.to_list(), size, replace))
@@ -1103,3 +1137,29 @@ fn search_right(c: &List[f64], x: f64) -> usize:
         else:
             hi = mid
     lo
+
+# The number of elements in an array of this shape.
+fn count(size: &List[usize]) -> usize:
+    let n = 1
+    for d in size:
+        n *= d
+    n
+
+# Whether an array of `shape` broadcasts to `size`: aligned from the
+# right, each of its axes equals `size`'s or is 1 (NumPy raises otherwise).
+fn broadcasts_to(shape: &List[usize], size: &List[usize]) -> bool:
+    if shape.len() > size.len():
+        return false
+    extra := size.len() - shape.len()
+    for k in 0..shape.len():
+        if shape[k] != 1 && shape[k] != size[extra + k]:
+            return false
+    true
+
+# A parameter broadcast to `size`, in row-major order: one value for each
+# draw.
+fn spread[X < ArrayLike[f64]](x: &X, size: &List[usize]) -> List[f64]:
+    x := x.to_array()
+    require("the parameter broadcasts to size"):
+        broadcasts_to(&x.shape(), size)
+    x.broadcast_to(size).to_list()

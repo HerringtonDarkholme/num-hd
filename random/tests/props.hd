@@ -1,8 +1,8 @@
 # Properties: jump-ahead agrees with stepping, draws stay in range,
 # sampling without replacement is distinct, shuffling moves whole rows of
-# any layout, the `_n` draws are the scalar draws, and every
-# distribution's sample mean sits within five standard errors of its true
-# mean.
+# any layout, shaped draws are the scalar draws in row-major order with
+# each element's broadcast parameters, and every distribution's sample
+# mean sits within five standard errors of its true mean.
 
 use dep.ndarray.{Array, IntoArray}
 use pkg.{BitGenerator, Generator, Pcg64, Pcg64Dxsm, default_rng}
@@ -106,13 +106,17 @@ it_prop_with("shuffle moves whole rows, in permutation's order, for any layout",
     assert_equal(g.next_u64(), h.next_u64())
 )
 
-fn counts(c: &mut Choices) -> (u64, usize):
-    (c.int(0u64..=0xffff_ffff), c.int(0usize..=300))
+fn shapes(c: &mut Choices) -> (u64, List[usize]):
+    rank := c.int(0usize..=3)
+    (c.int(0u64..=0xffff_ffff), [for _ in 0..rank => c.int(0usize..=6)])
 
-it_prop_with("each _n draw is n scalar draws and leaves the stream there", gen=counts, cases=100, prop=fn!(
-    input: (u64, usize),
+it_prop_with("a shaped draw is that many scalar draws, reshaped, and leaves the stream there", gen=shapes, cases=100, prop=fn!(
+    input: (u64, List[usize]),
 ):
-    let (seed, n) = input
+    let (seed, size) = input
+    let n = 1
+    for d in size:
+        n *= d
     let mut g = default_rng(seed)
     let mut h = default_rng(seed)
     want := [
@@ -124,20 +128,48 @@ it_prop_with("each _n draw is n scalar draws and leaves the stream there", gen=c
         [for _ in 0..n => h.exponential(4.0)]...,
     ]
     let mut got: List[f64] = []
-    for a in [
-        g.random_n(n),
-        g.uniform_n(n, -2.0, 3.0),
-        g.standard_normal_n(n),
-        g.normal_n(n, 1.0, 0.5),
-        g.standard_exponential_n(n),
-        g.exponential_n(n, 4.0),
-    ]:
-        assert_equal(a.shape(), [n])
+    let arrays: List[Array[f64]] = [
+        g.random_array(size),
+        g.uniform_array(size, &-2.0, &3.0),
+        g.standard_normal_array(size),
+        g.normal_array(size, &1.0, &0.5),
+        g.standard_exponential_array(size),
+        g.exponential_array(size, &4.0),
+    ]
+    for a in arrays:
+        assert_equal(a.shape(), size)
         for v in a.to_list():
             got.push(v)
     assert_equal([for v in got => v.to_bits()], [for v in want => v.to_bits()])
-    ints := g.integers_n(n, -5, 1000000, true)
+    ints := g.integers_array(size, -5, 1000000, true)
+    assert_equal(ints.shape(), size)
     assert_equal(ints.to_list(), [for _ in 0..n => h.integers(-5, 1000000, true)])
+    assert_equal(g.next_u64(), h.next_u64())
+)
+
+fn grids(c: &mut Choices) -> (u64, usize, usize):
+    (c.int(0u64..=0xffff_ffff), c.int(0usize..=5), c.int(1usize..=5))
+
+it_prop_with("a row of parameters over a matrix size is element-wise scalar draws", gen=grids, cases=100, prop=fn!(
+    input: (u64, usize, usize),
+):
+    let (seed, rows, cols) = input
+    # One parameter per column, as a row; the other a column or a number.
+    loc := [for j in 0..cols => f64(j) * 10.0 - 5.0]
+    scale := Array::from_list([for i in 0..rows => 0.5 + f64(i)], [rows, 1])
+    high := [for j in 0..cols => loc[j] + f64(j) + 1.0]
+    let mut g = default_rng(seed)
+    let mut h = default_rng(seed)
+    x := g.normal_array([rows, cols], &loc, &scale)
+    u := g.uniform_array([rows, cols], &Array::vector(loc), &high)
+    e := g.exponential_array([rows, cols], &scale)
+    assert_equal(x.shape(), [rows, cols])
+    want_x := [for i in 0..rows for j in 0..cols => h.normal(loc[j], scale[(i, 0)])]
+    want_u := [for i in 0..rows for j in 0..cols => h.uniform(loc[j], high[j])]
+    want_e := [for i in 0..rows for j in 0..cols => h.exponential(scale[(i, 0)])]
+    assert_equal([for v in x.to_list() => v.to_bits()], [for v in want_x => v.to_bits()])
+    assert_equal([for v in u.to_list() => v.to_bits()], [for v in want_u => v.to_bits()])
+    assert_equal([for v in e.to_list() => v.to_bits()], [for v in want_e => v.to_bits()])
     assert_equal(g.next_u64(), h.next_u64())
 )
 

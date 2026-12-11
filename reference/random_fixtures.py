@@ -276,6 +276,66 @@ more = rng.spawn(1)
 data["gen_spawn"] = [floats(c.random(5)) for c in children + more]
 data["gen_dxsm"] = floats(np.random.Generator(np.random.PCG64DXSM(SEED)).standard_normal(20))
 
+# Shaped draws: NumPy's `size=` with array parameters that broadcast to
+# it. Each case has its own seed; values are in C order, and `after` and
+# `next` record where the stream is left.
+def param(x):
+    a = np.asarray(x, dtype=np.float64)
+    return {"shape": list(a.shape), "data": floats(a)}
+
+
+row3 = [0.0, 10.0, -5.0]
+mat23 = [[1.0, 2.0, 0.5], [3.0, 0.25, 4.0]]
+col3 = [[1.0], [2.0], [3.0]]
+SHAPED = [
+    ("random", [], [], {}),
+    ("standard_normal", [7], [], {}),
+    ("standard_exponential", [3, 4], [], {}),
+    ("random", [2, 3, 4], [], {}),
+    ("normal", [], [1.5, 2.0], {}),
+    # A row of means over a 2 × 3 matrix of scales.
+    ("normal", [2, 3], [row3, mat23], {}),
+    # Rows against a column, in three axes.
+    ("normal", [4, 3, 3], [row3, col3], {}),
+    ("uniform", [2, 3], [row3, [[20.0, 30.0, 40.0], [11.0, 12.0, 13.0]]], {}),
+    ("uniform", [5, 3], [-1.0, [1.0, 2.0, 3.0]], {}),
+    ("exponential", [3, 2, 5], [[[0.5], [4.0]]], {}),
+    ("normal", [0, 3], [row3, 1.0], {}),
+    ("standard_normal", [4, 0, 2], [], {}),
+    ("integers", [2, 3, 4], [-7, 3**30], {"endpoint": False}),
+    ("integers", [5, 2], [0, 10], {"endpoint": True}),
+    ("integers", [3], [0, 2**32], {"endpoint": False}),
+    ("integers", [], [-5, 5], {"endpoint": False}),
+    ("integers", [2, 0], [0, 10], {"endpoint": False}),
+]
+shaped = []
+for i, (name, size, args, kw) in enumerate(SHAPED):
+    seed = SEED + 1000 + i
+    rng = np.random.default_rng(seed)
+    if name == "integers":
+        vals = rng.integers(args[0], args[1], size=tuple(size), dtype=np.int64, **kw)
+        entry_args = [int(a) for a in args] + [int(kw["endpoint"])]
+    else:
+        vals = getattr(rng, name)(*args, size=tuple(size))
+        entry_args = [param(a) for a in args]
+    assert list(np.shape(vals)) == size
+    # The same stream as scalar draws in C order with each element's
+    # parameters.
+    check = np.random.default_rng(seed)
+    count = int(np.prod(size))
+    if name == "integers":
+        want = [check.integers(args[0], args[1], dtype=np.int64, **kw) for _ in range(count)]
+    else:
+        spread = [np.broadcast_to(np.asarray(a, dtype=np.float64), size).ravel() for a in args]
+        want = [getattr(check, name)(*[p[k] for p in spread]) for k in range(count)]
+    assert np.array_equal(np.ravel(vals), want), (name, size)
+    assert check.bit_generator.state == rng.bit_generator.state, (name, size)
+    integral = name == "integers"
+    shaped.append({"name": name, "seed": seed, "size": size, "args": entry_args,
+                   "values": ints(vals) if integral else floats(vals),
+                   "after": state(rng.bit_generator), "next": int(rng.bit_generator.random_raw())})
+data["shaped"] = shaped
+
 OUT.parent.mkdir(parents=True, exist_ok=True)
 OUT.write_text(json.dumps(data) + "\n")
 print(f"wrote {OUT} ({OUT.stat().st_size // 1024} KiB)")

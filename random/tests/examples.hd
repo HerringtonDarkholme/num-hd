@@ -1,7 +1,7 @@
 # Usage, and the error a draw can return.
 
 use dep.linalg.{LinalgError}
-use dep.ndarray.{Array, IntoArray}
+use dep.ndarray.{Array, IntoArray, broadcast_shape}
 use pkg.{Generator, Pcg64Dxsm, SeedSequence, default_rng}
 
 it("independent streams for workers, from one seed"):
@@ -15,9 +15,44 @@ it("independent streams for workers, from one seed"):
 
 it("PCG64DXSM from a seed sequence, and many draws in one array"):
     let mut g = Generator::new(Pcg64Dxsm::new(SeedSequence::from_seeds(&[1, 2, 3])))
-    xs := g.uniform_n(1000, 10.0, 20.0)
+    xs := g.uniform_array([1000], &10.0, &20.0)
     assert_equal(xs.shape(), [1000])
     assert(xs.min() >= 10.0 && xs.max() < 20.0)
+
+it("NumPy's size= and broadcast parameters: one column per mean"):
+    let mut g = default_rng(11)
+    # rng.normal(loc=[0, 100, 200], scale=1, size=(4, 3))
+    x := g.normal_array([4, 3], &[0.0, 100.0, 200.0], &1.0)
+    assert_equal(x.shape(), [4, 3])
+    for i in 0..4:
+        for j in 0..3:
+            assert((x[(i, j)] - 100.0 * f64(j)).abs() < 10.0)
+    # NumPy's size=None with array parameters is their broadcast shape.
+    lo := Array::from_list([0.0, 1.0], [2, 1])
+    hi := [5.0, 6.0, 7.0]
+    u := g.uniform_array(broadcast_shape(&lo.shape(), &[3]), &lo, &hi)
+    assert_equal(u.shape(), [2, 3])
+    # A 0-d draw: size [].
+    assert_equal(g.standard_normal_array([]).ndim(), 0)
+
+it("array-like inputs: list literals and arrays alike"):
+    let mut g = default_rng(3)
+    d := g.dirichlet(&[1.0, 2.0, 3.0])
+    assert((d.sum() - 1.0).abs() < 1.0e-12)
+    counts := g.multinomial(10, &[0.5, 0.5])
+    assert_equal(counts.sum(), i64(10))
+    picks := g.choice_weighted(&[0.0, 1.0, 0.0], 3)
+    assert_equal(picks.to_list(), [1, 1, 1])
+    m := g.multivariate_normal(&[1.0, 2.0], &Array::from_list([1.0, 0.0, 0.0, 1.0], [2, 2]))
+        .unwrap()
+    assert_equal(m.shape(), [2])
+    # The same draws from a list and from an Array.
+    let mut a = default_rng(5)
+    let mut b = default_rng(5)
+    assert_equal(
+        a.dirichlet(&[0.3, 0.7]).to_list(),
+        b.dirichlet(&Array::vector([0.3, 0.7])).to_list(),
+    )
 
 it("shuffling a matrix moves its rows"):
     let mut g = default_rng(7)

@@ -196,19 +196,19 @@ it("every scalar distribution draws NumPy's values"):
             for i in 0..want.len():
                 assert_ulps(draw_float(&mut g, name, &a), want[i], "$what[$i]", scale)
 
-# The draws with an `_n` form, as one call: NumPy's sized call, and
+# The draws with an `*_array` form, sized `[n]`: NumPy's sized call, and
 # exactly the scalar draws one after another.
-fn draw_n(g: &mut Generator[Pcg64], name: string, a: &List[Json], n: usize) -> List[f64]?:
+fn draw_array(g: &mut Generator[Pcg64], name: string, a: &List[Json], n: usize) -> List[f64]?:
     match name:
-        "random" => .Some(g.random_n(n).to_list())
-        "uniform" => .Some(g.uniform_n(n, low=num(a[0]), high=num(a[1])).to_list())
-        "standard_normal" => .Some(g.standard_normal_n(n).to_list())
-        "normal" => .Some(g.normal_n(n, loc=num(a[0]), scale=num(a[1])).to_list())
-        "standard_exponential" => .Some(g.standard_exponential_n(n).to_list())
-        "exponential" => .Some(g.exponential_n(n, scale=num(a[0])).to_list())
+        "random" => .Some(g.random_array([n]).to_list())
+        "uniform" => .Some(g.uniform_array([n], &num(a[0]), &num(a[1])).to_list())
+        "standard_normal" => .Some(g.standard_normal_array([n]).to_list())
+        "normal" => .Some(g.normal_array([n], &num(a[0]), &num(a[1])).to_list())
+        "standard_exponential" => .Some(g.standard_exponential_array([n]).to_list())
+        "exponential" => .Some(g.exponential_array([n], &num(a[0])).to_list())
         _ => .None
 
-it("the _n draws equal NumPy's sized calls and the scalar draws in a row"):
+it("the *_array draws equal NumPy's sized calls and the scalar draws in a row"):
     all := fixtures!()
     seed := seed!()
     let checked = 0
@@ -218,11 +218,11 @@ it("the _n draws equal NumPy's sized calls and the scalar draws in a row"):
         n := list(field(&c, "values")).len()
         let mut g = default_rng(seed)
         let mut h = default_rng(seed)
-        what := "${name}_n ${debug([for a in args => num(a)])}"
+        what := "${name}_array ${debug([for a in args => num(a)])}"
         if name == "integers":
             checked += 1
-            got := g.integers_n(
-                n,
+            got := g.integers_array(
+                [n],
                 int(args[0]),
                 int(args[1]),
                 endpoint=args[2].as_i64().unwrap() == 1,
@@ -234,7 +234,7 @@ it("the _n draws equal NumPy's sized calls and the scalar draws in a row"):
                 reason="$what differs from the scalar draws",
             )
         else:
-            match draw_n(&mut g, name, &args, n):
+            match draw_array(&mut g, name, &args, n):
                 .None => continue
                 .Some(got) =>
                     checked += 1
@@ -247,7 +247,48 @@ it("the _n draws equal NumPy's sized calls and the scalar draws in a row"):
                         )
         # The generator is left where n scalar draws leave it.
         assert(g.next_u64() == h.next_u64(), reason="$what: stream position")
-    assert(checked >= 12, reason="only $checked cases have an _n form")
+    assert(checked >= 12, reason="only $checked cases have an *_array form")
+
+# A fixture parameter: its data in row-major order, and its shape.
+fn param(j: &Json) -> Array[f64]:
+    Array::from_list(floats(field(j, "data")), [for d in words(field(j, "shape")) => usize(d)])
+
+fn draw_shaped(
+    g: &mut Generator[Pcg64],
+    name: string,
+    size: List[usize],
+    a: &List[Array[f64]],
+) -> Array[f64]:
+    match name:
+        "random" => g.random_array(size)
+        "standard_normal" => g.standard_normal_array(size)
+        "standard_exponential" => g.standard_exponential_array(size)
+        "uniform" => g.uniform_array(size, &a[0], &a[1])
+        "normal" => g.normal_array(size, &a[0], &a[1])
+        _ => g.exponential_array(size, &a[0])
+
+it("shaped draws, with parameters broadcast to the size, are NumPy's bit for bit"):
+    for c in list(field(&fixtures!(), "shaped")):
+        name := field(&c, "name").as_text().unwrap()
+        size := [for d in words(field(&c, "size")) => usize(d)]
+        args := list(field(&c, "args"))
+        let mut g = default_rng(word(field(&c, "seed")))
+        what := "$name ${debug(size)}"
+        if name == "integers":
+            got := g.integers_array(size, int(args[0]), int(args[1]), int(args[2]) == 1)
+            assert_equal(got.shape(), size)
+            assert(got.to_list() == ints(field(&c, "values")), reason=what)
+        else:
+            got := draw_shaped(&mut g, name, size, &[for x in args => param(&x)])
+            assert_equal(got.shape(), size)
+            want := floats(field(&c, "values"))
+            assert(
+                [for v in got.to_list() => v.to_bits()] == [for v in want => v.to_bits()],
+                reason="$what: ${debug(got.to_list())}, NumPy ${debug(want)}",
+            )
+        # The stream is where NumPy leaves it, buffered 32-bit half included.
+        assert_state(g.bit_generator().state(), &field(&c, "after"), "$what after")
+        assert(g.next_u64() == word(field(&c, "next")), reason="$what: next draw")
 
 it("bytes, multinomial, dirichlet, multivariate normal"):
     all := fixtures!()
