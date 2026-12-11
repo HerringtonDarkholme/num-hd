@@ -1104,7 +1104,7 @@ re-exports std and is retired.
 Measured 2026-12-10 on an Apple M3 Max: hd 0.0.11 `--release` against NumPy
 2.5.5 and SciPy 1.18.1, best of several runs, 10 million f64 unless noted.
 Reproduce with `cd bench && hd run --release` and
-`uv run --no-project --with numpy --with scipy python bench/vs_numpy.py`.
+`uv run --no-project --with numpy --with scipy --with polars python bench/vs_numpy.py`.
 
 | Work | NumPy / SciPy | hd, plain loop | hd, tuned | Result |
 |---|---|---|---|---|
@@ -1138,33 +1138,37 @@ Returning the outputs and storing them in the loop gave 2.4x. What remains
 is scalar complex arithmetic against pocketfft's vectorized kernels.
 
 `ndarray` on 1000 × 1000 f64 (ms per call), then an FFT along each axis of
-a 1000 × 1024 complex array: `update_lanes` with a plan's `process`
-against `numpy.fft.fft(z, axis=k)` / `scipy.fft.fft`.
+a 1000 × 1024 complex array: `fft(&z, axis)` against
+`numpy.fft.fft(z, axis=k)` / `scipy.fft.fft`. Remeasured 2026-12-11 after
+the move to `Array` everywhere, with both sides run back to back at load
+5–6 from other work. Every hd row is within 10% of its list-era number;
+the FFT rows went from 9.4 and 19.4 ms.
 
 | Operation | NumPy | hd (`ndarray`) | Result |
 |---|---|---|---|
-| `a + b` | 0.22 | 1.42 | NumPy 6.5x faster |
-| `a + row` (broadcast) | 0.35 | 1.82 | NumPy 5x faster |
-| `a * 2.0` | 0.15 | 1.13 | NumPy 7.5x faster |
-| `a.T + b` | 0.70 | 2.03 | NumPy 3x faster |
-| `a.sum()` | 0.13 | 0.28 | NumPy 2.2x faster |
-| sum along axis 0 / 1 | 0.14 / 0.13 | 0.75 / 0.28 | NumPy 5x / 2.1x faster |
-| `a.T` copied | 0.65 | 1.06 | NumPy 1.6x faster |
-| FFT along axis 1 | 2.8 (SciPy 2.7) | 9.4 | pocketfft 3.4x faster |
-| FFT along axis 0 | 7.2 (SciPy 6.6) | 19.4 | pocketfft 2.7–2.9x faster |
+| `a + b` | 0.24 | 1.40 | NumPy 5.8x faster |
+| `a + row` (broadcast) | 0.40 | 2.03 | NumPy 5x faster |
+| `a * 2.0` | 0.15 | 1.14 | NumPy 7.6x faster |
+| `a.T + b` | 0.83 | 2.13 | NumPy 2.6x faster |
+| `a.sum()` | 0.13 | 0.29 | NumPy 2.3x faster |
+| sum along axis 0 / 1 | 0.14 / 0.13 | 0.74 / 0.28 | NumPy 5.2x / 2.1x faster |
+| `a.T` copied | 0.55 | 0.92 | NumPy 1.7x faster |
+| FFT along axis 1 | 3.0 (SciPy 2.9) | 8.1 | pocketfft 2.7x faster |
+| FFT along axis 0 | 8.1 (SciPy 7.6) | 19.2 | pocketfft 2.4–2.5x faster |
 
-`linalg` on a 200 × 200 f64 matrix (ms per call). NumPy calls Apple
-Accelerate's LAPACK; the times are the same with one thread.
+`linalg` on a 200 × 200 f64 matrix, a 2-axis `Array` (ms per call,
+remeasured 2026-12-11 as above). NumPy calls Apple Accelerate's LAPACK; the
+times are the same with one thread.
 
 | Operation | NumPy | hd (`linalg`) | Result |
 |---|---|---|---|
-| `a @ a` | 0.05 | 6.4 | BLAS 125x faster |
-| `solve` | 0.12 | 3.6 | 30x |
-| `inv` | 0.22 | 9.8 | 45x |
-| `qr` | 0.59 | 8.7 | 15x |
-| `eigh` (values and vectors) | 1.3–1.5 | 8.2 | 6x |
-| `eigvals` | 1.8–2.4 | 10.3 | 4–6x |
-| `svd` | 2.3–2.6 | 117 | 50x: Jacobi does several times LAPACK's flops |
+| `a @ a` | 0.05 | 6.1 | BLAS 120x faster |
+| `solve` | 0.12 | 3.3 | 28x |
+| `inv` | 0.22 | 9.6 | 44x |
+| `qr` | 0.58 | 9.5 | 16x |
+| `eigh` (values and vectors) | 1.4 | 8.3 | 6x |
+| `eigvals` | 1.9 | 10.3 | 5x |
+| `svd` | 2.5 | 130 | 50x: Jacobi does several times LAPACK's flops |
 
 What this says:
 
