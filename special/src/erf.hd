@@ -1,11 +1,8 @@
 ## The error function, its complement, and their inverses.
 
-use pkg.incomplete.upper_cf
-
 NAN := 0.0 / 0.0
 INF := 1.0 / 0.0
 TWO_OVER_SQRT_PI := 1.1283791670955126
-INV_SQRT_PI := 0.5641895835477563
 SQRT_PI := 1.772453850905516
 
 ## erf(x) = (2/√π) ∫₀ˣ e^(−t²) dt.
@@ -13,9 +10,9 @@ pub fn erf(x: f64) -> f64:
     if x.is_nan():
         return x
     a := x.abs()
-    if a < 1.25:
-        return erf_series(x)
-    (1.0 - erfc_fraction(a)).copysign(x)
+    if a < 1.0:
+        return erf_small(x)
+    (1.0 - erfc_large(a)).copysign(x)
 
 ## erfc(x) = 1 − erf(x), accurate where erf(x) is close to 1.
 pub fn erfc(x: f64) -> f64:
@@ -23,10 +20,10 @@ pub fn erfc(x: f64) -> f64:
         return x
     if x < 0.0:
         return 2.0 - erfc(-x)
-    if x < 1.25:
-        # erfc ≥ 0.08 here, so 1 − erf loses at most about one digit.
-        return 1.0 - erf_series(x)
-    erfc_fraction(x)
+    if x < 1.0:
+        # erfc > 0.15 here, so 1 − erf loses at most about one digit.
+        return 1.0 - erf_small(x)
+    erfc_large(x)
 
 ## The inverse of `erf` on [−1, 1]: ±∞ at ±1, NaN outside.
 pub fn erfinv(y: f64) -> f64:
@@ -82,25 +79,110 @@ pub fn erfcinv(q: f64) -> f64:
 
 # erf(x) = (2/√π) e^(−x²) Σ 2ⁿ x^(2n+1) / (1·3·…·(2n+1)): all terms
 # positive, so no cancellation.
-fn erf_series(x: f64) -> f64:
-    x2 := x * x
-    let term = x
-    let sum = x
-    let n = 0.0
-    while term.abs() > 1.0e-17 * sum.abs():
-        n += 1.0
-        term = term * 2.0 * x2 / (2.0 * n + 1.0)
-        sum += term
-    TWO_OVER_SQRT_PI * (-x2).exp() * sum
+# erf for |x| < 1: Cephes' x·T(x²)/U(x²), as SciPy's `erf`.
+fn erf_small(x: f64) -> f64:
+    z := x * x
+    t := (
+        (
+            (
+                (9.60497373987051638749e0 * z + 9.00260197203842689217e1) * z
+                + 2.23200534594684319226e3
+            ) * z
+            + 7.00332514112805075473e3
+        ) * z
+        + 5.55923013010394962768e4
+    )
+    u := (
+        (
+            (
+                ((z + 3.35617141647503099647e1) * z + 5.21357949780152679795e2) * z
+                + 4.59432382970980127987e3
+            ) * z
+            + 2.26290000613890934246e4
+        ) * z
+        + 4.92673942608635921086e4
+    )
+    x * t / u
 
-# erfc(x) = Q(1/2, x²), by the continued fraction, for x ≥ 1.25.
-fn erfc_fraction(x: f64) -> f64:
-    # The prefactor e^(−x²) (x²)^(1/2) / Γ(1/2). x² is carried as hi + lo,
-    # since rounding it would cost x² ulps in e^(−x²): 5e-14 at x = 22.
+# erfc for x ≥ 1: e^(−x²) times Cephes' rational P(x)/Q(x) below 8 and
+# R(x)/S(x) above, as SciPy's `erfc`. Cephes rounds x² inside the
+# exponential, which costs x² ulps (its 5.7e-14 peak); here x² is
+# carried as hi + lo, so e^(−x²) keeps full precision.
+fn erfc_large(x: f64) -> f64:
     x2 := x * x
     let (h, l) = split(x)
     lo := ((h * h - x2) + 2.0 * h * l) + l * l
-    (-x2).exp() * (1.0 - lo) * x * INV_SQRT_PI * upper_cf(0.5, x2)
+    e := (-x2).exp() * (1.0 - lo)
+    if x < 8.0:
+        p := (
+            (
+                (
+                    (
+                        (
+                            (
+                                (
+                                    (2.46196981473530512524e-10 * x + 5.64189564831068821977e-1) * x
+                                    + 7.46321056442269912687e0
+                                ) * x
+                                + 4.86371970985681366614e1
+                            ) * x
+                            + 1.96520832956077098242e2
+                        ) * x
+                        + 5.26445194995477358631e2
+                    ) * x
+                    + 9.34528527171957607540e2
+                ) * x
+                + 1.02755188689515710272e3
+            ) * x
+            + 5.57535335369399327526e2
+        )
+        q := (
+            (
+                (
+                    (
+                        (
+                            (
+                                ((x + 1.32281951154744992508e1) * x + 8.67072140885989742329e1) * x
+                                + 3.54937778887819891062e2
+                            ) * x
+                            + 9.75708501743205489753e2
+                        ) * x
+                        + 1.82390916687909736289e3
+                    ) * x
+                    + 2.24633760818710981792e3
+                ) * x
+                + 1.65666309194161350182e3
+            ) * x
+            + 5.57535340817727675546e2
+        )
+        return e * p / q
+    r := (
+        (
+            (
+                (
+                    (5.64189583547755073984e-1 * x + 1.27536670759978104416e0) * x
+                    + 5.01905042251180477414e0
+                ) * x
+                + 6.16021097993053585195e0
+            ) * x
+            + 7.40974269950448939160e0
+        ) * x
+        + 2.97886665372100240670e0
+    )
+    s := (
+        (
+            (
+                (
+                    ((x + 2.26052863220117276590e0) * x + 9.39603524938001434673e0) * x
+                    + 1.20489539808096656605e1
+                ) * x
+                + 1.70814450747565897222e1
+            ) * x
+            + 9.60896809063285878198e0
+        ) * x
+        + 3.36907645100081516050e0
+    )
+    e * r / s
 
 ## Veltkamp's split of `a` into hi + lo with hi holding 26 bits, so a
 ## product of halves is exact: the error-free products of `erfc` and

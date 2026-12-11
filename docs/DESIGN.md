@@ -357,8 +357,15 @@ expit, logit, logsumexp(&Array), logsumexp_axis
     power, and the reflection written as (−x)Γ(−x) so that 1 − x is
     never rounded.
   - `ln_gamma`: Taylor series in ζ(k) around 1 and 2.
-  - `erf`/`erfc`: a positive-term series, and the continued fraction of
-    Q(½, x²).
+  - `erf`/`erfc`: Cephes' rational approximations, the ones SciPy's
+    `erf`, `erfc` and `ndtr` use (x·T(x²)/U(x²) below 1; e^(−x²)·P/Q below
+    8 and R/S above). Cephes rounds x² inside e^(−x²), its 5.7e-14
+    peak; here x² is carried exactly, so against 50-digit mpmath on
+    2000 points each the worst errors are 2.9e-16 (`erf`), 9.0e-16
+    (`erfc`, normal-range results) and 1.2e-15 (`ndtr`). This replaced
+    a series and a continued fraction that were 7× slower and less
+    accurate (7.7e-16, 4.1e-15, 5.0e-15); `norm.cdf` on 1M values went
+    from 102 ms to 14 ms, level with SciPy's 14.7.
   - The inverses: Halley's method.
   - Incomplete gamma and beta: series and Lentz continued fractions.
   - Bessel: series, Miller's backward recurrence, and Hankel's
@@ -382,7 +389,7 @@ expit, logit, logsumexp(&Array), logsumexp_axis
     with Loader's saddle-point terms when a + b ≥ 30. As a plain
     difference of logs it lost 1e-11 at a, b ≈ 5e4.
   - Worst relative errors against 50-digit mpmath, with SciPy 1.18's in
-    brackets: `betaincc` 4.8e-14 (1.7e-14), `ndtr` 2.8e-15, `log_ndtr` under
+    brackets: `betaincc` 4.8e-14 (1.7e-14), `ndtr` 1.2e-15, `log_ndtr` under
     1e-14 (5.7e-14), `gammaincinv` 2e-13 at a = 0.01 (5e-14), `betaincinv`
     5e-14 (4.6e-15). At a = 0.01, P's own last-bit error is amplified
     100×, so the gamma inverse's tolerance is 5e-13.
