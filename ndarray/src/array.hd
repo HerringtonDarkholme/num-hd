@@ -633,8 +633,9 @@ impl[T < Num] Array[T]:
     pub fn sum(&self) -> T:
         # NumPy sums in memory order: a transposed array's buffer as it
         # lies, not its row-major copy.
+        # Added to +0, NumPy's identity: a sum of −0s is +0, as NumPy's is.
         v := self.in_memory_order()
-        pairwise_sum(&v.to_list(), 0, v.len())
+        T::zero() + pairwise_sum(&v.to_list(), 0, v.len())
 
     ## Sums along `axis`. Along the last axis each lane is summed pairwise;
     ## along another axis of a standard-layout array, whole rows are added
@@ -682,8 +683,14 @@ impl[T < Num] Array[T]:
             if n == 0:
                 return Array::full(rest, T::zero())
             starts := row_starts(&self.dims, &self.steps, self.start)
-            return Array::from_list([for b in starts => pairwise_sum(&self.data, b, b + n)], rest)
-        self.reduce_lanes(axis, fn(lane: &List[T]) -> T: pairwise_sum(lane, 0, lane.len()))
+            return Array::from_list(
+                [for b in starts => T::zero() + pairwise_sum(&self.data, b, b + n)],
+                rest,
+            )
+        self.reduce_lanes(
+            axis,
+            fn(lane: &List[T]) -> T: T::zero() + pairwise_sum(lane, 0, lane.len())
+        )
 
     # Sum along `axis` (not the last) of a standard-layout array: for each
     # outer index, the blocks along `axis` added into one block.
@@ -702,7 +709,8 @@ impl[T < Num] Array[T]:
         for o in 0..outer:
             first := s + o * n * inner
             for k in 0..inner:
-                out.push(self.data[first + k])
+                # From +0, NumPy's identity, so −0 rows sum to +0.
+                out.push(T::zero() + self.data[first + k])
         for o in 0..outer:
             ob := o * inner
             for j in 1..n:
