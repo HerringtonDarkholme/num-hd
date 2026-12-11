@@ -25,7 +25,7 @@ pub fn sum[X < ArrayLike[f64]](x: &X) -> f64:
 ## The arithmetic mean (NaN when empty).
 pub fn mean[X < ArrayLike[f64]](x: &X) -> f64:
     x := &x.to_array()
-    mean_list(&x.to_memory_list())
+    x.sum() / f64(x.len())
 
 ## The variance with `ddof` delta degrees of freedom: Σ(x − x̄)²/(n −
 ## ddof). `ddof = 1` is the unbiased sample variance.
