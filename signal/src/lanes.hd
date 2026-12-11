@@ -1,0 +1,59 @@
+## Lanes along an axis, as the filters and the spectral functions run
+## them. Internal: `lib.hd` re-exports none of this.
+##
+## A function along `axis` moves that axis last, so the lanes lie one
+## after another in a single list, runs a list kernel over them, and puts
+## the axis back. When the axis already is the last one of a
+## standard-layout array, neither step copies.
+
+use dep.ndarray.{Array}
+use std.contract.require
+use std.ops.FnMut
+
+## The axis to run along: `axis`, or the last one for `.None` (SciPy's
+## `axis=-1`).
+pub fn resolve_axis[X](x: &Array[X], axis: usize?) -> usize:
+    rank := x.ndim()
+    require("the array has at least one axis"):
+        rank >= 1
+    along := match axis:
+        .Some(a) => a
+        .None => rank - 1
+    require("the axis exists"):
+        along < rank
+    along
+
+## Every axis but `along`, then `along`.
+pub fn last_order(rank: usize, along: usize) -> List[usize]:
+    [[for k in 0..rank if k != along => k]..., along]
+
+## The elements of `x` with its axes in `order`, row-major. With the
+## lane axis last in `order`, that is lane after lane.
+pub fn gather[X](x: &Array[X], order: &List[usize]) -> List[X]:
+    x.permute_axes(order).to_list()
+
+## `flat`, read as an array of shape `moved` whose axes are the original
+## axes in `order`, with the axes put back.
+pub fn scatter[X](flat: List[X], moved: List[usize], order: &List[usize]) -> Array[X]:
+    rank := order.len()
+    let mut back = [for _ in 0..rank => 0usize]
+    for k in 0..rank:
+        back[order[k]] = k
+    Array::from_list(flat, moved).permute_axes(&back).to_standard()
+
+## `shape` with its axes in `order`.
+pub fn permuted(shape: &List[usize], order: &List[usize]) -> List[usize]:
+    [for k in order => shape[k]]
+
+## `kernel` on each lane of `x` along `axis` (the last for `.None`); its
+## results, all of one length, make that axis of the result. A one-axis
+## array goes to the kernel as its own buffer, without a copy.
+pub fn along[T, U, F < ?Copy & FnMut(&List[T]) -> List[U]](
+    x: &Array[T],
+    axis: usize?,
+    mut kernel: F,
+) -> Array[U]:
+    at := resolve_axis(x, axis)
+    if x.ndim() == 1:
+        return Array::vector(kernel(&x.to_list()))
+    x.map_lanes(at, kernel)

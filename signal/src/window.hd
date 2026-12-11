@@ -3,6 +3,7 @@
 ## (`np.hanning`, `np.hamming`, `np.blackman`, `np.bartlett`) as NumPy
 ## computes them.
 
+use dep.ndarray.{Array}
 use dep.special.i0
 use std.contract.require
 
@@ -31,7 +32,11 @@ pub enum Window:
 ## points of the symmetric window of length `n + 1`. Symmetric
 ## (`periodic = false`, the default of the `windows.*` functions) is for
 ## FIR design.
-pub fn get_window(window: &Window, n: usize, periodic: bool = true) -> List[f64]:
+pub fn get_window(window: &Window, n: usize, periodic: bool = true) -> Array[f64]:
+    Array::vector(window_list(window, n, periodic))
+
+# `get_window` as a list, for the package's own use.
+pub fn window_list(window: &Window, n: usize, periodic: bool) -> List[f64]:
     if n <= 1:
         return [for _ in 0..n => 1.0]
     m := if periodic: n + 1 else: n
@@ -128,16 +133,16 @@ fn tukey(m: usize, alpha: f64) -> List[f64]:
 # 1 − M, 3 − M, …, M − 1, and x = π·n / (M − 1).
 
 ## NumPy's `np.hanning(m)`: `0.5 + 0.5·cos(π·n / (M − 1))`, symmetric.
-pub fn hanning(m: usize) -> List[f64]:
+pub fn hanning(m: usize) -> Array[f64]:
     legacy(m, fn(n: f64, d: f64) -> f64: 0.5 + 0.5 * (f64::pi() * n / d).cos())
 
 ## NumPy's `np.hamming(m)`: `0.54 + 0.46·cos(π·n / (M − 1))`.
-pub fn hamming(m: usize) -> List[f64]:
+pub fn hamming(m: usize) -> Array[f64]:
     legacy(m, fn(n: f64, d: f64) -> f64: 0.54 + 0.46 * (f64::pi() * n / d).cos())
 
 ## NumPy's `np.blackman(m)`:
 ## `0.42 + 0.5·cos(π·n / (M − 1)) + 0.08·cos(2π·n / (M − 1))`.
-pub fn blackman(m: usize) -> List[f64]:
+pub fn blackman(m: usize) -> Array[f64]:
     legacy(
         m,
         fn(n: f64, d: f64) -> f64:
@@ -146,15 +151,15 @@ pub fn blackman(m: usize) -> List[f64]:
 
 ## NumPy's `np.bartlett(m)`: `1 + n / (M − 1)` for n ≤ 0, else
 ## `1 − n / (M − 1)`.
-pub fn bartlett(m: usize) -> List[f64]:
+pub fn bartlett(m: usize) -> Array[f64]:
     legacy(m, bartlett_at)
 
 fn bartlett_at(n: f64, d: f64) -> f64:
     if n <= 0.0: 1.0 + n / d else: 1.0 - n / d
 
 # The shared frame: nothing for m = 0, [1] for m = 1, else f at each n.
-fn legacy(m: usize, f: fn(f64, f64) -> f64) -> List[f64]:
+fn legacy(m: usize, f: fn(f64, f64) -> f64) -> Array[f64]:
     if m <= 1:
-        return [for _ in 0..m => 1.0]
+        return Array::vector([for _ in 0..m => 1.0])
     mf := f64(m)
-    [for k in 0..m => f(1.0 - mf + 2.0 * f64(k), mf - 1.0)]
+    Array::vector([for k in 0..m => f(1.0 - mf + 2.0 * f64(k), mf - 1.0)])

@@ -1,81 +1,91 @@
 ## Changing the sample rate: polyphase FIR (`upfirdn`, `resample_poly`)
-## and Fourier (`resample`).
+## and Fourier (`resample`), along one axis of an array, the last by
+## default, keeping the other axes.
 
 use dep.complex.{Complex, Real}
 use dep.fft.{irfft, rfft}
-use dep.ndarray.{IntoArray}
+use dep.ndarray.{Array}
 use std.contract.require
-use pkg.fir.firwin
+use pkg.fir.firwin_list
+use pkg.lanes.{along, resolve_axis}
 use pkg.window.Window
 
 ## Upsample by `up` (zeros between samples), filter with `h`, keep every
-## `down`-th sample: `((len x − 1)·up + len h − 1)/down + 1` outputs
-## (SciPy's `upfirdn`). Computed per output, skipping the zeros.
-pub fn upfirdn[T < Real](h: &List[f64], x: &List[T], up: usize = 1, down: usize = 1) -> List[T]:
+## `down`-th sample, along `axis`: `((n − 1)·up + len h − 1)/down + 1`
+## outputs from `n` samples (SciPy's `upfirdn`). Computed per output,
+## skipping the zeros.
+pub fn upfirdn[T < Real](
+    h: &Array[f64],
+    x: &Array[T],
+    up: usize = 1,
+    down: usize = 1,
+    axis: usize? = .None,
+) -> Array[T]:
+    require("h is one axis"):
+        h.ndim() == 1
     require("up, down ≥ 1 and nonempty h and x"):
-        up >= 1 && down >= 1 && h.len() > 0 && x.len() > 0
-    # Positions in the upsampled signal pass 2³² (usize on Wasm32) for
-    # long inputs, so they are counted in u64.
-    n_out := output_len(h.len(), x.len(), up, down)
-    taps := [for v in h => T::from_f64(v)]
-    let mut y: List[T] = []
-    y.reserve(n_out)
-    for i in 0..n_out:
-        # y[i] = Σ h[k]·u[i·down − k], u[m] = x[m/up] when up divides m.
-        pos := u64(i) * u64(down)
-        let k = usize(pos % u64(up))
-        let s = T::zero()
-        while k < taps.len() && u64(k) <= pos:
-            j := (pos - u64(k)) / u64(up)
-            if j < u64(x.len()):
-                s = s + taps[k] * x[usize(j)]
-            k += up
-        y.push(s)
-    y
+        up >= 1 && down >= 1 && h.len() > 0 && x.shape()[resolve_axis(x, axis)] > 0
+    taps := [for v in h.to_list() => T::from_f64(v)]
+    along(x, axis, fn(lane: &List[T]) -> List[T]: upfirdn_list(&taps, lane, up, down))
 
-## Resample by `up/down` with a Kaiser-window (β = 5) lowpass at the
-## lower of the two Nyquist rates, centered so output sample k sits at
-## input time k·down/up (SciPy's `resample_poly` with its defaults:
-## zeros past the ends). `ceil(len x · up / down)` outputs.
+## Resample by `up/down` along `axis` with a Kaiser-window (β = 5)
+## lowpass at the lower of the two Nyquist rates, centered so output
+## sample k sits at input time k·down/up (SciPy's `resample_poly` with
+## its defaults: zeros past the ends). `ceil(n · up / down)` outputs from
+## `n` samples. `axis` defaults to the first, as SciPy's does for this
+## function.
 pub fn resample_poly[T < Real](
-    x: &List[T],
+    x: &Array[T],
     up: usize,
     down: usize,
     window: Window = .Kaiser(5.0),
-) -> List[T]:
+    axis: usize = 0,
+) -> Array[T]:
+    let axis: usize? = .Some(axis)
     require("up, down ≥ 1"):
         up >= 1 && down >= 1
     g := gcd(up, down)
     u := up / g
     d := down / g
     if u == 1 && d == 1:
-        return *x
-    n_in := x.len()
+        return x.to_standard()
+    n_in := x.shape()[resolve_axis(x, axis)]
+    require("a nonempty signal"):
+        n_in > 0
     n_out := usize((u64(n_in) * u64(u) + u64(d) - 1) / u64(d))
     max_rate := if u > d: u else: d
     half_len := 10 * max_rate
-    proto := firwin(2 * half_len + 1, &[1.0 / f64(max_rate)], 2.0, window)
+    proto := firwin_list(2 * half_len + 1, &[1.0 / f64(max_rate)], 2.0, window, true, true)
     pre := d - half_len % d
     let post = 0
     remove := (half_len + pre) / d
     while output_len(proto.len() + pre + post, n_in, u, d) < n_out + remove:
         post += 1
-    let mut h: List[f64] = [for _ in 0..pre => 0.0]
+    let mut h: List[T] = [for _ in 0..pre => T::zero()]
     for v in proto:
-        h.push(v * f64(u))
+        h.push(T::from_f64(v * f64(u)))
     for _ in 0..post:
-        h.push(0.0)
-    y := upfirdn(&h, x, u, d)
-    [for k in remove..remove + n_out => y[k]]
+        h.push(T::zero())
+    along(x, axis, fn(lane: &List[T]) -> List[T]: cut(&upfirdn_list(&h, lane, u, d), remove, n_out))
 
-## `num` samples of the band-limited periodic interpolation of `x`
-## through its spectrum (SciPy's `resample`): exact for periodic
-## signals, ringing at the ends otherwise.
-pub fn resample[T < Real](x: &List[T], num: usize) -> List[T]:
-    n := x.len()
+## `num` samples of the band-limited periodic interpolation of `x` along
+## `axis` through its spectrum (SciPy's `resample`): exact for periodic
+## signals, ringing at the ends otherwise. `axis` defaults to the first,
+## as SciPy's does for this function.
+pub fn resample[T < Real](x: &Array[T], num: usize, axis: usize = 0) -> Array[T]:
+    at := resolve_axis(x, .Some(axis))
+    n := x.shape()[at]
     require("a nonempty signal and output"):
         n > 0 && num > 0
-    spectrum := rfft(&x.into()).to_list()
+    spectrum := rfft(x, .Some(at))
+    bins := spectrum.map_lanes(
+        at,
+        fn(lane: &List[Complex[T]]) -> List[Complex[T]]: resample_bins(lane, n, num)
+    )
+    irfft(&bins, num, .Some(at))
+
+# The rfft bins of n samples rescaled to the bins of num samples.
+fn resample_bins[T < Real](spectrum: &List[Complex[T]], n: usize, num: usize) -> List[Complex[T]]:
     m := if num < n: num else: n
     keep := m / 2 + 1
     scale := T::from_f64(f64(num) / f64(n))
@@ -93,7 +103,31 @@ pub fn resample[T < Real](x: &List[T], num: usize) -> List[T]:
     y[0] = Complex::new(y[0].re, T::zero())
     if num % 2 == 0:
         y[bins - 1] = Complex::new(y[bins - 1].re, T::zero())
-    irfft(&y.into(), num).to_list()
+    y
+
+# y[i] = Σ h[k]·u[i·down − k], u[m] = x[m/up] when up divides m.
+fn upfirdn_list[T < Real](taps: &List[T], x: &List[T], up: usize, down: usize) -> List[T]:
+    require("a nonempty signal"):
+        x.len() > 0
+    # Positions in the upsampled signal pass 2³² (usize on Wasm32) for
+    # long inputs, so they are counted in u64.
+    n_out := output_len(taps.len(), x.len(), up, down)
+    let mut y: List[T] = []
+    y.reserve(n_out)
+    for i in 0..n_out:
+        pos := u64(i) * u64(down)
+        let k = usize(pos % u64(up))
+        let s = T::zero()
+        while k < taps.len() && u64(k) <= pos:
+            j := (pos - u64(k)) / u64(up)
+            if j < u64(x.len()):
+                s = s + taps[k] * x[usize(j)]
+            k += up
+        y.push(s)
+    y
+
+fn cut[T](y: &List[T], start: usize, count: usize) -> List[T]:
+    [for k in start..start + count => y[k]]
 
 fn output_len(len_h: usize, n_in: usize, up: usize, down: usize) -> usize:
     usize((u64(n_in - 1) * u64(up) + u64(len_h) - 1) / u64(down) + 1)

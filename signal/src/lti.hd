@@ -9,19 +9,20 @@ use dep.poly.{Basis, Series, from_complex_roots}
 use std.contract.require
 
 ## A transfer function `B(z)/A(z)`, coefficients of `z⁻ᵏ` from k = 0:
-## SciPy's `(b, a)`. High orders lose accuracy in this form; filter with
-## `Sos`.
-@derive(Eq, Debug)
+## SciPy's `(b, a)`, each a one-axis array. High orders lose accuracy in
+## this form; filter with `Sos`.
+@derive(Eq)
 pub struct Ba:
-    pub b: List[f64]
-    pub a: List[f64]
+    pub b: Array[f64]
+    pub a: Array[f64]
 
-## Zeros, poles and gain: `k·Π(z − zᵢ)/Π(z − pᵢ)` (SciPy's `zpk`).
-## Complex zeros and poles come in conjugate pairs.
-@derive(Eq, Debug)
+## Zeros, poles and gain: `k·Π(z − zᵢ)/Π(z − pᵢ)` (SciPy's `zpk`), zeros
+## and poles one-axis arrays. Complex zeros and poles come in conjugate
+## pairs.
+@derive(Eq)
 pub struct Zpk:
-    pub zeros: List[Complex[f64]]
-    pub poles: List[Complex[f64]]
+    pub zeros: Array[Complex[f64]]
+    pub poles: Array[Complex[f64]]
     pub gain: f64
 
 ## One second-order section, `(b0 + b1·z⁻¹ + b2·z⁻²)/(a0 + a1·z⁻¹ + a2·z⁻²)`,
@@ -45,12 +46,19 @@ impl Section:
     pub fn new(b: (f64, f64, f64), a: (f64, f64, f64)) -> Section:
         Section { b0: b._0, b1: b._1, b2: b._2, a0: a._0, a1: a._1, a2: a._2 }
 
-    ## The row as SciPy stores it: `[b0, b1, b2, a0, a1, a2]`.
-    pub fn to_list(&self) -> List[f64]:
+    ## The row as SciPy stores it, `[b0, b1, b2, a0, a1, a2]`: a row of
+    ## `Sos::to_array`.
+    pub fn to_array(&self) -> Array[f64]:
+        Array::vector(self.coefficients())
+
+    fn coefficients(&self) -> List[f64]:
         [self.b0, self.b1, self.b2, self.a0, self.a1, self.a2]
 
 impl Ba:
-    pub fn new(b: List[f64], a: List[f64]) -> Ba:
+    ## The transfer function of one-axis `b` and `a`, `a[0]` nonzero.
+    pub fn new(b: Array[f64], a: Array[f64]) -> Ba:
+        require("b and a are one axis"):
+            b.ndim() == 1 && a.ndim() == 1
         require("a has a nonzero first coefficient"):
             a.len() > 0 && a[0] != 0.0
         Ba { b, a }
@@ -58,41 +66,40 @@ impl Ba:
     ## Zeros, poles and gain, from the polynomial roots (SciPy's
     ## `tf2zpk`).
     pub fn to_zpk(&self) -> Result[Zpk, LinalgError]:
-        a0 := self.a[0]
+        bl := self.b.to_list()
+        al := self.a.to_list()
+        a0 := al[0]
+        poles := roots_high_first(&[for v in al => v / a0])?
         let first = 0
-        while first < self.b.len() && self.b[first] == 0.0:
+        while first < bl.len() && bl[first] == 0.0:
             first += 1
-        if first == self.b.len():
-            return .Ok(
-                Zpk {
-                    zeros: [],
-                    poles: roots_high_first(&[for v in self.a => v / a0])?,
-                    gain: 0.0,
-                },
-            )
-        k := self.b[first] / a0
-        b := [for i in first..self.b.len() => self.b[i] / a0 / k]
-        .Ok(
-            Zpk {
-                zeros: roots_high_first(&b)?,
-                poles: roots_high_first(&[for v in self.a => v / a0])?,
-                gain: k,
-            },
-        )
+        if first == bl.len():
+            return .Ok(make_zpk([], poles, 0.0))
+        k := bl[first] / a0
+        b := [for i in first..bl.len() => bl[i] / a0 / k]
+        .Ok(make_zpk(roots_high_first(&b)?, poles, k))
 
     ## `H(e^{iω})` at each frequency in Hz, ω = 2π·f/fs (SciPy's `freqz`
-    ## with `worN` an array). `fs` defaults to 2π, which makes the
-    ## frequencies ω in radians per sample.
-    pub fn response(&self, freqs: &List[f64], fs: f64 = 2.0 * f64::pi()) -> List[Complex[f64]]:
-        [for f in freqs => ratio_at(&self.b, &self.a, f, fs)]
+    ## with `worN` an array), in `freqs`' shape. `fs` defaults to 2π,
+    ## which makes the frequencies ω in radians per sample.
+    pub fn response(&self, freqs: &Array[f64], fs: f64 = 2.0 * f64::pi()) -> Array[Complex[f64]]:
+        bl := self.b.to_list()
+        al := self.a.to_list()
+        freqs.map(fn(f: f64) -> Complex[f64]: ratio_at(&bl, &al, f, fs))
 
 impl Zpk:
+    ## The filter of these zeros, poles and gain, each one-axis.
+    pub fn new(zeros: Array[Complex[f64]], poles: Array[Complex[f64]], gain: f64) -> Zpk:
+        require("zeros and poles are one axis"):
+            zeros.ndim() == 1 && poles.ndim() == 1
+        Zpk { zeros, poles, gain }
+
     ## The transfer function, `k·poly(zeros)` over `poly(poles)` (SciPy's
     ## `zpk2tf`). Takes real parts: conjugate pairs make them real.
     pub fn to_ba(&self) -> Ba:
-        b := poly_high_first(&self.zeros)
-        a := poly_high_first(&self.poles)
-        Ba { b: [for v in b => v * self.gain], a }
+        b := poly_high_first(&self.zeros.to_list())
+        a := poly_high_first(&self.poles.to_list())
+        Ba { b: Array::vector([for v in b => v * self.gain]), a: Array::vector(a) }
 
     ## Second-order sections, paired and ordered as SciPy's `zpk2sos`
     ## does for digital filters (`pairing='nearest'`): poles closest to
@@ -102,32 +109,49 @@ impl Zpk:
         pairing(self)
 
     ## `H(e^{iω})` at each frequency in Hz, ω = 2π·f/fs (SciPy's
-    ## `freqz_zpk`).
-    pub fn response(&self, freqs: &List[f64], fs: f64 = 2.0 * f64::pi()) -> List[Complex[f64]]:
-        [for f in freqs => self.at(Complex::from_polar(1.0, 2.0 * f64::pi() * f / fs))]
+    ## `freqz_zpk`), in `freqs`' shape.
+    pub fn response(&self, freqs: &Array[f64], fs: f64 = 2.0 * f64::pi()) -> Array[Complex[f64]]:
+        zeros := self.zeros.to_list()
+        poles := self.poles.to_list()
+        gain := self.gain
+        freqs.map(
+            fn(f: f64) -> Complex[f64]:
+                zpk_at(&zeros, &poles, gain, Complex::from_polar(1.0, 2.0 * f64::pi() * f / fs))
+        )
 
     ## `H(iω)` of an analog filter at each ω in radians per second
-    ## (SciPy's `freqs_zpk`).
-    pub fn analog_response(&self, w: &List[f64]) -> List[Complex[f64]]:
-        [for v in w => self.at(Complex::new(0.0, v))]
-
-    # k·Π(s − z)/Π(s − p)
-    fn at(&self, s: Complex[f64]) -> Complex[f64]:
-        let num = Complex::new(self.gain, 0.0)
-        for z in self.zeros:
-            num = num * (s - z)
-        let den: Complex[f64] = Complex::one()
-        for p in self.poles:
-            den = den * (s - p)
-        num / den
+    ## (SciPy's `freqs_zpk`), in `w`'s shape.
+    pub fn analog_response(&self, w: &Array[f64]) -> Array[Complex[f64]]:
+        zeros := self.zeros.to_list()
+        poles := self.poles.to_list()
+        gain := self.gain
+        w.map(fn(v: f64) -> Complex[f64]: zpk_at(&zeros, &poles, gain, Complex::new(0.0, v)))
 
 impl Sos:
     pub fn new(sections: List[Section]) -> Sos:
         Sos { sections }
 
-    ## The sections as SciPy's `(n, 6)` array, row by row.
-    pub fn to_rows(&self) -> List[List[f64]]:
-        [for s in self.sections => s.to_list()]
+    ## The cascade from SciPy's `(n, 6)` array, a section per row
+    ## `[b0, b1, b2, a0, a1, a2]`.
+    pub fn from_array(rows: &Array[f64]) -> Sos:
+        shape := rows.shape()
+        require("an (n, 6) array"):
+            shape.len() == 2 && shape[1] == 6
+        r := rows.to_list()
+        Sos {
+            sections: [for i in 0..shape[0] => Section::new(
+                (r[6 * i], r[6 * i + 1], r[6 * i + 2]),
+                (r[6 * i + 3], r[6 * i + 4], r[6 * i + 5]),
+            )],
+        }
+
+    ## The sections as SciPy's `(n, 6)` array, a section per row.
+    pub fn to_array(&self) -> Array[f64]:
+        let mut flat: List[f64] = []
+        for s in self.sections:
+            for v in s.coefficients():
+                flat.push(v)
+        Array::from_list(flat, [self.sections.len(), 6])
 
     ## The product of the sections as one transfer function (SciPy's
     ## `sos2tf`).
@@ -137,7 +161,7 @@ impl Sos:
         for s in self.sections:
             b = multiply(&b, &[s.b0, s.b1, s.b2])
             a = multiply(&a, &[s.a0, s.a1, s.a2])
-        Ba { b, a }
+        Ba { b: Array::vector(b), a: Array::vector(a) }
 
     ## Zeros, poles and gain, two of each per section; a section with
     ## fewer keeps zeros (or poles) at the origin, as SciPy's `sos2zpk`.
@@ -146,28 +170,52 @@ impl Sos:
         let mut poles: List[Complex[f64]] = []
         let gain = 1.0
         for s in self.sections:
-            part := Ba::new([s.b0, s.b1, s.b2], [s.a0, s.a1, s.a2]).to_zpk()?
+            part := Ba::new(Array::vector([s.b0, s.b1, s.b2]), Array::vector([s.a0, s.a1, s.a2]))
+                .to_zpk()?
             for i in 0..2:
                 zeros.push(if i < part.zeros.len(): part.zeros[i] else: Complex::zero())
                 poles.push(if i < part.poles.len(): part.poles[i] else: Complex::zero())
             gain = gain * part.gain
-        .Ok(Zpk { zeros, poles, gain })
+        .Ok(make_zpk(zeros, poles, gain))
 
     ## `H(e^{iω})` at each frequency in Hz: the product of the sections'
-    ## responses (SciPy's `freqz_sos`).
-    pub fn response(&self, freqs: &List[f64], fs: f64 = 2.0 * f64::pi()) -> List[Complex[f64]]:
-        let mut h: List[Complex[f64]] = [for _ in freqs => Complex::one()]
-        for s in self.sections:
-            for i in 0..freqs.len():
-                h[i] = h[i] * ratio_at(&[s.b0, s.b1, s.b2], &[s.a0, s.a1, s.a2], freqs[i], fs)
-        h
+    ## responses (SciPy's `freqz_sos`), in `freqs`' shape.
+    pub fn response(&self, freqs: &Array[f64], fs: f64 = 2.0 * f64::pi()) -> Array[Complex[f64]]:
+        sections := self.sections
+        freqs.map(fn(f: f64) -> Complex[f64]: sos_at(&sections, f, fs))
 
 ## `n` frequencies from 0 up to (not including) fs/2, or fs when
 ## `whole`: SciPy's default `freqz` grid, in Hz.
-pub fn freqz_grid(n: usize, fs: f64 = 2.0 * f64::pi(), whole: bool = false) -> List[f64]:
+pub fn freqz_grid(n: usize, fs: f64 = 2.0 * f64::pi(), whole: bool = false) -> Array[f64]:
     last := if whole: 2.0 * f64::pi() else: f64::pi()
     step := last / f64(n)
-    [for i in 0..n => f64(i) * step * fs / (2.0 * f64::pi())]
+    Array::vector([for i in 0..n => f64(i) * step * fs / (2.0 * f64::pi())])
+
+# A `Zpk` of one-axis arrays from lists.
+fn make_zpk(zeros: List[Complex[f64]], poles: List[Complex[f64]], gain: f64) -> Zpk:
+    Zpk { zeros: Array::vector(zeros), poles: Array::vector(poles), gain }
+
+# k·Π(s − z)/Π(s − p)
+fn zpk_at(
+    zeros: &List[Complex[f64]],
+    poles: &List[Complex[f64]],
+    gain: f64,
+    s: Complex[f64],
+) -> Complex[f64]:
+    let num = Complex::new(gain, 0.0)
+    for z in zeros:
+        num = num * (s - z)
+    let den: Complex[f64] = Complex::one()
+    for p in poles:
+        den = den * (s - p)
+    num / den
+
+# The product of the sections' responses at f, first to last.
+fn sos_at(sections: &List[Section], f: f64, fs: f64) -> Complex[f64]:
+    let h: Complex[f64] = Complex::one()
+    for s in sections:
+        h = h * ratio_at(&[s.b0, s.b1, s.b2], &[s.a0, s.a1, s.a2], f, fs)
+    h
 
 # Σ b[k]·z⁻ᵏ / Σ a[k]·z⁻ᵏ at z⁻¹ = e^{−iω}, by Horner's rule in z⁻¹ as
 # SciPy evaluates it.
@@ -303,8 +351,8 @@ fn count_real(v: &List[Complex[f64]]) -> usize:
     n
 
 fn pairing(zpk: &Zpk) -> Sos:
-    let mut z = zpk.zeros
-    let mut p = zpk.poles
+    let mut z = zpk.zeros.to_list()
+    let mut p = zpk.poles.to_list()
     if z.len() == 0 && p.len() == 0:
         return Sos { sections: [Section::new((zpk.gain, 0.0, 0.0), (1.0, 0.0, 0.0))] }
     while p.len() < z.len():

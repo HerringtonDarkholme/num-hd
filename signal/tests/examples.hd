@@ -1,26 +1,75 @@
-# The library example, and the error a design can return.
+# The library example, the error a design can return, and the shapes of
+# results along an axis.
 
 use dep.linalg.LinalgError
-use pkg.{SosFilter, butter, lfilter_zi, resample_poly}
+use dep.ndarray.{Array, IntoArray}
+use pkg.{
+    SosFilter,
+    butter,
+    lfilter,
+    lfilter_with,
+    lfilter_zi,
+    resample,
+    resample_poly,
+    sosfilt,
+    sosfilt_with,
+    sosfilt_zi,
+    welch,
+}
 
 it("the library example: a streaming Butterworth lowpass"):
     sos := butter(4, .Lowpass(1000.0), 48000.0).to_sos()
     let mut filter = SosFilter::new(&sos)
-    let mut block = [for i in 0..512 => if i % 2 == 0: 1.0 else: -1.0]
+    let mut block = Array::vector([for i in 0..512 => if i % 2 == 0: 1.0 else: -1.0])
     filter.process(&mut block)
     assert(block[511].abs() < 1.0e-3, reason="${block[511]}")
+    assert_equal(filter.state().shape(), [2, 2])
     filter.reset()
-    assert_equal(filter.state(), [for _ in 0..4 => 0.0])
+    assert_equal(filter.state().to_list(), [for _ in 0..4 => 0.0])
+    filter.set_state(&sosfilt_zi(&sos).unwrap())
+    assert_equal(filter.state().to_list(), sosfilt_zi(&sos).unwrap().to_list())
 
 it("an integrator has no steady state for a step"):
     # 1/(1 − z⁻¹) has its pole at z = 1.
-    match lfilter_zi(&[1.0], &[1.0, -1.0]):
+    match lfilter_zi(&[1.0].into(), &[1.0, -1.0].into()):
         .Err(e) => assert_equal(e, LinalgError.Singular)
-        .Ok(zi) => assert(false, reason="got ${debug(zi)}")
+        .Ok(zi) => assert(false, reason="got ${debug(zi.to_list())}")
 
 it("resample_poly counts positions past 2³² without overflow"):
     # 1M samples at 5000/4999: 5·10⁹ upsampled positions, beyond u32.
-    x := [for i in 0..1_000_000 => f64(i % 2)]
+    x := Array::vector([for i in 0..1_000_000 => f64(i % 2)])
     y := resample_poly(&x, 5000, 4999)
-    assert_equal(y.len(), 1_000_201)
+    assert_equal(y.shape(), [1_000_201])
     assert((y[500_000] - 0.5).abs() < 0.6)
+
+it("states and spectra keep the other axes, shaped as SciPy's"):
+    # 3 channels × 40 samples, filtered along the samples.
+    x := Array::from_list([for i in 0..120 => f64(i % 7) - 3.0], [3, 40])
+    let b: Array[f64] = [0.2, 0.3].into()
+    let a: Array[f64] = [1.0, -0.5, 0.1].into()
+    let (y, zf) = lfilter_with(&b, &a, &x, &Array::from_list([for _ in 0..6 => 0.0], [3, 2]))
+    assert_equal(y.shape(), [3, 40])
+    assert_equal(zf.shape(), [3, 2])
+    assert_equal(y.to_list(), lfilter(&b, &a, &x).to_list())
+    # Along the first axis the state is (2, 40).
+    let (_, z0) = lfilter_with(
+        &b,
+        &a,
+        &x,
+        &Array::from_list([for _ in 0..80 => 0.0], [2, 40]),
+        .Some(0),
+    )
+    assert_equal(z0.shape(), [2, 40])
+    sos := butter(3, .Lowpass(100.0), 1000.0).to_sos()
+    let (_, s) = sosfilt_with(&sos, &x, &Array::from_list([for _ in 0..12 => 0.0], [2, 3, 2]))
+    assert_equal(s.shape(), [2, 3, 2])
+    assert_equal(sosfilt(&sos, &x, .Some(0)).shape(), [3, 40])
+    let (f, p) = welch(&x, 100.0, nperseg=16)
+    assert_equal(f.shape(), [9])
+    assert_equal(p.shape(), [3, 9])
+
+it("resample and resample_poly run along the first axis by default, as SciPy's"):
+    x := Array::from_list([for i in 0..24 => (f64(i) * 0.7).sin()], [8, 3])
+    assert_equal(resample(&x, 16).shape(), [16, 3])
+    assert_equal(resample_poly(&x, 3, 2).shape(), [12, 3])
+    assert_equal(resample(&x, 6, axis=1).shape(), [8, 6])

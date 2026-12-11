@@ -1,8 +1,11 @@
-# Properties: streaming equals one-shot filtering, the FFT path equals
-# the direct one, designs meet their edge specifications, the cookbook
-# filters have their defining gains, and f32 tracks f64.
+# Properties: streaming equals one-shot filtering, filtering along an
+# axis equals filtering each lane alone, any layout gives its contiguous
+# copy's numbers, the FFT path equals the direct one, designs meet their
+# edge specifications, the cookbook filters have their defining gains,
+# and f32 tracks f64.
 
 use dep.complex.Complex
+use dep.ndarray.{Array, IntoArray}
 use pkg.{
     Band,
     Cookbook,
@@ -22,8 +25,10 @@ use pkg.{
     hilbert,
     iirfilter,
     lfilter,
+    lfilter_with,
     resample,
     sosfilt,
+    sosfilt_with,
 }
 use std.testing.{Choices, it_prop_with}
 
@@ -32,7 +37,10 @@ fn xorshift(x: u64) -> u64:
     s = s ^ (s >> 7)
     s ^ (s << 17)
 
-fn noise(n: usize, seed: u64) -> List[f64]:
+fn noise(n: usize, seed: u64) -> Array[f64]:
+    Array::vector(noise_list(n, seed))
+
+fn noise_list(n: usize, seed: u64) -> List[f64]:
     let mut state = seed
     let mut out: List[f64] = []
     for _ in 0..n:
@@ -71,12 +79,12 @@ it_prop_with("SosFilter in blocks equals sosfilt in one call", gen=design, cases
     let total = 0
     for n in blocks:
         total += n
-    x := noise(total, seed)
-    whole := sosfilt(&sos, &x)
+    x := noise_list(total, seed)
+    whole := sosfilt(&sos, &Array::vector(x)).to_list()
     let mut f = SosFilter::new(&sos)
     let mut start = 0
     for n in blocks:
-        let mut block = [for i in start..start + n => x[i]]
+        let mut block = Array::vector([for i in start..start + n => x[i]])
         f.process(&mut block)
         for i in 0..n:
             assert_equal(block[i], whole[start + i])
@@ -85,7 +93,7 @@ it_prop_with("SosFilter in blocks equals sosfilt in one call", gen=design, cases
 
 # |H(f)| at a frequency, through the sections.
 fn gain(sos: &Sos, f: f64) -> f64:
-    sos.response(&[f], 1000.0)[0].abs()
+    sos.response(&[f].into(), 1000.0)[0].abs()
 
 it_prop_with("designs meet their specification at the band edges", gen=design, cases=300, prop=fn!(
     input: (usize, Band, Kind, List[usize], u64),
@@ -111,7 +119,7 @@ it_prop_with("designs meet their specification at the band edges", gen=design, c
                 reason="|H($f)| = ${gain(&sos, f)}, want $want",
             )
     # Every pole inside the unit circle.
-    for p in iirfilter(order, b, k, .Some(1000.0)).poles:
+    for p in iirfilter(order, b, k, .Some(1000.0)).poles.to_list():
         assert(p.abs() < 1.0, reason="stable")
 )
 
@@ -125,31 +133,32 @@ it_prop_with("convolution and correlation: the FFT equals the direct sums", gen=
     a := noise(n, seed)
     b := noise(m, seed + 1)
     for mode in [Mode.Full, Mode.Same, Mode.Valid]:
-        d := convolve(&a, &b, mode, .Direct)
-        f := convolve(&a, &b, mode, .Fft)
+        d := convolve(&a, &b, mode, .Direct).to_list()
+        f := convolve(&a, &b, mode, .Fft).to_list()
         assert_equal(d.len(), f.len())
         for i in 0..d.len():
             assert(
                 (d[i] - f[i]).abs() <= 1.0e-13 * f64(n + m),
                 reason="convolve ${debug(mode)} at $i",
             )
-        c := correlate(&a, &b, mode, .Direct)
-        g := correlate(&a, &b, mode, .Fft)
+        c := correlate(&a, &b, mode, .Direct).to_list()
+        g := correlate(&a, &b, mode, .Fft).to_list()
         for i in 0..c.len():
             assert(
                 (c[i] - g[i]).abs() <= 1.0e-13 * f64(n + m),
                 reason="correlate ${debug(mode)} at $i",
             )
     # f32 tracks f64.
-    narrow := convolve(&[for v in a => f32(v)], &[for v in b => f32(v)])
-    wide := convolve(&a, &b)
+    narrow := convolve(&a.map(fn(v: f64) -> f32: f32(v)), &b.map(fn(v: f64) -> f32: f32(v)))
+        .to_list()
+    wide := convolve(&a, &b).to_list()
     for i in 0..wide.len():
         assert((f64(narrow[i]) - wide[i]).abs() <= 1.0e-5 * f64(n + m), reason="f32 at $i")
 )
 
 it("the cookbook filters have their defining gains"):
     fs := 48000.0
-    at := fn(s: Section, f: f64) -> f64: Sos::new([s]).response(&[f], fs)[0].abs()
+    at := fn(s: Section, f: f64) -> f64: Sos::new([s]).response(&[f].into(), fs)[0].abs()
     lp := cookbook(.Lowpass(0.5.sqrt()), 1000.0, fs)
     assert(
         (at(lp, 0.0) - 1.0).abs() < 1.0e-12
@@ -184,24 +193,25 @@ it("the cookbook filters have their defining gains"):
     assert((at(high, 0.0) - 1.0).abs() < 1.0e-12, reason="check 8")
 
 it("filtfilt of a constant is the constant; an FIR's impulse response is its taps"):
-    b := firwin(21, &[100.0], 1000.0)
-    impulse := [for i in 0..30 => if i == 0: 1.0 else: 0.0]
-    y := lfilter(&b, &[1.0], &impulse)
+    b := firwin(21, &[100.0].into(), 1000.0)
+    impulse := Array::vector([for i in 0..30 => if i == 0: 1.0 else: 0.0])
+    y := lfilter(&b, &[1.0].into(), &impulse).to_list()
+    taps := b.to_list()
     for i in 0..21:
-        assert_equal(y[i], b[i])
+        assert_equal(y[i], taps[i])
     sos := iirfilter(4, .Lowpass(50.0), .Butterworth, .Some(1000.0)).to_ba()
-    flat := filtfilt(&sos.b, &sos.a, &[for _ in 0..100 => 2.5]).unwrap()
-    for v in flat:
+    flat := filtfilt(&sos.b, &sos.a, &Array::vector([for _ in 0..100 => 2.5])).unwrap()
+    for v in flat.to_list():
         assert((v - 2.5).abs() < 1.0e-12)
 
 it("hilbert of a whole number of cosine cycles is cos + i·sin; resample is exact on them"):
     n := 64
-    x := [for i in 0..n => (2.0 * f64::pi() * 5.0 * f64(i) / f64(n)).cos()]
-    h := hilbert(&x)
+    x := Array::vector([for i in 0..n => (2.0 * f64::pi() * 5.0 * f64(i) / f64(n)).cos()])
+    h := hilbert(&x).to_list()
     for i in 0..n:
         t := 2.0 * f64::pi() * 5.0 * f64(i) / f64(n)
         assert((h[i].re - t.cos()).abs() < 1.0e-14 && (h[i].im - t.sin()).abs() < 1.0e-14)
-    up := resample(&x, 100)
+    up := resample(&x, 100).to_list()
     for i in 0..100:
         assert((up[i] - (2.0 * f64::pi() * 5.0 * f64(i) / 100.0).cos()).abs() < 1.0e-13)
 
@@ -211,3 +221,84 @@ it("periodic windows are the symmetric window one longer, cut"):
         s := get_window(&w, 10, false)
         for i in 0..9:
             assert_equal(p[i], s[i])
+
+# A rows × cols signal, an IIR design, and a seed.
+fn grid(c: &mut Choices) -> (usize, usize, usize, Band, Kind, u64):
+    rows := c.int(1usize..=5)
+    cols := c.int(1usize..=40)
+    order := c.int(1usize..=4)
+    b := band(c)
+    k := kind(c)
+    (rows, cols, order, b, k, c.int(1u64..=0xffff_ffff))
+
+# Lane `i` of the 2-D `x` along `axis`, as its own one-axis array.
+fn lane(x: &Array[f64], axis: usize, i: usize) -> Array[f64]:
+    x.index_axis(1 - axis, i).to_standard()
+
+it_prop_with("lfilter and sosfilt along either axis equal each lane alone, bit for bit", gen=grid, cases=150, prop=fn!(
+    input: (usize, usize, usize, Band, Kind, u64),
+):
+    let (rows, cols, order, band, kind, seed) = input
+    design := iirfilter(order, band, kind, .Some(1000.0))
+    ba := design.to_ba()
+    sos := design.to_sos()
+    x := Array::from_list(noise_list(rows * cols, seed), [rows, cols])
+    k := (if ba.a.len() > ba.b.len(): ba.a.len() else: ba.b.len()) - 1
+    for axis in [0usize, 1]:
+        shape := x.shape()
+        lanes := shape[1 - axis]
+        y := lfilter(&ba.b, &ba.a, &x, .Some(axis))
+        s := sosfilt(&sos, &x, .Some(axis))
+        assert_equal(y.shape(), shape)
+        # States: one per lane, from the noise, along the same axis.
+        let mut zshape = shape
+        zshape[axis] = k
+        zi := Array::from_list(noise_list(rows * cols / shape[axis] * k, seed + 7), zshape)
+        let (yz, zf) = lfilter_with(&ba.b, &ba.a, &x, &zi, .Some(axis))
+        let mut sshape = shape
+        sshape[axis] = 2
+        szi := Array::from_list(
+            noise_list(sos.sections.len() * lanes * 2, seed + 9),
+            [[sos.sections.len()]..., sshape...],
+        )
+        let (sz, sf) = sosfilt_with(&sos, &x, &szi, .Some(axis))
+        for i in 0..lanes:
+            one := lane(&x, axis, i)
+            assert_equal(lane(&y, axis, i).to_list(), lfilter(&ba.b, &ba.a, &one).to_list())
+            assert_equal(lane(&s, axis, i).to_list(), sosfilt(&sos, &one).to_list())
+            let (y1, z1) = lfilter_with(&ba.b, &ba.a, &one, &lane(&zi, axis, i))
+            assert_equal(lane(&yz, axis, i).to_list(), y1.to_list())
+            assert_equal(lane(&zf, axis, i).to_list(), z1.to_list())
+            # The lane's (sections, 2) state.
+            pick := fn(a: &Array[f64]) -> Array[f64]: a.index_axis(2 - axis, i).to_standard()
+            let (s1, f1) = sosfilt_with(&sos, &one, &pick(&szi))
+            assert_equal(lane(&sz, axis, i).to_list(), s1.to_list())
+            assert_equal(pick(&sf).to_list(), f1.to_list())
+)
+
+it_prop_with("a transposed input gives its contiguous copy's numbers", gen=grid, cases=100, prop=fn!(
+    input: (usize, usize, usize, Band, Kind, u64),
+):
+    let (rows, cols, order, band, kind, seed) = input
+    design := iirfilter(order, band, kind, .Some(1000.0))
+    ba := design.to_ba()
+    sos := design.to_sos()
+    t := Array::from_list(noise_list(rows * cols, seed), [rows, cols]).transpose()
+    copy := t.to_standard()
+    for axis in [0usize, 1]:
+        assert_equal(
+            lfilter(&ba.b, &ba.a, &t, .Some(axis)).to_list(),
+            lfilter(&ba.b, &ba.a, &copy, .Some(axis)).to_list(),
+        )
+        assert_equal(
+            sosfilt(&sos, &t, .Some(axis)).to_list(),
+            sosfilt(&sos, &copy, .Some(axis)).to_list(),
+        )
+    if rows > 1:
+        # A column of a matrix is a strided one-axis view.
+        column := Array::from_list(noise_list(rows * cols, seed), [rows, cols]).index_axis(1, 0)
+        let mut f = SosFilter::new(&sos)
+        let mut streamed = column
+        f.process(&mut streamed)
+        assert_equal(streamed.to_list(), sosfilt(&sos, &column.to_standard()).to_list())
+)

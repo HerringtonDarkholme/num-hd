@@ -1,8 +1,13 @@
-## Signal processing on plain lists of samples: windows, convolution,
-## filter design and filtering, resampling, and spectral analysis.
+## Signal processing on `ndarray` arrays, f32 or f64: windows,
+## convolution, filter design and filtering, resampling, and spectral
+## analysis.
 ##
-## Counterpart: `scipy.signal`. Nothing here knows about audio files or
-## images: callers pass one channel at a time as a `List`, f32 or f64.
+## Counterpart: `scipy.signal`. Arrays in, arrays out, as SciPy's: the
+## filters, resamplers and spectral functions run along one axis, the
+## last by default (SciPy's `axis=-1`), and keep the other axes, so a
+## channels × samples array is processed channel by channel. Any layout
+## works; a transposed or sliced array gives its contiguous copy's
+## numbers. Convolution and correlation take one-axis arrays only.
 ## Filter design works in f64; filtering runs in the signal's type.
 ##
 ## Filters are designed as zeros, poles and gain (`Zpk`) and applied as
@@ -10,16 +15,24 @@
 ## transfer function `Ba` is there for conversion and short FIR filters.
 ##
 ## ```hd
-## use pkg.{SosFilter, butter}
+## use pkg.{SosFilter, butter, sosfilt}
+## use dep.ndarray.{Array}
+## use std.testing.assert_equal
 ##
 ## # 4th-order Butterworth lowpass at 1 kHz for 48 kHz audio, run on a
-## # stream block by block.
+## # stream block by block, in place.
 ## sos := butter(4, .Lowpass(1000.0), 48000.0).to_sos()
 ## let mut filter = SosFilter::new(&sos)
-## let mut block = [for i in 0..512 => if i % 2 == 0: 1.0 else: -1.0]
+## let mut block = Array::vector([for i in 0..512 => if i % 2 == 0: 1.0 else: -1.0])
 ## filter.process(&mut block)
 ## # The alternating input sits at fs/2, far in the stopband.
 ## assert(block[511].abs() < 1.0e-3)
+##
+## # Two channels × 512 samples in one call: each row is filtered alone.
+## stereo := Array::from_list([for i in 0..1024 => if i % 2 == 0: 1.0 else: -1.0], [2, 512])
+## y := sosfilt(&sos, &stereo)
+## assert_equal(y.shape(), [2, 512])
+## assert_equal(y[(1, 511)], block[511])
 ## ```
 
 pub use self.biquad.{Cookbook, cookbook}

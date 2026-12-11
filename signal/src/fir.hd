@@ -1,7 +1,8 @@
 ## FIR filter design by the window method, and Kaiser's formulas.
 
+use dep.ndarray.{Array}
 use std.contract.require
-use pkg.window.{Window, get_window}
+use pkg.window.{Window, window_list}
 
 ## The taps of a linear-phase FIR filter by the window method (SciPy's
 ## `firwin`). `cutoffs` are band edges in Hz, increasing, strictly
@@ -11,11 +12,24 @@ use pkg.window.{Window, get_window}
 ## the first passband (at 0, at fs/2, or mid-band).
 pub fn firwin(
     numtaps: usize,
-    cutoffs: &List[f64],
+    cutoffs: &Array[f64],
     fs: f64,
     window: Window = .Hamming,
     pass_zero: bool = true,
     scale: bool = true,
+) -> Array[f64]:
+    require("cutoffs are one axis"):
+        cutoffs.ndim() == 1
+    Array::vector(firwin_list(numtaps, &cutoffs.to_list(), fs, window, pass_zero, scale))
+
+# `firwin` on lists, for the package's own use (`resample_poly`).
+pub fn firwin_list(
+    numtaps: usize,
+    cutoffs: &List[f64],
+    fs: f64,
+    window: Window,
+    pass_zero: bool,
+    scale: bool,
 ) -> List[f64]:
     require("at least one tap and one cutoff"):
         numtaps > 0 && cutoffs.len() > 0
@@ -43,7 +57,7 @@ pub fn firwin(
         for i in 0..numtaps:
             h[i] = h[i] + right * sinc(right * m[i]) - left * sinc(left * m[i])
         band += 2
-    win := get_window(&window, numtaps, false)
+    win := window_list(&window, numtaps, false)
     for i in 0..numtaps:
         h[i] = h[i] * win[i]
     if scale:

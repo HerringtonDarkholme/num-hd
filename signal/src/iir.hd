@@ -98,7 +98,7 @@ pub fn prototype(order: usize, kind: &Kind) -> Zpk:
     match kind:
         .Butterworth =>
             poles := [for m in ms => -Complex::from_polar(1.0, pi * m / (2.0 * n))]
-            Zpk { zeros: [], poles, gain: 1.0 }
+            make_zpk([], poles, 1.0)
         .Chebyshev1(rp) =>
             require("a positive ripple"):
                 rp > 0.0
@@ -108,7 +108,7 @@ pub fn prototype(order: usize, kind: &Kind) -> Zpk:
             let k = product_neg(&poles).re
             if order % 2 == 0:
                 k = k / (1.0 + eps * eps).sqrt()
-            Zpk { zeros: [], poles, gain: k }
+            make_zpk([], poles, k)
         .Chebyshev2(rs) =>
             require("a positive attenuation"):
                 rs > 0.0
@@ -121,7 +121,7 @@ pub fn prototype(order: usize, kind: &Kind) -> Zpk:
                 scaled(-Complex::from_polar(1.0, pi * m / (2.0 * n)), mu),
             )]
             k := (product_neg(&poles) / product_neg(&zeros)).re
-            Zpk { zeros, poles, gain: k }
+            make_zpk(zeros, poles, k)
         .Bessel =>
             # Roots of the reverse Bessel polynomial, scaled so the
             # high-frequency asymptote matches Butterworth's.
@@ -134,70 +134,75 @@ pub fn prototype(order: usize, kind: &Kind) -> Zpk:
             roots := [for r in found => newton(&c, newton(&c, r))]
             scale := (-(c[order]).log10() / n * 10.0.ln()).exp()
             poles := [for r in roots => invert(r).scale(scale)]
-            Zpk { zeros: [], poles, gain: 1.0 }
+            make_zpk([], poles, 1.0)
 
 ## Lowpass to lowpass at cutoff `wo` (SciPy's `lp2lp_zpk`).
 pub fn lp2lp(zpk: &Zpk, wo: f64) -> Zpk:
-    degree := zpk.poles.len() - zpk.zeros.len()
-    Zpk {
-        zeros: [for z in zpk.zeros => z.scale(wo)],
-        poles: [for p in zpk.poles => p.scale(wo)],
-        gain: zpk.gain * wo.powi(i32(degree)),
-    }
+    let (z, p) = (zpk.zeros.to_list(), zpk.poles.to_list())
+    degree := p.len() - z.len()
+    make_zpk(
+        [for v in z => v.scale(wo)],
+        [for v in p => v.scale(wo)],
+        zpk.gain * wo.powi(i32(degree)),
+    )
 
 ## Lowpass to highpass at `wo` (SciPy's `lp2hp_zpk`).
 pub fn lp2hp(zpk: &Zpk, wo: f64) -> Zpk:
-    degree := zpk.poles.len() - zpk.zeros.len()
+    let (z, p) = (zpk.zeros.to_list(), zpk.poles.to_list())
+    degree := p.len() - z.len()
     w := Complex::new(wo, 0.0)
-    let mut zeros = [for z in zpk.zeros => w / z]
+    let mut zeros = [for v in z => w / v]
     for _ in 0..degree:
         zeros.push(Complex::zero())
-    k := zpk.gain * (product_neg(&zpk.zeros) / product_neg(&zpk.poles)).re
-    Zpk { zeros, poles: [for p in zpk.poles => w / p], gain: k }
+    k := zpk.gain * (product_neg(&z) / product_neg(&p)).re
+    make_zpk(zeros, [for v in p => w / v], k)
 
 ## Lowpass to bandpass centered at `wo` with width `bw` (SciPy's
 ## `lp2bp_zpk`).
 pub fn lp2bp(zpk: &Zpk, wo: f64, bw: f64) -> Zpk:
-    degree := zpk.poles.len() - zpk.zeros.len()
-    let mut zeros = split(&[for z in zpk.zeros => z.scale(bw / 2.0)], wo)
+    let (z, p) = (zpk.zeros.to_list(), zpk.poles.to_list())
+    degree := p.len() - z.len()
+    let mut zeros = split(&[for v in z => v.scale(bw / 2.0)], wo)
     for _ in 0..degree:
         zeros.push(Complex::zero())
-    poles := split(&[for p in zpk.poles => p.scale(bw / 2.0)], wo)
-    Zpk { zeros, poles, gain: zpk.gain * bw.powi(i32(degree)) }
+    poles := split(&[for v in p => v.scale(bw / 2.0)], wo)
+    make_zpk(zeros, poles, zpk.gain * bw.powi(i32(degree)))
 
 ## Lowpass to bandstop centered at `wo` with width `bw` (SciPy's
 ## `lp2bs_zpk`).
 pub fn lp2bs(zpk: &Zpk, wo: f64, bw: f64) -> Zpk:
-    degree := zpk.poles.len() - zpk.zeros.len()
+    let (z, p) = (zpk.zeros.to_list(), zpk.poles.to_list())
+    degree := p.len() - z.len()
     half := Complex::new(bw / 2.0, 0.0)
-    let mut zeros = split(&[for z in zpk.zeros => half / z], wo)
+    let mut zeros = split(&[for v in z => half / v], wo)
     for _ in 0..degree:
         zeros.push(Complex::new(0.0, wo))
     for _ in 0..degree:
         zeros.push(Complex::new(0.0, -wo))
-    poles := split(&[for p in zpk.poles => half / p], wo)
-    k := zpk.gain * (product_neg(&zpk.zeros) / product_neg(&zpk.poles)).re
-    Zpk { zeros, poles, gain: k }
+    poles := split(&[for v in p => half / v], wo)
+    k := zpk.gain * (product_neg(&z) / product_neg(&p)).re
+    make_zpk(zeros, poles, k)
 
 ## The bilinear transform `s = 2·fs·(z − 1)/(z + 1)`, zeros at infinity
 ## going to z = −1 (SciPy's `bilinear_zpk`).
 pub fn bilinear(zpk: &Zpk, fs: f64) -> Zpk:
-    degree := zpk.poles.len() - zpk.zeros.len()
+    let (z, p) = (zpk.zeros.to_list(), zpk.poles.to_list())
+    degree := p.len() - z.len()
     f2 := Complex::new(2.0 * fs, 0.0)
-    let mut zeros = [for z in zpk.zeros => (f2 + z) / (f2 - z)]
+    let mut zeros = [for v in z => (f2 + v) / (f2 - v)]
     for _ in 0..degree:
         zeros.push(Complex::new(-1.0, 0.0))
     let num: Complex[f64] = Complex::one()
-    for z in zpk.zeros:
-        num = num * (f2 - z)
+    for v in z:
+        num = num * (f2 - v)
     let den: Complex[f64] = Complex::one()
-    for p in zpk.poles:
-        den = den * (f2 - p)
-    Zpk {
-        zeros,
-        poles: [for p in zpk.poles => (f2 + p) / (f2 - p)],
-        gain: zpk.gain * (num / den).re,
-    }
+    for v in p:
+        den = den * (f2 - v)
+    make_zpk(zeros, [for v in p => (f2 + v) / (f2 - v)], zpk.gain * (num / den).re)
+
+# A `Zpk` of one-axis arrays from lists.
+fn make_zpk(zeros: List[Complex[f64]], poles: List[Complex[f64]], gain: f64) -> Zpk:
+    Zpk { zeros: Array::vector(zeros), poles: Array::vector(poles), gain }
 
 # v ± √(v² − wo²) for each v, all + first then all −.
 fn split(values: &List[Complex[f64]], wo: f64) -> List[Complex[f64]]:
