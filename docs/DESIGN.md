@@ -275,8 +275,12 @@ ArrayLike: to_array, for Array, List, numbers and Complex (NumPy's array_like)
   are dropped first, as NumPy drops them, so summing axis 1 of a
   2 × 8 × 1 array is pairwise. `memory_axes` gives the axes from
   outermost to innermost in the buffer, and `to_memory_list` is NumPy's
-  `ravel(order='K')`. Flipped views (negative strides) still reduce in
-  axis order; NumPy reverses them first. `min` and `max` return NaN when any element is NaN, as
+  `ravel(order='K')`. Not matched: views with a negative stride (from
+  `flip`). A reversed vector sums as NumPy's does, but a flipped
+  matrix's `sum` above about 4000 elements, and its `sum_axis`, can
+  differ in the last bits. NumPy's iterator buffers such views in chunks
+  sized by the shape, and no simple rule reproduced its results
+  (checked on four shapes, five flips each). `min` and `max` return NaN when any element is NaN, as
   NumPy's do. `argmin`/`argmax` give the first NaN, then the first
   extreme. `linspace` uses NumPy's `start + i·step`.
 - **Kernels along an axis.** `update_lanes(axis, kernel)` runs a list
