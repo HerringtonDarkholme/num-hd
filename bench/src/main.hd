@@ -1,7 +1,7 @@
-use dep.fft.{Complex, Fft, Planner, RealFft, zeros}
+use dep.fft.{Complex, Fft, Planner, RealFft, fft, zeros}
 use dep.frame.{Agg, Column, DataFrame, JoinHow, Series, read_csv}
-use dep.linalg.{Matrix, eigh, eigvals, inv, qr, solve, svd}
-use dep.ndarray.{Array, arange}
+use dep.linalg.{eigh, eigvals, inv, qr, solve, svd}
+use dep.ndarray.{Array, arange, matmul as nd_matmul}
 use dep.random.{BitGenerator, Generator, Pcg64Dxsm, default_rng}
 use dep.stats.{
     Continuous,
@@ -122,8 +122,8 @@ fn per_transform(
     micros := f64(fastest.unwrap().as_nanos()) / 1000.0 / f64(reps * per_call)
     println("$label ${micros:>9.2} µs  $check")
 
-fn signal(n: usize) -> List[Complex[f64]]:
-    [for i in 0..n => Complex::new(f64(i % 17) * 0.25 - 2.0, f64(i % 5) * 0.5)]
+fn signal(n: usize) -> Array[Complex[f64]]:
+    Array::vector([for i in 0..n => Complex::new(f64(i % 17) * 0.25 - 2.0, f64(i % 5) * 0.5)])
 
 fn fft_bench() -> void $ Clock + Console:
     let mut planner = Planner::[f64]::new()
@@ -136,14 +136,14 @@ fn fft_bench() -> void $ Clock + Console:
             plan.process_into(&x, &mut out, &mut scratch)
             out[1].re
         per_transform("fft $n into output   ", 7, 2000, into)
-        let mut batch = [for _ in 0..1000 for z in x => z]
+        let mut batch = Array::vector([for _ in 0..1000 for z in x.to_list() => z])
         let mut batch_scratch = plan.make_scratch()
         let mut batched = fn() -> f64:
             plan.process(&mut batch, &mut batch_scratch)
             batch[1].re
         per_transform("fft $n batch, in place", 5, 1, batched, per_call=1000)
         real := planner.plan_real(n)
-        samples := [for z in x => z.re]
+        samples := x.map(fn(z: Complex[f64]) -> f64: z.re)
         let mut bins = zeros(n / 2 + 1)
         let mut real_scratch = real.make_scratch()
         let mut forward = fn() -> f64:
@@ -180,45 +180,32 @@ fn ndarray_bench() -> void $ Clock + Console:
         [for i in 0..n * m => Complex::new(f64(i % 17) * 0.25 - 2.0, f64(i % 5) * 0.5)],
         [n, m],
     )
-    plan := Planner::[f64]::new().plan_forward(m)
-    tall := Planner::[f64]::new().plan_forward(n)
-    let mut scratch = plan.make_scratch()
-    let mut along_1 = fn() -> f64:
-        let mut w = z
-        w.update_lanes(1, fn(lane: &mut List[Complex[f64]]): plan.process(lane, &mut scratch))
-        w.get(&[0, 1]).re
-    best("nd fft axis 1       ", 5, along_1)
-    let mut tall_scratch = tall.make_scratch()
-    let mut along_0 = fn() -> f64:
-        let mut w = z
-        w.update_lanes(0, fn(lane: &mut List[Complex[f64]]): tall.process(lane, &mut tall_scratch))
-        w.get(&[1, 0]).re
-    best("nd fft axis 0       ", 5, along_0)
+    best("nd fft axis 1       ", 5, fn(): fft(&z, .Some(1))[(0, 1)].re)
+    best("nd fft axis 0       ", 5, fn(): fft(&z, .Some(0))[(1, 0)].re)
 
 # n × n f64, diagonally dominant so every routine has an easy job: the
 # same matrix as vs_numpy.py builds.
 fn linalg_bench() -> void $ Clock + Console:
     n := 200
-    a := Matrix::from_list(
-        n,
-        n,
+    a := Array::from_list(
         [for k in 0..n * n => f64((k / n * 7 + k % n * 13) % 23) * 0.1
         - 1.1
-        + (if k / n == k % n: f64(n) else: 0.0)]
+        + (if k / n == k % n: f64(n) else: 0.0)],
+        [n, n],
     )
-    sym := a + a.transpose()
+    sym := &a + &a.transpose()
     b := [for i in 0..n => f64(i % 5)]
-    best("la matmul 200       ", 7, fn(): a.matmul(&a).get(1, 2))
+    best("la matmul 200       ", 7, fn(): nd_matmul(&a, &a)[(1, 2)])
     best("la solve 200        ", 7, fn(): solve(&a, &b).unwrap()[3])
-    best("la inv 200          ", 5, fn(): inv(&a).unwrap().get(1, 2))
-    best("la qr 200           ", 5, fn(): qr(&a).r.get(1, 2))
+    best("la inv 200          ", 5, fn(): inv(&a).unwrap()[(1, 2)])
+    best("la qr 200           ", 5, fn(): qr(&a).r[(1, 2)])
     best("la eigh 200         ", 3, fn(): eigh(&sym).unwrap().values[3])
     best("la eigvals 200      ", 3, fn(): eigvals(&a).unwrap()[3].re)
     best("la svd 200          ", 3, fn(): svd(&a).unwrap().s[3])
 
 # 1M samples of the same deterministic noise as vs_numpy.py.
 fn signal_bench() -> void $ Clock + Console:
-    n := 1_000_000
+    let n: usize = 1_000_000
     x := [for i in 0..n => f64(((i % 1000) * 7919) % 1000) * 0.002 - 1.0]
     z := butter(8, .Lowpass(1000.0), 48000.0)
     sos := z.to_sos()
@@ -259,7 +246,7 @@ fn random_bench() -> void $ Clock + Console:
     best("rng binomial 1M     ", 5, fn(): f64([for _ in 0..n => g.binomial(1000, 0.4)][n - 1]))
 
 fn stats_bench() -> void $ Clock + Console:
-    n := 1_000_000
+    let n: usize = 1_000_000
     let mut g = default_rng(7)
     x := [for _ in 0..n => g.standard_normal()]
     y := [for _ in 0..n => g.standard_normal() + 0.01]
@@ -282,21 +269,33 @@ fn frame_bench() -> void $ Clock + Console:
     n := 1_000_000
     let mut g = default_rng(11)
     keys := [for _ in 0..n => i64(g.integers(0, 1000))]
-    df := DataFrame::new([
-        Series::new("k", Column::new(keys)),
-        Series::new("s", Column::new([for k in keys => "key$k"])),
-        Series::new("v", Column::new([for _ in 0..n => g.standard_normal()])),
-    ])
-    lookup := DataFrame::new([
-        Series::new("k", Column::new([for k in 0..1000 => i64(k)])),
-        Series::new("w", Column::new([for k in 0..1000 => f64(k) * 0.5])),
-    ])
+    df := DataFrame::new(
+        [
+            Series::new("k", Column::new(keys)),
+            Series::new("s", Column::new([for k in keys => "key$k"])),
+            Series::new("v", Column::new([for _ in 0..n => g.standard_normal()])),
+        ],
+    )
+    lookup := DataFrame::new(
+        [
+            Series::new("k", Column::new([for k in 0..1000 => i64(k)])),
+            Series::new("w", Column::new([for k in 0..1000 => f64(k) * 0.5])),
+        ],
+    )
     text := df.select(["k", "v"]).to_csv()
-    best("frame group_by int 1M ", 5, fn(): f64(df.group_by(["k"]).agg([Agg::sum("v"), Agg::mean("v").alias("m")]).height()))
+    best(
+        "frame group_by int 1M ",
+        5,
+        fn(): f64(df.group_by(["k"]).agg([Agg::sum("v"), Agg::mean("v").alias("m")]).height())
+    )
     best("frame group_by str 1M ", 5, fn(): f64(df.group_by(["s"]).agg([Agg::sum("v")]).height()))
     best("frame sort f64 1M     ", 5, fn(): f64(df.sort(["v"]).height()))
     best("frame join 1M x 1k    ", 5, fn(): f64(df.join(&lookup, ["k"], JoinHow.Inner).height()))
-    best("frame filter 1M       ", 5, fn(): f64(df.filter(&df.get::[f64]("v").map(positive)).height()))
+    best(
+        "frame filter 1M       ",
+        5,
+        fn(): f64(df.filter(&df.get::[f64]("v").map(positive)).height())
+    )
     best("frame write_csv 1M    ", 3, fn(): f64(df.select(["k", "v"]).to_csv().len()))
     best("frame read_csv 1M     ", 3, fn(): f64(read_csv(text).unwrap().height()))
 
