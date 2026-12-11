@@ -5,6 +5,7 @@
 ## Shape arithmetic is in `layout.hd`.
 
 use std.contract.require
+use std.convert.{From}
 use std.num.{Float, Num}
 use std.ops.{Add, Div, FnMut, Index, Mul, Neg, Range, Sub}
 use std.format.Display
@@ -26,6 +27,20 @@ pub struct Array[T]:
     steps: List[i64]
     start: usize
 
+## `Array::from(list)`: a one-axis array of the list, without copying.
+impl[T] From[List[T]] for Array[T]:
+    fn from(data: List[T]) -> Array[T]:
+        Array::vector(data)
+
+## `list.into()` for `Array::from(list)`. hd's std has `From` but no
+## `Into`, so this is the method; bring it in with `use dep.ndarray.{IntoArray}`.
+pub trait IntoArray[T]:
+    fn into(self) -> Array[T]
+
+impl[T] IntoArray[T] for List[T]:
+    fn into(self) -> Array[T]:
+        Array::vector(self)
+
 impl[T] Array[T]:
     # ----- Construction -----
 
@@ -35,6 +50,11 @@ impl[T] Array[T]:
         require("data holds as many elements as the shape"):
             count == product(&shape)
         Array { data, steps: row_major(&shape), dims: shape, start: 0 }
+
+    ## A 0-d array holding `value`, which broadcasts against any shape:
+    ## NumPy's scalar operand, as in `where(mask, a, Array::scalar(0.0))`.
+    pub fn scalar(value: T) -> Array[T]:
+        Array { data: [value], dims: [], steps: [], start: 0 }
 
     ## A one-axis array of `data`.
     pub fn vector(data: List[T]) -> Array[T]:

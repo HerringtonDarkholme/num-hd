@@ -5,7 +5,7 @@
 # Elements are distinct integers, so a wrong stride or offset changes the
 # result.
 
-use pkg.{Array, arange, broadcast_shape, concatenate, nonzero, stack, where}
+use pkg.{Array, arange, broadcast_shape, concatenate, inner, matmul, nonzero, stack, where}
 use std.testing.{Choices, it_prop_with}
 
 @derive(Debug)
@@ -456,4 +456,32 @@ it_prop_with("tile along one axis equals concatenating copies", gen=viewed, case
     assert(a.tile(&[2]).shape().len() == a.ndim())
     two := a.tile(&[for _ in 0..a.ndim() + 1 => 2usize])
     assert_equal(two.shape(), [[2usize]..., [for d in a.shape() => d * 2]...])
+)
+
+fn sizes(c: &mut Choices) -> (usize, usize, usize, u64):
+    (c.int(1..=4), c.int(1..=4), c.int(1..=4), c.int(0..=1000000))
+
+it_prop_with("matmul equals the sum-of-products definition, and a vector is a row or a column", gen=sizes, cases=200, prop=fn!(
+    input: (usize, usize, usize, u64),
+):
+    let (m, k, n, seed) = input
+    a := Array::from_list([for i in 0..m * k => f64((seed + u64(i) * 7) % 11) - 5.0], [m, k])
+    b := Array::from_list([for i in 0..k * n => f64((seed / 3 + u64(i) * 5) % 13) - 6.0], [k, n])
+    got := matmul(&a, &b)
+    assert_equal(got.shape(), [m, n])
+    for i in 0..m:
+        for j in 0..n:
+            let s = 0.0
+            for p in 0..k:
+                s += a.get(&[i, p]) * b.get(&[p, j])
+            assert_equal(got.get(&[i, j]), s)
+    # A strided (transposed) operand gives the numbers of its copy.
+    assert(
+        matmul(&b.transpose(), &a.transpose()).to_list() == got.transpose().to_standard().to_list(),
+    )
+    row := a.index_axis(0, 0)
+    assert(matmul(&row, &b).to_list() == got.index_axis(0, 0).to_list())
+    col := b.index_axis(1, 0)
+    assert(matmul(&a, &col).to_list() == got.index_axis(1, 0).to_standard().to_list())
+    assert_equal(inner(&row, &col), got.get(&[0, 0]))
 )

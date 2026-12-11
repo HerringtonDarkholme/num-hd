@@ -4,8 +4,20 @@
 # alone (the search's guess never changes a result), and repeats exactly
 # with `period`.
 
+use dep.ndarray.{Array, IntoArray}
 use pkg.{interp}
 use std.testing.{Choices, it_prop_with}
+
+# `interp` on lists, through arrays.
+fn at(
+    x: &List[f64],
+    xp: &List[f64],
+    fp: &List[f64],
+    left: f64? = .None,
+    right: f64? = .None,
+    period: f64? = .None,
+) -> List[f64]:
+    interp(&x.into(), &xp.into(), &fp.into(), left=left, right=right, period=period).to_list()
 
 # A seed expanded into floats, so long inputs need few draws.
 fn stream(seed: u64, n: usize) -> List[f64]:
@@ -42,7 +54,7 @@ it_prop_with("interp gives fp at each xp, the last one at repeats", gen=data, ca
     input: (List[f64], List[f64], List[f64]),
 ):
     let (xp, fp, _) = input
-    got := interp(&xp, &xp, &fp)
+    got := at(&xp, &xp, &fp)
     for k in 0..xp.len():
         assert(got[k].to_bits() == fp[last_at(&xp, xp[k])].to_bits(), reason="at xp[$k] = ${xp[k]}")
 )
@@ -56,12 +68,12 @@ it_prop_with("interp clamps outside, stays between neighbours inside, answers ea
     queries.push(0.0 / 0.0)
     queries.push(xp[0] - 1.0e9)
     queries.push(xp[n - 1] + 1.0e9)
-    got := interp(&queries, &xp, &fp)
-    clamped := interp(&queries, &xp, &fp, left=.Some(-111.0), right=.Some(222.0))
+    got := at(&queries, &xp, &fp)
+    clamped := at(&queries, &xp, &fp, left=.Some(-111.0), right=.Some(222.0))
     for i in 0..queries.len():
         x := queries[i]
         y := got[i]
-        alone := interp(&[x], &xp, &fp)[0]
+        alone := at(&[x], &xp, &fp)[0]
         assert(
             (y.is_nan() && alone.is_nan()) || y.to_bits() == alone.to_bits(),
             reason="$x: $y in a list, $alone alone",
@@ -112,13 +124,24 @@ it_prop_with("interp with period repeats exactly and ignores left and right", ge
     input: (List[f64], List[f64], f64, List[f64], f64),
 ):
     let (xp, fp, period, xs, turns) = input
-    base := interp(&xs, &xp, &fp, period=.Some(period))
-    shifted := interp(&[for x in &xs => *x + turns * period], &xp, &fp, period=.Some(-period))
-    ends := interp(&xs, &xp, &fp, left=.Some(1.0e9), right=.Some(-1.0e9), period=.Some(period))
+    base := at(&xs, &xp, &fp, period=.Some(period))
+    shifted := at(&[for x in &xs => *x + turns * period], &xp, &fp, period=.Some(-period))
+    ends := at(&xs, &xp, &fp, left=.Some(1.0e9), right=.Some(-1.0e9), period=.Some(period))
     for i in 0..xs.len():
         assert(
             base[i].to_bits() == shifted[i].to_bits(),
             reason="${xs[i]} and ${xs[i] + turns * period}",
         )
         assert(base[i].to_bits() == ends[i].to_bits())
+)
+
+it_prop_with("interp keeps x's shape and works element by element on any view", gen=data, cases=200, prop=fn!(
+    input: (List[f64], List[f64], List[f64]),
+):
+    let (xp, fp, xs) = input
+    # 60 queries as a 6 × 10 grid, transposed so the layout is strided.
+    grid := Array::from_list(xs, [6, 10]).transpose()
+    got := interp(&grid, &xp.into(), &fp.into())
+    assert_equal(got.shape(), [10, 6])
+    assert(got.to_list() == at(&grid.to_list(), &xp, &fp))
 )

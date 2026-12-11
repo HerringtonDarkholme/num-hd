@@ -4,6 +4,7 @@
 # `right`, repeated and infinite `xp`, infinite and NaN `fp`, and
 # `period`.
 
+use dep.ndarray.{IntoArray}
 use pkg.{interp, remainder}
 use std.encoding.json.{Json, parse}
 use std.fs.{FsRead, read_text}
@@ -41,13 +42,14 @@ it("interp equals numpy.interp bit for bit"):
         name := field(&case, "name").as_text().unwrap()
         x := floats(field(&case, "x"))
         got := interp(
-            &x,
-            &floats(field(&case, "xp")),
-            &floats(field(&case, "fp")),
+            &x.into(),
+            &floats(field(&case, "xp")).into(),
+            &floats(field(&case, "fp")).into(),
             left=option(field(&case, "left")),
             right=option(field(&case, "right")),
             period=option(field(&case, "period")),
         )
+            .to_list()
         want := floats(field(&case, "out"))
         assert(got.len() == want.len(), reason="$name: ${got.len()} values")
         for i in 0..want.len():

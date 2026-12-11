@@ -2,6 +2,7 @@
 name = "interpolate"
 
 [dependencies]
+ndarray = { path = "../ndarray", version = "0.0.1" }
 linalg = { path = "../linalg", version = "0.0.1" }
 
 # NumPy fixtures under tests/data, written by reference/interpolate_fixtures.py.

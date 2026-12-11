@@ -3,31 +3,47 @@
 ## `compiled_base.c`) so the results are its bits: those of NumPy's arm64
 ## builds, which fuse the final multiply-add.
 
+use dep.ndarray.{Array}
 use std.contract.require
 
 # How many points either side of the last answer the search tries before
 # bisecting, as in NumPy.
 LIKELY_IN_CACHE := 8usize
 
-## The piecewise-linear function through (`xp[k]`, `fp[k]`), at each `x`.
+## The piecewise-linear function through (`xp[k]`, `fp[k]`), at each
+## element of `x`, in an array of `x`'s shape: NumPy's `np.interp`.
 ##
-## `xp` must be increasing (repeats allowed); as in NumPy this is not
-## checked, and an unsorted `xp` gives meaningless results. Below `xp[0]`
-## the value is `left` (default `fp[0]`); above the last point it is
-## `right` (default the last `fp`). At a repeated `xp` the last of its
-## `fp` wins. A NaN `x` gives NaN, except with a single point, where
-## NumPy (and so this) gives `fp[0]`.
+## `xp` and `fp` are one-axis arrays of one length. `xp` must be
+## increasing (repeats allowed); as in NumPy this is not checked, and an
+## unsorted `xp` gives meaningless results. Below `xp[0]` the value is
+## `left` (default `fp[0]`); above the last point it is `right` (default
+## the last `fp`). At a repeated `xp` the last of its `fp` wins. A NaN `x`
+## gives NaN, except with a single point, where NumPy (and so this) gives
+## `fp[0]`.
 ##
 ## With `period`, `x` and `xp` are taken modulo `|period|` (NumPy's
 ## floor modulo), `xp` is sorted, and one point is added at each end so
 ## the function wraps around; `left` and `right` are then ignored.
 pub fn interp(
-    x: &List[f64],
-    xp: &List[f64],
-    fp: &List[f64],
+    x: &Array[f64],
+    xp: &Array[f64],
+    fp: &Array[f64],
     left: f64? = .None,
     right: f64? = .None,
     period: f64? = .None,
+) -> Array[f64]:
+    require("xp and fp have one axis"):
+        xp.ndim() == 1 && fp.ndim() == 1
+    out := interp_list(&x.to_list(), &xp.to_list(), &fp.to_list(), left, right, period)
+    Array::from_list(out, x.shape())
+
+fn interp_list(
+    x: &List[f64],
+    xp: &List[f64],
+    fp: &List[f64],
+    left: f64?,
+    right: f64?,
+    period: f64?,
 ) -> List[f64]:
     require("xp and fp have the same length"):
         xp.len() == fp.len()

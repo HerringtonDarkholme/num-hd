@@ -77,12 +77,17 @@ ndimage ─→ ndarray, fft, linalg
 frame                                          (no dependencies)
 ```
 
-**Kernels don't depend on `ndarray`.** In Python everything takes an
-`ndarray`. Here the kernel packages take plain lists, or a buffer with a
-shape and stride, and `ndarray` wraps them: `apply_along(axis, kernel)`
-runs any list kernel along any axis without copying. So `fft` or `signal`
-are usable without the array package, and `ndarray` can change without
-breaking them. `ndimage` is the exception: n dimensions are its job.
+**Every package speaks `Array`, as NumPy's do.** Each public function
+takes `&Array[T]` and returns `Array[T]` for anything that is a sequence of
+numbers: a signal, a set of coefficients, a matrix, an image, a batch of
+draws. That is what NumPy and SciPy do (every function returns an
+`ndarray`; a Python list is accepted only because a literal is the only way
+to type data, and is converted on entry), and it is what lets the output
+of one package go straight into the next. The first design here had the
+kernel packages take plain lists so that they would not depend on
+`ndarray`; users then converted back and forth, or avoided `ndarray`
+altogether. That was the wrong trade, and is gone. See
+[Arrays everywhere](#arrays-everywhere) for the rules.
 
 **`frame` is its own island.** pandas is built on NumPy arrays; `frame` is
 built on typed columns (`Column[T]` with a validity mask), as Polars and
@@ -825,17 +830,17 @@ count, sum, mean, minimum, maximum(input: &Array[f64], labels: &Array[i32],
 fifteen years steering users between them. There is one `fft` package and
 `signal` builds on it; nothing re-implements a "basic" version.
 
-**Plain buffers are the interchange format.** Every kernel takes and returns
-`List[T]` or `Span[T]`, plus explicit length, shape or stride where needed,
-never a private container. `ndarray` and `frame` wrap these buffers; they are
-not a prerequisite for using a kernel.
+**One array type.** Numbers cross package boundaries as `ndarray`'s
+`Array[T]`; no package has its own container for them (`linalg`'s
+`Matrix` is gone). Inside a package, a kernel loops over the array's
+contiguous buffer, as NumPy's C loops do.
 
 **Generic over `f32` and `f64`.** Bound on `Real`. NumPy 2.0 had to add native
 float32 computation after years of silently upcasting.
 
 **Plans for anything with setup cost.** FFT plans, filter state, resamplers
 and convolvers are built once, then run without allocating. Repeated work
-writes into a caller's `&mut` buffer with caller scratch; a returning
+writes into a caller's `&mut Array` with caller scratch; a returning
 convenience function wraps it.
 
 **Contract violations are preconditions.** A wrong buffer length or scratch
@@ -845,6 +850,42 @@ size is a caller bug: `require`, not a `Result`.
 Wasmtime, Node and in the browser. The only I/O is `frame` reading and
 writing files, and it lives in one `io` module over pure parsers, so CSV
 from a string needs no capability.
+
+## Arrays everywhere
+
+Adopted on 2026-12-11, replacing list-based APIs in every package; each
+package's next release (0.0.2) carries the change.
+
+**The rules.**
+
+1. **Numbers in, numbers out, as `Array`.** A public parameter or result
+   that is a sequence of numbers is `&Array[T]` / `Array[T]`. This includes
+   struct fields (`Ba.b`, `Zpk.poles`, `Svd.s`), tuple results
+   (`welch` returns `(Array[f64], Array[f64])`) and matrices (two axes).
+   Shapes, axes and `reps` stay `List[usize]`, as in `ndarray`; a scalar
+   stays a scalar.
+2. **n dimensions where NumPy has them.** A function SciPy runs along an
+   axis takes `axis: usize? = .None`, where `.None` is the last axis
+   (SciPy's `axis=-1`), and keeps every other axis: `lfilter` on a
+   channels × samples array filters each channel. Element-wise functions
+   (`interp`'s `x`, `special`'s functions) keep the input's shape.
+3. **Any layout.** A transposed or sliced view is a valid input and
+   gives the same numbers as its contiguous copy. Kernels read
+   `x.to_list()`, which costs nothing for a standard-layout array and
+   copies once otherwise, and build results with `Array::from_list`.
+4. **Writing in place goes through `&mut Array`.** Writing into an array
+   held by one owner does not copy (copy-on-write copies only shared
+   buffers; measured: 20 passes over a million elements in place, 22 ms).
+5. **Short literals:** `[1.0, -0.5].into()` with
+   `use dep.ndarray.{IntoArray}`, or `Array::from([...])` with
+   `use std.convert.{From}`. hd's std has `From` but no `Into`, so
+   `ndarray` supplies the `into` method itself.
+6. **Kernels can stay private list functions.** A loop that is easiest
+   on a `List` lives as a private `fn …_list` inside its package; the
+   public function converts once at the boundary. No public list twin.
+
+**Not changed.** `frame`'s typed columns (`Column[T]` with a validity
+mask) are their own design; joining them to `Array` is a later adapter.
 
 ## Where `complex` belongs
 

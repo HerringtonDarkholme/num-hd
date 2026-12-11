@@ -1,0 +1,48 @@
+## Matrix products, as in NumPy's core: `matmul` (`a @ b`) and `inner`.
+
+use pkg.array.{Array}
+use std.contract.require
+use std.num.{Num}
+
+## The matrix product `a @ b` for arrays of one or two axes, as NumPy's
+## `matmul`: a 1-D `a` is a row, a 1-D `b` a column, and those axes are
+## dropped from the result (1-D @ 1-D gives a 0-d array). Sums run over
+## the inner axis in order, `Σₚ a[i,p]·b[p,j]` from p = 0. Batched (3-D
+## and up) products are not supported.
+pub fn matmul[T < Num](a: &Array[T], b: &Array[T]) -> Array[T]:
+    require("matmul takes arrays of one or two axes"):
+        a.ndim() >= 1 && a.ndim() <= 2 && b.ndim() >= 1 && b.ndim() <= 2
+    ad := a.shape()
+    bd := b.shape()
+    m := if ad.len() == 2: ad[0] else: 1
+    k := ad[ad.len() - 1]
+    require("inner dimensions agree"):
+        bd[0] == k
+    n := if bd.len() == 2: bd[1] else: 1
+    x := a.to_list()
+    y := b.to_list()
+    let mut out = [for _ in 0..m * n => T::zero()]
+    # i-p-j order: the inner loop runs along rows of both.
+    for i in 0..m:
+        for p in 0..k:
+            v := x[i * k + p]
+            for j in 0..n:
+                out[i * n + j] = out[i * n + j] + v * y[p * n + j]
+    let mut shape: List[usize] = []
+    if ad.len() == 2:
+        shape.push(m)
+    if bd.len() == 2:
+        shape.push(n)
+    Array::from_list(out, shape)
+
+## `Σₖ a[k]·b[k]` of two 1-D arrays of one length, summed in order
+## (NumPy's `inner` on vectors).
+pub fn inner[T < Num](a: &Array[T], b: &Array[T]) -> T:
+    require("inner takes two 1-D arrays of one length"):
+        a.ndim() == 1 && b.ndim() == 1 && a.len() == b.len()
+    x := a.to_list()
+    y := b.to_list()
+    let s = T::zero()
+    for i in 0..x.len():
+        s = s + x[i] * y[i]
+    s

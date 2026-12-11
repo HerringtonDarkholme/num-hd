@@ -2,8 +2,8 @@
 ## broadcasting, element-wise arithmetic, reductions along an axis, and
 ## running a list kernel along an axis.
 ##
-## Counterpart: `numpy.ndarray`. Other packages take plain lists; this
-## one wraps them. Design: docs/DESIGN.md and docs/research/ndarray.md.
+## Counterpart: `numpy.ndarray`. Every other package takes and returns
+## `Array`. Design: docs/DESIGN.md and docs/research/ndarray.md.
 ##
 ## ```hd
 ## use pkg.{Array, arange}
@@ -14,8 +14,9 @@
 ## assert_equal(a.sum_axis(0).to_list(), [3.0, 5.0, 7.0])
 ## ```
 
-pub use self.array.{Array, arange, eye, linspace, ones, zeros}
+pub use self.array.{Array, IntoArray, arange, eye, linspace, ones, zeros}
 pub use self.combine.{concatenate, stack}
 pub use self.layout.{broadcast_shape}
+pub use self.linear.{inner, matmul}
 pub use self.select.{nonzero, where}
 pub use self.ufunc.{maximum, minimum}
