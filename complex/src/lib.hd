@@ -7,25 +7,11 @@
 use std.num.Float
 use std.ops.{Add, Div, Mul, Neg, Sub}
 
-## A floating-point type with the operations generic numeric code needs:
-## std's `Float` has arithmetic and ordering, but no `sqrt`, `sin` or `cos`.
+## A floating-point type with the operations generic numeric code needs
+## beyond std's `Float`: `tanh` and `rint`.
 pub trait Real < Float:
-    fn from_f64(x: f64) -> Self
-    fn to_f64(self) -> f64
-    fn sqrt(self) -> Self
-    fn sin(self) -> Self
-    fn cos(self) -> Self
-    fn atan2(self, x: Self) -> Self
     # Added after 0.0.1, with default bodies so other implementations of
     # `Real` keep compiling.
-    fn abs(self) -> Self:
-        if self < Self::zero(): -self else: self
-    fn exp(self) -> Self:
-        Self::from_f64(self.to_f64().exp())
-    fn ln(self) -> Self:
-        Self::from_f64(self.to_f64().ln())
-    fn tan(self) -> Self:
-        Self::from_f64(self.to_f64().tan())
     fn tanh(self) -> Self:
         Self::from_f64(self.to_f64().tanh())
     ## The nearest integer, ties to even (C's `rint`).
@@ -33,52 +19,12 @@ pub trait Real < Float:
         Self::from_f64(self.to_f64().round_ties_even())
 
 impl Real for f64:
-    fn from_f64(x: f64) -> f64:
-        x
-    fn to_f64(self) -> f64:
-        self
-    fn sqrt(self) -> f64:
-        f64.sqrt(self)
-    fn sin(self) -> f64:
-        f64.sin(self)
-    fn cos(self) -> f64:
-        f64.cos(self)
-    fn atan2(self, x: f64) -> f64:
-        f64.atan2(self, x)
-    fn abs(self) -> f64:
-        f64.abs(self)
-    fn exp(self) -> f64:
-        f64.exp(self)
-    fn ln(self) -> f64:
-        f64.ln(self)
-    fn tan(self) -> f64:
-        f64.tan(self)
     fn tanh(self) -> f64:
         f64.tanh(self)
     fn rint(self) -> f64:
         f64.round_ties_even(self)
 
 impl Real for f32:
-    fn from_f64(x: f64) -> f32:
-        f32(x)
-    fn to_f64(self) -> f64:
-        f64(self)
-    fn sqrt(self) -> f32:
-        f32.sqrt(self)
-    fn sin(self) -> f32:
-        f32.sin(self)
-    fn cos(self) -> f32:
-        f32.cos(self)
-    fn atan2(self, x: f32) -> f32:
-        f32.atan2(self, x)
-    fn abs(self) -> f32:
-        f32.abs(self)
-    fn exp(self) -> f32:
-        f32.exp(self)
-    fn ln(self) -> f32:
-        f32.ln(self)
-    fn tan(self) -> f32:
-        f32.tan(self)
     fn tanh(self) -> f32:
         f32.tanh(self)
     fn rint(self) -> f32:
