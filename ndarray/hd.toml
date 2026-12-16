@@ -2,7 +2,7 @@
 name = "ndarray"
 
 [dependencies]
-complex = { path = "../complex", version = "0.0.1" }
+complex = { path = "../complex", version = "0.0.2" }
 
 # NumPy fixtures under tests/data, written by reference/ndarray_fixtures.py.
 [dev-capabilities]

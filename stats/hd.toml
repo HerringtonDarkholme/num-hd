@@ -2,9 +2,9 @@
 name = "stats"
 
 [dependencies]
-ndarray = { path = "../ndarray", version = "0.0.1" }
-special = { path = "../special", version = "0.0.1" }
-random = { path = "../random", version = "0.0.1" }
+ndarray = { path = "../ndarray", version = "0.0.2" }
+special = { path = "../special", version = "0.0.2" }
+random = { path = "../random", version = "0.0.2" }
 
 # SciPy fixtures under tests/data, written by reference/stats_fixtures.py.
 [dev-capabilities]

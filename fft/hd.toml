@@ -4,8 +4,8 @@ name = "fft"
 [dependencies]
 # Built from this checkout, `path` is used. A consumer that fetches fft gets
 # complex at `version`, from this same repository.
-complex = { path = "../complex", version = "0.0.1" }
-ndarray = { path = "../ndarray", version = "0.0.1" }
+complex = { path = "../complex", version = "0.0.2" }
+ndarray = { path = "../ndarray", version = "0.0.2" }
 
 # The NumPy fixtures under tests/data, written by reference/fft_fixtures.py.
 [dev-capabilities]

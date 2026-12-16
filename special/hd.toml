@@ -2,7 +2,7 @@
 name = "special"
 
 [dependencies]
-ndarray = { path = "../ndarray", version = "0.0.1" }
+ndarray = { path = "../ndarray", version = "0.0.2" }
 
 # SciPy fixtures under tests/data, written by reference/special_fixtures.py.
 [dev-capabilities]
