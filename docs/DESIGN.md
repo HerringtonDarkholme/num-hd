@@ -1101,8 +1101,8 @@ package's next release (0.0.2) carries the change.
    calls `asarray`. So a list literal or a single number is accepted
    directly: `interp(&0.5, &xp, &fp)`, `solve(&a, &[1.0, 2.0])`,
    `logsumexp(&[1.0, 2.0])`, `Series::new(Basis.Power, [1.0, 2.0])`.
-   A list is one axis, a number is 0-d, and an `Array` passes through
-   without a copy. Outputs (`&mut Array`), `self` and results stay
+   A list is one axis (copied once into the array's buffer), a number
+   is 0-d, and an `Array` passes through sharing its buffer. Outputs (`&mut Array`), `self` and results stay
    `Array`. To build an `Array` value, `[1.0, -0.5].into()` with
    `use dep.ndarray.{IntoArray}`, or `Array::from([...])` with
    `use std.convert.{From}` (hd's std has `From` but no `Into`, so

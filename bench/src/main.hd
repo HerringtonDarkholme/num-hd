@@ -17,7 +17,6 @@ use dep.stats.{
     var,
 }
 use dep.signal.{Method, Mode, butter, convolve, filtfilt, lfilter, resample_poly, sosfilt, welch}
-use std.collections.UniqList
 use std.simd.Simd
 use std.time.{Clock, Duration, elapsed, monotonic}
 
@@ -31,7 +30,7 @@ fn poly_into(x: &List[f64], out: &mut List[f64]) -> void:
         out[i] = 0.5 * v * v + 2.0 * v + 1.0
         i += 1
 
-fn poly_simd(x: &UniqList[f64], out: &mut UniqList[f64]) -> void:
+fn poly_simd(x: &List[f64], out: &mut List[f64]) -> void:
     half := Simd::[f64, 2]::splat(0.5)
     two := Simd::[f64, 2]::splat(2.0)
     one := Simd::[f64, 2]::splat(1.0)
@@ -47,7 +46,7 @@ fn sum(x: &List[f64]) -> f64:
         total += v
     total
 
-fn sum_simd(x: &UniqList[f64]) -> f64:
+fn sum_simd(x: &List[f64]) -> f64:
     let mut a = Simd::[f64, 2]::splat(0.0)
     let mut b = Simd::[f64, 2]::splat(0.0)
     let mut c = Simd::[f64, 2]::splat(0.0)
@@ -167,10 +166,12 @@ fn ndarray_bench() -> void $ Clock + Console:
     a := arange::[f64](n * n).reshape([n, n]) * 0.001
     b := a.transpose().to_standard()
     row := arange::[f64](n)
-    best("nd a + b            ", 7, fn(): (a + b).get(&[1, 2]))
-    best("nd a + row (bcast)  ", 7, fn(): (a + row).get(&[1, 2]))
-    best("nd a * 2.0          ", 7, fn(): (a * 2.0).get(&[1, 2]))
-    best("nd a.T + b          ", 7, fn(): (a.transpose() + b).get(&[1, 2]))
+    # The operators take arrays by value: `clone` shares the buffer, and
+    # each result is a new array, as NumPy's.
+    best("nd a + b            ", 7, fn(): (a.clone() + b.clone()).get(&[1, 2]))
+    best("nd a + row (bcast)  ", 7, fn(): (a.clone() + row.clone()).get(&[1, 2]))
+    best("nd a * 2.0          ", 7, fn(): (a.clone() * 2.0).get(&[1, 2]))
+    best("nd a.T + b          ", 7, fn(): (a.transpose() + b.clone()).get(&[1, 2]))
     best("nd sum              ", 7, fn(): a.sum())
     best("nd sum axis 0       ", 7, fn(): a.sum_axis(0).get(&[3]))
     best("nd sum axis 1       ", 7, fn(): a.sum_axis(1).get(&[3]))
@@ -193,7 +194,7 @@ fn linalg_bench() -> void $ Clock + Console:
         + (if k / n == k % n: f64(n) else: 0.0)],
         [n, n],
     )
-    sym := &a + &a.transpose()
+    sym := a.clone() + a.transpose()
     b := [for i in 0..n => f64(i % 5)]
     best("la matmul 200       ", 7, fn(): nd_matmul(&a, &a)[(1, 2)])
     best("la solve 200        ", 7, fn(): solve(&a, &b).unwrap()[3])
@@ -254,9 +255,9 @@ fn stats_bench() -> void $ Clock + Console:
     norm := Normal::standard()
     t := StudentT::new(7.5)
     gam := Gamma::new(2.5, 1.0)
-    best("stats norm cdf 1M   ", 5, fn(): [for v in x => norm.cdf(v)][n - 1])
-    best("stats norm ppf 1M   ", 5, fn(): [for p in ps => norm.ppf(p)][n - 1])
-    best("stats t cdf 1M      ", 5, fn(): [for v in x => t.cdf(v)][n - 1])
+    best("stats norm cdf 1M   ", 5, fn(): [for v in &x => norm.cdf(*v)][n - 1])
+    best("stats norm ppf 1M   ", 5, fn(): [for p in &ps => norm.ppf(*p)][n - 1])
+    best("stats t cdf 1M      ", 5, fn(): [for v in &x => t.cdf(*v)][n - 1])
     best("stats gamma ppf 100k", 5, fn(): [for i in 0..100_000 => gam.ppf(ps[i])][99_999])
     best("stats var 1M        ", 5, fn(): var(&x, 1))
     best("stats median 1M     ", 5, fn(): median(&x))
@@ -269,10 +270,11 @@ fn frame_bench() -> void $ Clock + Console:
     n := 1_000_000
     let mut g = default_rng(11)
     keys := [for _ in 0..n => i64(g.integers(0, 1000))]
+    names := [for k in &keys => "key$k"]
     df := DataFrame::new(
         [
             Series::new("k", Column::new(keys)),
-            Series::new("s", Column::new([for k in keys => "key$k"])),
+            Series::new("s", Column::new(names)),
             Series::new("v", Column::new([for _ in 0..n => g.standard_normal()])),
         ],
     )
@@ -312,21 +314,19 @@ pub fn main() -> void $ Clock + Console:
     signal_bench()
     n := 10_000_000
     x := [for i in 0..n => f64(i % 1000) * 0.001]
-    ux := UniqList::from_list(x)
     best("poly (comprehension)", 5, fn(): poly(&x)[n - 1])
     let mut out = [for _ in 0..n => 0.0]
     let mut into = fn() -> f64:
         poly_into(&x, &mut out)
         out[n - 1]
     best("poly (into buffer)  ", 5, into)
-    let mut uout = UniqList::from_list(out)
     let mut simd = fn() -> f64:
-        poly_simd(&ux, &mut uout)
-        uout[n - 1]
+        poly_simd(&x, &mut out)
+        out[n - 1]
     best("poly (simd)         ", 5, simd)
-    best("sin                 ", 5, fn(): [for v in x => v.sin()][n - 1])
+    best("sin                 ", 5, fn(): [for v in &x => v.sin()][n - 1])
     best("sum (loop)          ", 5, fn(): sum(&x))
-    best("sum (simd x4)       ", 5, fn(): sum_simd(&ux))
+    best("sum (simd x4)       ", 5, fn(): sum_simd(&x))
     best("iir one-pole        ", 5, fn(): one_pole(&x, 0.99)[n - 1])
     small := [for i in 0..64 => f64(i)]
     best("small x100k         ", 5, fn(): small_many(&small, 100_000))
