@@ -259,12 +259,18 @@ ArrayLike: to_array, for Array, List, numbers and Complex (NumPy's array_like)
   offset. Rank is a runtime value, as in NumPy. hd has no const generics,
   so a rank in the type would mean a type per rank. A wrong rank or index
   is a `require` failure.
-- **Views without view types.** Every view shares the buffer and copies
-  nothing. Writing to any array first gives it a buffer of its own: hd
-  lists copy on write, and `set` on a view or a broadcast array copies
-  just that array's elements. No write shows through to another array.
-  This is pandas 3.0's copy-on-write rule. Rust's ndarray needs five
-  storage types for the same.
+- **Views without view types.** Every view, and `clone`, shares the
+  buffer and copies nothing: the buffer is an `Arc[List[T]]`. Writing to
+  any array first gives it a buffer of its own: an array that is the
+  buffer's only owner writes in place, and `set` on a view, a broadcast
+  array or a shared buffer copies just that array's elements. No write
+  shows through to another array. This is pandas 3.0's copy-on-write
+  rule. Rust's ndarray needs five storage types for the same.
+- **Reading and taking the elements.** `to_list()` copies the elements
+  into a list of their own. A kernel that only reads takes
+  `a.to_standard()`, which shares a standard-layout buffer and copies a
+  view once, then borrows its `as_list()`. `into_list()` takes the
+  buffer without a copy when the array is its only owner.
 - **The cost of that rule:** writing one region of a large array goes
   through the parent (`set`, `fill`, `update_lanes`), not through a
   slice of it. An `assign(region, values)` is the next addition if users

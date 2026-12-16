@@ -8,16 +8,17 @@ use pkg.array.{Array}
 
 pub trait ArrayLike[T]:
     ## The value as an array. An `Array` is returned as it is (its buffer
-    ## is shared, not copied); a list becomes one axis; a number, 0-d.
+    ## is shared, not copied); a list's elements are copied into one axis;
+    ## a number becomes a 0-d array.
     fn to_array(&self) -> Array[T]
 
 impl[T] ArrayLike[T] for Array[T]:
     fn to_array(&self) -> Array[T]:
-        *self
+        self.clone()
 
-impl[T] ArrayLike[T] for List[T]:
+impl[T < Clone] ArrayLike[T] for List[T]:
     fn to_array(&self) -> Array[T]:
-        Array::vector(*self)
+        Array::vector(self.clone())
 
 impl ArrayLike[f64] for f64:
     fn to_array(&self) -> Array[f64]:

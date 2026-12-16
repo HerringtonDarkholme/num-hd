@@ -7,26 +7,23 @@ use pkg.layout.{broadcast_shape}
 ## `a` where `cond` is true, else `b`: NumPy's `np.where(cond, a, b)`. The
 ## three broadcast together; for a scalar, pass a 0-d array,
 ## `Array::full([], value)`.
-pub fn where[T](cond: &Array[bool], a: &Array[T], b: &Array[T]) -> Array[T]:
-    shape := broadcast_shape(&broadcast_shape(&cond.shape(), &a.shape()), &b.shape())
-    c := cond.broadcast_to(&shape).to_list()
-    x := a.broadcast_to(&shape).to_list()
-    y := b.broadcast_to(&shape).to_list()
-    Array::from_list([for i in 0..c.len() => pick(c[i], x[i], y[i])], shape)
-
-fn pick[T](c: bool, x: T, y: T) -> T:
-    if c: x else: y
+pub fn where[T < Copy](cond: &Array[bool], a: &Array[T], b: &Array[T]) -> Array[T]:
+    shape := broadcast_shape(&broadcast_shape(cond.shape(), a.shape()), b.shape())
+    c := cond.broadcast_to(&shape).into_list()
+    x := a.broadcast_to(&shape).into_list()
+    y := b.broadcast_to(&shape).into_list()
+    Array::from_list([for i in 0..c.len() => if c[i]: x[i] else: y[i]], shape)
 
 ## The indices of the true elements, one list per axis, in row-major
 ## order: NumPy's `np.nonzero(mask)`. A 0-d array counts as one axis of
 ## length 1, as NumPy 2 treats it. A mask's bounding box is the least and
 ## greatest index in each list.
 pub fn nonzero(mask: &Array[bool]) -> List[List[usize]]:
-    m := if mask.ndim() == 0: mask.reshape([1]) else: *mask
+    m := if mask.ndim() == 0: mask.to_standard().reshape([1]) else: mask.to_standard()
     dims := m.shape()
     rank := dims.len()
     let mut out: List[List[usize]] = [for _ in 0..rank => []]
-    values := m.to_list()
+    values := m.as_list()
     let mut at = [for _ in 0..rank => 0usize]
     for i in 0..values.len():
         if values[i]:

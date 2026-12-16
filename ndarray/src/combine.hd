@@ -3,9 +3,10 @@
 
 use std.contract.require
 use pkg.array.Array
+use pkg.layout.product
 
 ## The arrays joined along `axis`. Their other axes must match.
-pub fn concatenate[T](arrays: &List[Array[T]], axis: usize) -> Array[T]:
+pub fn concatenate[T < Copy](arrays: &List[Array[T]], axis: usize) -> Array[T]:
     require("at least one array"):
         arrays.len() >= 1
     first := arrays[0].shape()
@@ -26,21 +27,24 @@ pub fn concatenate[T](arrays: &List[Array[T]], axis: usize) -> Array[T]:
     let outer = 1
     for k in 0..axis:
         outer = outer * first[k]
-    let mut shape = first
+    let mut shape = first.clone()
     shape[axis] = total
     if outer == 0:
         return Array::from_list([], shape)
-    blocks := [for a in arrays => a.reshape([outer, a.len() / outer]).to_standard().to_list()]
+    # Row-major, each array is `outer` blocks one after another.
+    blocks := [for a in arrays => a.to_standard()]
     let mut out: List[T] = []
+    out.reserve(product(&shape))
     for o in 0..outer:
-        for b in 0..arrays.len():
-            width := blocks[b].len() / outer
+        for block in &blocks:
+            data := block.as_list()
+            width := data.len() / outer
             for k in o * width..(o + 1) * width:
-                out.push(blocks[b][k])
+                out.push(data[k])
     Array::from_list(out, shape)
 
 ## The arrays, all of one shape, stacked along a new axis at `axis`.
-pub fn stack[T](arrays: &List[Array[T]], axis: usize) -> Array[T]:
+pub fn stack[T < Copy](arrays: &List[Array[T]], axis: usize) -> Array[T]:
     require("at least one array"):
         arrays.len() >= 1
     shape := arrays[0].shape()

@@ -23,7 +23,7 @@ pub fn row_major(shape: &List[usize]) -> List[i64]:
 
 ## Calls `visit` with `start + Σ index·step` for every index of `dims`, in
 ## row-major order. The last axis is the inner loop.
-pub fn walk_layout[F < ?Copy & FnMut(usize) -> void](
+pub fn walk_layout[F < FnMut(usize) -> void](
     dims: &List[usize],
     steps: &List[i64],
     start: usize,

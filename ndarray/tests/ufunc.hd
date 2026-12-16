@@ -56,8 +56,8 @@ fn exact_list(got: &List[f64], want: &List[f64], inputs: &List[f64], what: strin
 
 it("sin, cos, exp, log and tanh: NumPy's special values, 1 ulp of exact"):
     data := fixtures!()
-    x := floats(field(&data, "inputs"))
-    a := Array::vector(x)
+    a := Array::vector(floats(field(&data, "inputs")))
+    x := a.as_list()
     cases := field(&data, "transcendental")
     for name in ["sin", "cos", "exp", "log", "tanh"]:
         got := match name:
@@ -84,18 +84,18 @@ it("sin, cos, exp, log and tanh: NumPy's special values, 1 ulp of exact"):
 
 it("abs, sign, round and clip equal NumPy bit for bit"):
     data := fixtures!()
-    x := floats(field(&data, "inputs"))
-    a := Array::vector(x)
+    a := Array::vector(floats(field(&data, "inputs")))
+    x := a.as_list()
     ops := field(&data, "exact")
-    exact_list(&a.abs().to_list(), &floats(field(&ops, "abs")), &x, "abs")
-    exact_list(&a.sign().to_list(), &floats(field(&ops, "sign")), &x, "sign")
+    exact_list(&a.abs().to_list(), &floats(field(&ops, "abs")), x, "abs")
+    exact_list(&a.sign().to_list(), &floats(field(&ops, "sign")), x, "sign")
     for case in list(field(&data, "round")):
         d := field(&case, "decimals").as_i64().unwrap()
-        exact_list(&a.round(d).to_list(), &floats(field(&case, "out")), &x, "round(_, $d)")
+        exact_list(&a.round(d).to_list(), &floats(field(&case, "out")), x, "round(_, $d)")
     for case in list(field(&data, "clip")):
         lo := float(&field(&case, "lo"))
         hi := float(&field(&case, "hi"))
-        exact_list(&a.clip(lo, hi).to_list(), &floats(field(&case, "out")), &x, "clip(_, $lo, $hi)")
+        exact_list(&a.clip(lo, hi).to_list(), &floats(field(&case, "out")), x, "clip(_, $lo, $hi)")
 
 it("cumsum and cumprod along every axis equal NumPy bit for bit"):
     data := fixtures!()
@@ -111,7 +111,7 @@ it("cumsum and cumprod along every axis equal NumPy bit for bit"):
         else:
             (if product: a.cumprod_axis(usize(axis)) else: a.cumsum_axis(usize(axis)))
         assert(
-            got.shape() == sizes(field(&case, "out_shape")),
+            got.shape() == &sizes(field(&case, "out_shape")),
             reason="$name: shape ${debug(got.shape())}",
         )
         want := floats(field(&case, "out"))

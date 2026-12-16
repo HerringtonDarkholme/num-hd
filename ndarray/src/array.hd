@@ -9,6 +9,8 @@ use std.convert.{From}
 use std.num.{Float, Num}
 use std.ops.{Add, Div, FnMut, Index, IndexSet, Mul, Neg, Range, Sub}
 use std.format.Display
+use std.meta.inline
+use std.sync.Arc
 use pkg.format.nested
 use pkg.layout.{broadcast_shape, clip, product, row_major, row_shape, row_starts, walk_layout}
 use dep.complex.{Real}
@@ -17,12 +19,14 @@ use pkg.ufunc.{maximum, minimum, power_of_ten}
 ## An n-dimensional array of `T`, read in row-major (C) order.
 ##
 ## An array is a value. Views (`transpose`, `slice_axis`, `broadcast_to`
-## and the rest) share the buffer of the array they came from and copy
-## nothing. Writing to any array first gives it a buffer of its own, so a
-## write never shows through another array. Rank is a runtime value: a
-## wrong rank or an index out of range is a `require` failure.
+## and the rest) and `clone` share the buffer of the array they came from
+## and copy nothing. Writing to any array first gives it a buffer of its
+## own, so a write never shows through another array. Rank is a runtime
+## value: a wrong rank or an index out of range is a `require` failure.
 pub struct Array[T]:
-    data: List[T]
+    # Shared by views and clones; a write copies it unless this array is
+    # its only owner (copy on write).
+    data: Arc[List[T]]
     dims: List[usize]
     steps: List[i64]
     start: usize
@@ -49,48 +53,23 @@ impl[T] Array[T]:
         count := data.len()
         require("data holds as many elements as the shape"):
             count == product(&shape)
-        Array { data, steps: row_major(&shape), dims: shape, start: 0 }
+        Array { data: Arc::new(data), steps: row_major(&shape), dims: shape, start: 0 }
 
     ## A 0-d array holding `value`, which broadcasts against any shape:
     ## NumPy's scalar operand, as in `where(mask, a, Array::scalar(0.0))`.
     pub fn scalar(value: T) -> Array[T]:
-        Array { data: [value], dims: [], steps: [], start: 0 }
+        Array { data: Arc::new([value]), dims: [], steps: [], start: 0 }
 
     ## A one-axis array of `data`.
     pub fn vector(data: List[T]) -> Array[T]:
         n := data.len()
-        Array { data, dims: [n], steps: [1], start: 0 }
+        Array { data: Arc::new(data), dims: [n], steps: [1], start: 0 }
 
-    ## An array of `shape` with every element `value`.
-    pub fn full(shape: List[usize], value: T) -> Array[T]:
-        Array::from_list([for _ in 0..product(&shape) => value], shape)
-
-    ## An array of `shape` whose element at each index is `make(index)`.
-    pub fn from_fn[F < ?Copy & FnMut(&List[usize]) -> T](
-        shape: List[usize],
-        mut make: F,
-    ) -> Array[T]:
-        let mut out: List[T] = []
-        rank := shape.len()
-        n := product(&shape)
-        out.reserve(n)
-        let mut index = [for _ in 0..rank => 0usize]
-        for _ in 0..n:
-            out.push(make(&index))
-            let axis = rank
-            while axis > 0:
-                axis -= 1
-                index[axis] += 1
-                if index[axis] < shape[axis]:
-                    break
-                index[axis] = 0
-        Array::from_list(out, shape)
-
-    # ----- Shape and elements -----
+    # ----- Shape -----
 
     ## The length of each axis.
-    pub fn shape(&self) -> List[usize]:
-        self.dims
+    pub fn shape(&self) -> &List[usize]:
+        &self.dims
 
     ## The number of axes.
     pub fn ndim(&self) -> usize:
@@ -105,8 +84,8 @@ impl[T] Array[T]:
 
     ## The step in elements along each axis of the buffer. A broadcast axis
     ## has stride 0, a flipped one a negative stride.
-    pub fn strides(&self) -> List[i64]:
-        self.steps
+    pub fn strides(&self) -> &List[i64]:
+        &self.steps
 
     ## Whether the elements lie in row-major order with no gaps, so they
     ## are one run of the buffer.
@@ -120,47 +99,15 @@ impl[T] Array[T]:
             expect = expect * i64(self.dims[axis])
         true
 
-    ## The element at `index`, one entry per axis. `a[[i, j]]` is the same.
-    pub fn get(&self, index: &List[usize]) -> T:
-        self.data[self.offset_of(index)]
-
-    ## Sets the element at `index`. A view or a broadcast array first
-    ## copies its own elements into a buffer of its own.
-    pub fn set(&mut self, index: &List[usize], value: T) -> void:
-        self.make_own()
-        at := self.offset_of(index)
-        self.data[at] = value
-
-    ## Sets every element to `value`.
-    pub fn fill(&mut self, value: T) -> void:
-        self.make_own()
-        for k in 0..self.data.len():
-            self.data[k] = value
-
-    ## The elements in row-major order.
-    pub fn to_list(&self) -> List[T]:
-        n := self.len()
-        if self.is_standard_layout():
-            if self.start == 0 && n == self.data.len():
-                return self.data
-            return [for k in self.start..self.start + n => self.data[k]]
-        let (width, step) = row_shape(&self.dims, &self.steps)
-        let mut out: List[T] = []
-        out.reserve(n)
-        for base in row_starts(&self.dims, &self.steps, self.start):
-            let at = i64(base)
-            for _ in 0..width:
-                out.push(self.data[usize(at)])
-                at += step
-        out
-
-    ## The same elements in a row-major buffer of their own; the array
-    ## itself when it already is one.
-    pub fn to_standard(&self) -> Array[T]:
-        if self.is_compact():
-            # Same buffer; only a length-1 axis's stride may differ.
-            return self.relaid(self.dims, row_major(&self.dims), 0)
-        Array::from_list(self.to_list(), self.dims)
+    ## The buffer, borrowed: the elements in row-major order with no copy.
+    ## The array must hold exactly its buffer in that order, as one from
+    ## `to_standard()` does: `a.to_standard()` then `.as_list()` reads any
+    ## array, and copies only a view or a broadcast array. Anything else is
+    ## a `require` failure.
+    pub fn as_list(&self) -> &List[T]:
+        require("the array is in standard layout over its whole buffer"):
+            self.is_compact()
+        self.buf()
 
     # ----- Views -----
 
@@ -169,7 +116,6 @@ impl[T] Array[T]:
         rank := self.ndim()
         self.permute_axes(&[for k in 0..rank => rank - 1 - k])
 
-    ## Axis `k` of the result is axis `axes[k]` of this array.
     ## The axes from the largest stride to the smallest (by size; ties
     ## keep axis order): the order NumPy's iterator walks memory in. For
     ## a standard-layout array it is `0, 1, …`; for a transpose, reversed.
@@ -184,19 +130,13 @@ impl[T] Array[T]:
                 j -= 1
         axes
 
-    ## The elements in memory order: NumPy's `ravel(order='K')`, the order
-    ## NumPy's reductions add in. The same as `to_list()` for a
-    ## standard-layout array (and as free); a transpose gives its buffer as
-    ## it lies.
-    pub fn to_memory_list(&self) -> List[T]:
-        self.in_memory_order().to_list()
-
     # This array with its axes in memory order (a view; no copy).
     fn in_memory_order(&self) -> Array[T]:
         if self.is_standard_layout():
-            return *self
+            return self.clone()
         self.permute_axes(&self.memory_axes())
 
+    ## Axis `k` of the result is axis `axes[k]` of this array.
     pub fn permute_axes(&self, axes: &List[usize]) -> Array[T]:
         rank := self.dims.len()
         require("one entry per axis"):
@@ -204,9 +144,9 @@ impl[T] Array[T]:
         let mut seen = [for _ in 0..rank => false]
         for a in axes:
             require("each axis once"):
-                a < rank && !seen[a]
-            seen[a] = true
-        self.relaid([for a in axes => self.dims[a]], [for a in axes => self.steps[a]], self.start)
+                *a < rank && !seen[*a]
+            seen[*a] = true
+        self.relaid([for a in axes => self.dims[*a]], [for a in axes => self.steps[*a]], self.start)
 
     ## Axes `a` and `b` exchanged.
     pub fn swap_axes(&self, a: usize, b: usize) -> Array[T]:
@@ -229,8 +169,8 @@ impl[T] Array[T]:
         n := self.dims[axis]
         end := clip(if range.inclusive: range.end + 1 else: range.end, n)
         first := clip(range.start, end)
-        let mut dims = self.dims
-        let mut steps = self.steps
+        let mut dims = self.dims.clone()
+        let mut steps = self.steps.clone()
         dims[axis] = (end - first + step - 1) / step
         steps[axis] = self.steps[axis] * i64(step)
         self.relaid(dims, steps, self.moved(axis, first))
@@ -254,17 +194,17 @@ impl[T] Array[T]:
         require("the axis exists"):
             axis < self.dims.len()
         if self.dims[axis] == 0:
-            return *self
-        let mut steps = self.steps
+            return self.clone()
+        let mut steps = self.steps.clone()
         steps[axis] = -self.steps[axis]
-        self.relaid(self.dims, steps, self.moved(axis, self.dims[axis] - 1))
+        self.relaid(self.dims.clone(), steps, self.moved(axis, self.dims[axis] - 1))
 
     ## A new axis of length 1 at position `axis`, from 0 to `ndim()`.
     pub fn expand_dims(&self, axis: usize) -> Array[T]:
         require("axis at most ndim"):
             axis <= self.dims.len()
-        let mut dims = self.dims
-        let mut steps = self.steps
+        let mut dims = self.dims.clone()
+        let mut steps = self.steps.clone()
         dims.insert(axis, 1)
         steps.insert(axis, 0)
         self.relaid(dims, steps, self.start)
@@ -295,7 +235,132 @@ impl[T] Array[T]:
                 require("each axis equals the target's or is 1"):
                     d == shape[k] || d == 1
                 steps.push(if d == shape[k]: self.steps[k - extra] else: 0)
-        self.relaid(*shape, steps, self.start)
+        self.relaid(shape.clone(), steps, self.start)
+
+    ## The box `ranges[k]` along each axis, as a view: NumPy's
+    ## `a[r0, r1, …]` with plain slices, for instance the boxes
+    ## `ndimage.find_objects` returns.
+    pub fn crop(&self, ranges: &List[Range[usize]]) -> Array[T]:
+        require("one range per axis"):
+            ranges.len() == self.ndim()
+        let mut out = self.clone()
+        for k in 0..ranges.len():
+            out = out.slice_axis(k, ranges[k].start..ranges[k].end)
+        out
+
+    # ----- Internal -----
+
+    # The buffer, to read. Views share it: index it through `start` and
+    # `steps`.
+    @inline
+    fn buf(&self) -> &List[T]:
+        self.data.get()
+
+    # A view of this array's buffer.
+    fn relaid(&self, dims: List[usize], steps: List[i64], start: usize) -> Array[T]:
+        Array { data: self.data.clone(), dims, steps, start }
+
+    fn moved(&self, axis: usize, index: usize) -> usize:
+        usize(i64(self.start) + i64(index) * self.steps[axis])
+
+    # A standard layout over the whole buffer: the buffer holds exactly
+    # this array's elements, in row-major order.
+    fn is_compact(&self) -> bool:
+        self.start == 0 && self.len() == self.buf().len() && self.is_standard_layout()
+
+    fn offset_of(&self, index: &List[usize]) -> usize:
+        rank := self.dims.len()
+        require("one index per axis"):
+            index.len() == rank
+        let at: i64 = i64(self.start)
+        for axis in 0..rank:
+            i := index[axis]
+            require("index within its axis"):
+                i < self.dims[axis]
+            at += i64(i) * self.steps[axis]
+        usize(at)
+
+impl[T < Copy] Array[T]:
+    ## An array of `shape` with every element `value`.
+    pub fn full(shape: List[usize], value: T) -> Array[T]:
+        Array::from_list(List::filled(product(&shape), value), shape)
+
+    ## An array of `shape` whose element at each index is `make(index)`.
+    pub fn from_fn[F < FnMut(&List[usize]) -> T](shape: List[usize], mut make: F) -> Array[T]:
+        let mut out: List[T] = []
+        rank := shape.len()
+        n := product(&shape)
+        out.reserve(n)
+        let mut index = [for _ in 0..rank => 0usize]
+        for _ in 0..n:
+            out.push(make(&index))
+            let axis = rank
+            while axis > 0:
+                axis -= 1
+                index[axis] += 1
+                if index[axis] < shape[axis]:
+                    break
+                index[axis] = 0
+        Array::from_list(out, shape)
+
+    # ----- Elements -----
+
+    ## The element at `index`, one entry per axis. `a[[i, j]]` is the same.
+    pub fn get(&self, index: &List[usize]) -> T:
+        self.buf()[self.offset_of(index)]
+
+    ## Sets the element at `index`. A view or a broadcast array first
+    ## copies its own elements into a buffer of its own.
+    pub fn set(&mut self, index: &List[usize], value: T) -> void:
+        self.make_own()
+        at := self.offset_of(index)
+        self.mut_buf()[at] = value
+
+    ## Sets every element to `value`.
+    pub fn fill(&mut self, value: T) -> void:
+        self.own().fill(value)
+
+    ## The elements in row-major order, in a list of their own.
+    pub fn to_list(&self) -> List[T]:
+        n := self.len()
+        data := self.buf()
+        if self.is_standard_layout():
+            if self.start == 0 && n == data.len():
+                return data.clone()
+            return data.slice(self.start, self.start + n)
+        let (width, step) = row_shape(&self.dims, &self.steps)
+        let mut out: List[T] = []
+        out.reserve(n)
+        for base in row_starts(&self.dims, &self.steps, self.start):
+            let at = i64(base)
+            for _ in 0..width:
+                out.push(data[usize(at)])
+                at += step
+        out
+
+    ## The elements in row-major order. Takes the buffer itself, with no
+    ## copy, when this array is its only owner and holds exactly its
+    ## elements in order; copies them otherwise.
+    pub fn into_list(self) -> List[T]:
+        if !self.is_compact():
+            return self.to_list()
+        match Arc::try_unwrap(self.data):
+            .Ok(data) => data
+            .Err(shared) => shared.get().clone()
+
+    ## The same elements in a row-major buffer of their own; the array
+    ## itself when it already is one.
+    pub fn to_standard(&self) -> Array[T]:
+        if self.is_compact():
+            # Same buffer; only a length-1 axis's stride may differ.
+            return self.relaid(self.dims.clone(), row_major(&self.dims), 0)
+        Array::from_list(self.to_list(), self.dims.clone())
+
+    ## The elements in memory order: NumPy's `ravel(order='K')`, the order
+    ## NumPy's reductions add in. The same as `to_list()` for a
+    ## standard-layout array; a transpose gives its buffer as it lies.
+    pub fn to_memory_list(&self) -> List[T]:
+        self.in_memory_order().into_list()
 
     ## The same elements, read in row-major order, with `shape`. Shares the
     ## buffer when the array is in standard layout; copies otherwise.
@@ -303,7 +368,8 @@ impl[T] Array[T]:
         require("the new shape holds as many elements"):
             product(&shape) == self.len()
         if self.is_standard_layout():
-            return self.relaid(shape, row_major(&shape), self.start)
+            steps := row_major(&shape)
+            return self.relaid(shape, steps, self.start)
         Array::from_list(self.to_list(), shape)
 
     ## The elements as one axis, in row-major order.
@@ -313,34 +379,42 @@ impl[T] Array[T]:
     # ----- Element-wise -----
 
     ## `f` of each element.
-    pub fn map[U, F < ?Copy & FnMut(T) -> U](&self, mut f: F) -> Array[U]:
+    pub fn map[U, F < FnMut(T) -> U](&self, mut f: F) -> Array[U]:
+        data := self.buf()
         if self.is_standard_layout():
             s := self.start
-            out := [for k in s..s + self.len() => f(self.data[k])]
-            return Array { data: out, dims: self.dims, steps: self.steps, start: 0 }
+            out := [for k in s..s + self.len() => f(data[k])]
+            return Array {
+                data: Arc::new(out),
+                dims: self.dims.clone(),
+                steps: self.steps.clone(),
+                start: 0,
+            }
         let (width, step) = row_shape(&self.dims, &self.steps)
         let mut out: List[U] = []
         out.reserve(self.len())
         for base in row_starts(&self.dims, &self.steps, self.start):
             let at = i64(base)
             for _ in 0..width:
-                out.push(f(self.data[usize(at)]))
+                out.push(f(data[usize(at)]))
                 at += step
-        Array::from_list(out, self.dims)
+        Array::from_list(out, self.dims.clone())
 
     ## Replaces each element with `f` of it.
-    pub fn map_in_place[F < ?Copy & FnMut(T) -> T](&mut self, mut f: F) -> void:
-        self.make_own()
-        for k in 0..self.data.len():
-            self.data[k] = f(self.data[k])
+    pub fn map_in_place[F < FnMut(T) -> T](&mut self, mut f: F) -> void:
+        data := self.own()
+        for k in 0..data.len():
+            data[k] = f(data[k])
 
     ## `f(a, b)` of the elements of this array and `other`, broadcast to
     ## a common shape by NumPy's rule.
-    pub fn zip_with[U, V, F < ?Copy & FnMut(T, U) -> V](
+    pub fn zip_with[U < Copy, V, F < FnMut(T, U) -> V](
         &self,
         other: &Array[U],
         mut f: F,
     ) -> Array[V]:
+        x := self.buf()
+        y := other.buf()
         if self.dims == other.dims && self.is_standard_layout() && other.is_standard_layout():
             # Same shape, both in order: one loop, and the result takes
             # this array's shape and strides without recomputing them.
@@ -348,10 +422,15 @@ impl[T] Array[T]:
             s := self.start
             o := other.start
             out := if s == 0 && o == 0:
-                [for k in 0..n => f(self.data[k], other.data[k])]
+                [for k in 0..n => f(x[k], y[k])]
             else:
-                [for k in 0..n => f(self.data[s + k], other.data[o + k])]
-            return Array { data: out, dims: self.dims, steps: self.steps, start: 0 }
+                [for k in 0..n => f(x[s + k], y[o + k])]
+            return Array {
+                data: Arc::new(out),
+                dims: self.dims.clone(),
+                steps: self.steps.clone(),
+                start: 0,
+            }
         shape := broadcast_shape(&self.dims, &other.dims)
         a := self.broadcast_to(&shape)
         b := other.broadcast_to(&shape)
@@ -365,7 +444,7 @@ impl[T] Array[T]:
             let i = i64(a_rows[r])
             let j = i64(b_rows[r])
             for _ in 0..width:
-                out.push(f(self.data[usize(i)], other.data[usize(j)]))
+                out.push(f(x[usize(i)], y[usize(j)]))
                 i += a_step
                 j += b_step
         Array::from_list(out, shape)
@@ -373,21 +452,22 @@ impl[T] Array[T]:
     # ----- Reductions -----
 
     ## `f` folded over the elements in row-major order, from `init`.
-    pub fn fold[A, F < ?Copy & FnMut(A, T) -> A](&self, init: A, mut f: F) -> A:
+    pub fn fold[A, F < FnMut(A, T) -> A](&self, init: A, mut f: F) -> A:
         let (width, step) = row_shape(&self.dims, &self.steps)
         let mut acc = init
         if self.len() == 0:
             return acc
+        data := self.buf()
         for base in row_starts(&self.dims, &self.steps, self.start):
             let at = i64(base)
             for _ in 0..width:
-                acc = f(acc, self.data[usize(at)])
+                acc = f(acc, data[usize(at)])
                 at += step
         acc
 
     ## `f` folded along `axis` from `init`, once per lane: the result has
     ## that axis removed.
-    pub fn fold_axis[A, F < ?Copy & FnMut(A, T) -> A](
+    pub fn fold_axis[A < Copy, F < FnMut(A, T) -> A](
         &self,
         axis: usize,
         init: A,
@@ -401,13 +481,14 @@ impl[T] Array[T]:
         rest := [for k in 0..rank if k != axis => self.dims[k]]
         let mut out: List[A] = []
         out.reserve(product(&rest))
+        data := self.buf()
         walk_layout(&rest, &[for k in 0..rank if k != axis => self.steps[k]], self.start, fn(
             base: usize,
         ):
             let mut acc = init
             let at = i64(base)
             for _ in 0..n:
-                acc = f(acc, self.data[usize(at)])
+                acc = f(acc, data[usize(at)])
                 at += step
             out.push(acc)
         )
@@ -420,7 +501,7 @@ impl[T] Array[T]:
     ## into one reused list, since a kernel takes a plain list. With no
     ## lanes (another axis has length 0) the kernel never runs, and the
     ## axis keeps its length.
-    pub fn map_lanes[U, F < ?Copy & FnMut(&List[T]) -> List[U]](
+    pub fn map_lanes[U < Copy, F < FnMut(&List[T]) -> List[U]](
         &self,
         axis: usize,
         mut kernel: F,
@@ -435,21 +516,21 @@ impl[T] Array[T]:
         let mut out: List[U] = []
         let width = 0
         let lanes = 0
+        data := self.buf()
         walk_layout(&rest, &[for k in 0..rank if k != axis => self.steps[k]], self.start, fn(
             base: usize,
         ):
             lane.clear()
             let at = i64(base)
             for _ in 0..n:
-                lane.push(self.data[usize(at)])
+                lane.push(data[usize(at)])
                 at += step
             result := kernel(&lane)
             if lanes == 0:
                 width = result.len()
             require("every lane's result has one length"):
                 result.len() == width
-            for v in result:
-                out.push(v)
+            out.extend(result)
             lanes += 1
         )
         # `out` holds the lanes one after another: the axis is last.
@@ -463,7 +544,7 @@ impl[T] Array[T]:
     ## `kernel` run in place on each lane along `axis`. One list is reused
     ## for every lane, so a kernel that does not allocate (an FFT plan's
     ## `process`, say) makes this loop allocation-free after the first lane.
-    pub fn update_lanes[F < ?Copy & FnMut(&mut List[T]) -> void](
+    pub fn update_lanes[F < FnMut(&mut List[T]) -> void](
         &mut self,
         axis: usize,
         mut kernel: F,
@@ -486,47 +567,37 @@ impl[T] Array[T]:
             return
         self.make_own()
         n := self.dims[axis]
-        if n == self.data.len() && self.steps[axis] == 1:
-            # One lane, the whole buffer in order: the kernel runs on it.
-            kernel(&mut self.data)
-            require("the kernel keeps the lane's length"):
-                self.data.len() == n
-            return
         step := self.steps[axis]
+        if n == self.buf().len() && step == 1:
+            # One lane, the whole buffer in order: the kernel runs on it.
+            data := self.mut_buf()
+            kernel(data)
+            require("the kernel keeps the lane's length"):
+                data.len() == n
+            return
         rest := [for k in 0..rank if k != axis => self.dims[k]]
         rest_steps := [for k in 0..rank if k != axis => self.steps[k]]
         let mut bases: List[usize] = []
         walk_layout(&rest, &rest_steps, 0, fn(base: usize): bases.push(base))
+        data := self.mut_buf()
         let mut lane: List[T] = []
-        for base in bases:
+        for base in &bases:
             lane.clear()
-            let at = i64(base)
+            let at = i64(*base)
             for _ in 0..n:
-                lane.push(self.data[usize(at)])
+                lane.push(data[usize(at)])
                 at += step
             kernel(&mut lane)
             require("the kernel keeps the lane's length"):
                 lane.len() == n
-            at = i64(base)
-            for v in lane:
-                self.data[usize(at)] = v
+            at = i64(*base)
+            for v in &lane:
+                data[usize(at)] = *v
                 at += step
-
-    ## The elements as one row-major list to write in place, for kernels
-    ## that run on a plain list (an FFT plan's `process`, say). An array
-    ## that owns a standard-layout buffer hands over that buffer: nothing
-    ## is copied or allocated. A view or a broadcast array first copies its
-    ## elements into a buffer of its own. Keep the list's length: the
-    ## array's shape still describes it.
-    pub fn as_list_mut(&mut self) -> &mut List[T]:
-        self.make_own()
-        &mut self.data
-
-    # ----- Internal -----
 
     # `f` of each lane along `axis`, gathered into a list; the result has
     # that axis removed.
-    fn reduce_lanes[U, F < ?Copy & FnMut(&List[T]) -> U](&self, axis: usize, mut f: F) -> Array[U]:
+    fn reduce_lanes[U, F < FnMut(&List[T]) -> U](&self, axis: usize, mut f: F) -> Array[U]:
         rank := self.dims.len()
         require("the axis exists"):
             axis < rank
@@ -536,75 +607,36 @@ impl[T] Array[T]:
         let mut lane: List[T] = []
         let mut out: List[U] = []
         out.reserve(product(&rest))
+        data := self.buf()
         walk_layout(&rest, &[for k in 0..rank if k != axis => self.steps[k]], self.start, fn(
             base: usize,
         ):
             lane.clear()
             let at = i64(base)
             for _ in 0..n:
-                lane.push(self.data[usize(at)])
+                lane.push(data[usize(at)])
                 at += step
             out.push(f(&lane))
         )
         Array::from_list(out, rest)
 
-    fn relaid(&self, dims: List[usize], steps: List[i64], start: usize) -> Array[T]:
-        Array { data: self.data, dims, steps, start }
-
-    fn moved(&self, axis: usize, index: usize) -> usize:
-        usize(i64(self.start) + i64(index) * self.steps[axis])
-
-    # A standard layout over the whole buffer: no element is shared.
-    fn is_compact(&self) -> bool:
-        self.start == 0 && self.len() == self.data.len() && self.is_standard_layout()
-
-    fn make_own(&mut self) -> void:
-        if !self.is_compact():
-            *self = Array::from_list(self.to_list(), self.dims)
-
-    fn offset_of(&self, index: &List[usize]) -> usize:
-        rank := self.dims.len()
-        require("one index per axis"):
-            index.len() == rank
-        let at: i64 = i64(self.start)
-        for axis in 0..rank:
-            i := index[axis]
-            require("index within its axis"):
-                i < self.dims[axis]
-            at += i64(i) * self.steps[axis]
-        usize(at)
-
-impl[T] Array[T]:
     ## Sets every element where `mask` is true to `value`: NumPy's
     ## `a[mask] = value`, or `np.copyto(a, value, where=mask)`, since
     ## `mask` may broadcast to this array's shape.
     pub fn fill_where(&mut self, mask: &Array[bool], value: T) -> void:
-        dims := self.shape()
         require("the mask broadcasts to the array's shape"):
-            broadcast_shape(&mask.shape(), &dims) == dims
-        m := mask.broadcast_to(&dims).to_list()
-        let mut values = self.to_list()
+            broadcast_shape(&mask.dims, &self.dims) == self.dims
+        m := mask.broadcast_to(&self.dims).into_list()
+        data := self.own()
         for i in 0..m.len():
             if m[i]:
-                values[i] = value
-        *self = Array::from_list(values, dims)
-
-    ## The box `ranges[k]` along each axis, as a view: NumPy's
-    ## `a[r0, r1, …]` with plain slices, for instance the boxes
-    ## `ndimage.find_objects` returns.
-    pub fn crop(&self, ranges: &List[Range[usize]]) -> Array[T]:
-        require("one range per axis"):
-            ranges.len() == self.ndim()
-        let mut out = *self
-        for k in 0..ranges.len():
-            out = out.slice_axis(k, ranges[k].start..ranges[k].end)
-        out
+                data[i] = value
 
     ## The elements where `mask` is true, in row-major order, as one
     ## axis: NumPy's `a[mask]`. The mask has this array's shape.
     pub fn extract(&self, mask: &Array[bool]) -> Array[T]:
         require("the mask has the array's shape"):
-            mask.shape() == self.shape()
+            mask.dims == self.dims
         m := mask.to_list()
         values := self.to_list()
         Array::vector([for i in 0..m.len() if m[i] => values[i]])
@@ -614,18 +646,46 @@ impl[T] Array[T]:
     ## longer one gives the array leading axes of length 1 first.
     pub fn tile(&self, reps: &List[usize]) -> Array[T]:
         rank := if reps.len() > self.ndim(): reps.len() else: self.ndim()
-        let mut dims = self.shape()
+        let mut dims = self.dims.clone()
         while dims.len() < rank:
             dims.insert(0, 1)
-        let mut r = *reps
+        let mut r = reps.clone()
         while r.len() < rank:
             r.insert(0, 1)
-        source := self.reshape(dims)
+        source := self.reshape(dims.clone())
         out_dims := [for k in 0..rank => dims[k] * r[k]]
         Array::from_fn(
             out_dims,
             fn(i: &List[usize]) -> T: source.get(&[for k in 0..rank => i[k] % dims[k]])
         )
+
+    ## The elements as one row-major list to write in place, for kernels
+    ## that run on a plain list (an FFT plan's `process`, say). An array
+    ## that owns a standard-layout buffer alone hands over that buffer:
+    ## nothing is copied or allocated. A view, a broadcast array or an
+    ## array whose buffer another array shares first copies its elements
+    ## into a buffer of its own. Keep the list's length: the array's shape
+    ## still describes it.
+    pub fn as_list_mut(&mut self) -> &mut List[T]:
+        self.own()
+
+    # Copy on write: gives this array a buffer of its own, holding exactly
+    # its elements in row-major order, unless it already has one.
+    fn make_own(&mut self) -> void:
+        if !self.is_compact() || Arc::get_mut(&mut self.data).is_none():
+            values := self.to_list()
+            self.data = Arc::new(values)
+            self.steps = row_major(&self.dims)
+            self.start = 0
+
+    # The buffer to write, after `make_own`.
+    fn mut_buf(&mut self) -> &mut List[T]:
+        Arc::get_mut(&mut self.data).expect("make_own gave the array a buffer of its own")
+
+    # The buffer to write: `make_own`, then `mut_buf`.
+    fn own(&mut self) -> &mut List[T]:
+        self.make_own()
+        self.mut_buf()
 
 impl[T < Num] Array[T]:
     ## The sum of the elements; 0 when there are none. Pairwise in blocks,
@@ -652,7 +712,7 @@ impl[T < Num] Array[T]:
             # NumPy's iterator drops length-1 axes before it chooses how to
             # add (an axis followed only by length-1 axes is summed
             # pairwise, as the last); do the same, then restore them.
-            let mut kept = *self
+            let mut kept = self.clone()
             let at = axis
             let k = rank
             while k > 0:
@@ -684,7 +744,7 @@ impl[T < Num] Array[T]:
                 return Array::full(rest, T::zero())
             starts := row_starts(&self.dims, &self.steps, self.start)
             return Array::from_list(
-                [for b in starts => T::zero() + pairwise_sum(&self.data, b, b + n)],
+                [for b in &starts => T::zero() + pairwise_sum(self.buf(), *b, *b + n)],
                 rest,
             )
         self.reduce_lanes(
@@ -704,19 +764,20 @@ impl[T < Num] Array[T]:
         if n == 0 || outer == 0 || inner == 0:
             return Array::full(rest, T::zero())
         s := self.start
+        data := self.buf()
         let mut out: List[T] = []
         out.reserve(outer * inner)
         for o in 0..outer:
             first := s + o * n * inner
             for k in 0..inner:
                 # From +0, NumPy's identity, so −0 rows sum to +0.
-                out.push(T::zero() + self.data[first + k])
+                out.push(T::zero() + data[first + k])
         for o in 0..outer:
             ob := o * inner
             for j in 1..n:
                 base := s + (o * n + j) * inner
                 for k in 0..inner:
-                    out[ob + k] = out[ob + k] + self.data[base + k]
+                    out[ob + k] = out[ob + k] + data[base + k]
         Array::from_list(out, rest)
 
     ## The product of the elements; 1 when there are none.
@@ -732,14 +793,14 @@ impl[T < Num] Array[T]:
     pub fn min(&self) -> T:
         require("at least one element"):
             self.len() >= 1
-        first := self.data[self.start]
+        first := self.buf()[self.start]
         self.fold(first, fn(acc: T, x: T) -> T: least(acc, x))
 
     ## The greatest element (at least one). A NaN anywhere gives NaN.
     pub fn max(&self) -> T:
         require("at least one element"):
             self.len() >= 1
-        first := self.data[self.start]
+        first := self.buf()[self.start]
         self.fold(first, fn(acc: T, x: T) -> T: greatest(acc, x))
 
     ## Minima along `axis` (of length at least 1).
@@ -855,9 +916,9 @@ impl[T < Float] Array[T]:
 impl[T] Index[List[usize]] for Array[T]:
     type Out = T
     fn index(&self, key: List[usize]) -> &T:
-        &self.data[self.offset_of(&key)]
+        &self.buf()[self.offset_of(&key)]
 
-impl[T < Eq] Eq for Array[T]:
+impl[T < Copy & Eq] Eq for Array[T]:
     ## Equal shapes and equal elements, whatever the layouts.
     fn eq(&self, other: &Array[T]) -> bool:
         if self.dims != other.dims:
@@ -869,10 +930,10 @@ impl[T < Eq] Eq for Array[T]:
                 return false
         true
 
-impl[T < Display] Display for Array[T]:
+impl[T < Copy & Display] Display for Array[T]:
     ## The elements in nested brackets: `[[1, 2], [3, 4]]`.
     fn to_string(&self) -> string:
-        nested(&[for x in self.to_list() => x.to_string()], &self.dims)
+        nested(&[for x in &self.to_list() => x.to_string()], &self.dims)
 
 # `a[i]`, `a[(i, j)]`, `a[(i, j, k)]`: an element of a 1-, 2- or 3-axis
 # array, read or written without building an index list.
@@ -882,14 +943,16 @@ impl[T] Index[usize] for Array[T]:
     fn index(&self, i: usize) -> &T:
         require("a[i] indexes a 1-D array within its length"):
             self.dims.len() == 1 && i < self.dims[0]
-        &self.data[usize(i64(self.start) + i64(i) * self.steps[0])]
+        &self.buf()[usize(i64(self.start) + i64(i) * self.steps[0])]
 
 impl[T] Index[(usize, usize)] for Array[T]:
     type Out = T
     fn index(&self, at: (usize, usize)) -> &T:
         require("a[(i, j)] indexes a 2-D array within its shape"):
             self.dims.len() == 2 && at._0 < self.dims[0] && at._1 < self.dims[1]
-        &self.data[usize(i64(self.start) + i64(at._0) * self.steps[0] + i64(at._1) * self.steps[1])]
+        &self.buf()[
+            usize(i64(self.start) + i64(at._0) * self.steps[0] + i64(at._1) * self.steps[1])
+        ]
 
 impl[T] Index[(usize, usize, usize)] for Array[T]:
     type Out = T
@@ -901,7 +964,7 @@ impl[T] Index[(usize, usize, usize)] for Array[T]:
                 && at._1 < self.dims[1]
                 && at._2 < self.dims[2]
             )
-        &self.data[
+        &self.buf()[
             usize(
                 i64(self.start)
                 + i64(at._0) * self.steps[0]
@@ -910,65 +973,65 @@ impl[T] Index[(usize, usize, usize)] for Array[T]:
             )
         ]
 
-impl[T] IndexSet[usize, T] for Array[T]:
+impl[T < Copy] IndexSet[usize, T] for Array[T]:
     fn index_set(&mut self, i: usize, value: T) -> void:
         require("a[i] indexes a 1-D array within its length"):
             self.dims.len() == 1 && i < self.dims[0]
         self.make_own()
-        self.data[usize(i64(self.start) + i64(i) * self.steps[0])] = value
+        at := usize(i64(self.start) + i64(i) * self.steps[0])
+        self.mut_buf()[at] = value
 
-impl[T] IndexSet[(usize, usize), T] for Array[T]:
+impl[T < Copy] IndexSet[(usize, usize), T] for Array[T]:
     fn index_set(&mut self, at: (usize, usize), value: T) -> void:
         require("a[(i, j)] indexes a 2-D array within its shape"):
             self.dims.len() == 2 && at._0 < self.dims[0] && at._1 < self.dims[1]
         self.make_own()
-        self.data[
-            usize(i64(self.start) + i64(at._0) * self.steps[0] + i64(at._1) * self.steps[1])
-        ] = value
+        k := usize(i64(self.start) + i64(at._0) * self.steps[0] + i64(at._1) * self.steps[1])
+        self.mut_buf()[k] = value
 
 # Element-wise operators, broadcasting; and with a scalar on the right.
 
-impl[T < Add[Out = T]] Add for Array[T]:
+impl[T < Copy & Add[Out = T]] Add for Array[T]:
     type Out = Array[T]
     fn add(self, rhs: Array[T]) -> Array[T]:
         self.zip_with(&rhs, fn(a: T, b: T) -> T: a + b)
 
-impl[T < Sub[Out = T]] Sub for Array[T]:
+impl[T < Copy & Sub[Out = T]] Sub for Array[T]:
     type Out = Array[T]
     fn sub(self, rhs: Array[T]) -> Array[T]:
         self.zip_with(&rhs, fn(a: T, b: T) -> T: a - b)
 
-impl[T < Mul[Out = T]] Mul for Array[T]:
+impl[T < Copy & Mul[Out = T]] Mul for Array[T]:
     type Out = Array[T]
     fn mul(self, rhs: Array[T]) -> Array[T]:
         self.zip_with(&rhs, fn(a: T, b: T) -> T: a * b)
 
-impl[T < Div[Out = T]] Div for Array[T]:
+impl[T < Copy & Div[Out = T]] Div for Array[T]:
     type Out = Array[T]
     fn div(self, rhs: Array[T]) -> Array[T]:
         self.zip_with(&rhs, fn(a: T, b: T) -> T: a / b)
 
-impl[T < Add[Out = T]] Add[T] for Array[T]:
+impl[T < Copy & Add[Out = T]] Add[T] for Array[T]:
     type Out = Array[T]
     fn add(self, rhs: T) -> Array[T]:
         self.map(fn(a: T) -> T: a + rhs)
 
-impl[T < Sub[Out = T]] Sub[T] for Array[T]:
+impl[T < Copy & Sub[Out = T]] Sub[T] for Array[T]:
     type Out = Array[T]
     fn sub(self, rhs: T) -> Array[T]:
         self.map(fn(a: T) -> T: a - rhs)
 
-impl[T < Mul[Out = T]] Mul[T] for Array[T]:
+impl[T < Copy & Mul[Out = T]] Mul[T] for Array[T]:
     type Out = Array[T]
     fn mul(self, rhs: T) -> Array[T]:
         self.map(fn(a: T) -> T: a * rhs)
 
-impl[T < Div[Out = T]] Div[T] for Array[T]:
+impl[T < Copy & Div[Out = T]] Div[T] for Array[T]:
     type Out = Array[T]
     fn div(self, rhs: T) -> Array[T]:
         self.map(fn(a: T) -> T: a / rhs)
 
-impl[T < Neg[Out = T]] Neg for Array[T]:
+impl[T < Copy & Neg[Out = T]] Neg for Array[T]:
     type Out = Array[T]
     fn neg(self) -> Array[T]:
         self.map(fn(a: T) -> T: -a)

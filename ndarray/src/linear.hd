@@ -20,8 +20,11 @@ pub fn matmul[T < Num](a: &Array[T], b: &Array[T]) -> Array[T]:
     require("inner dimensions agree"):
         bd[0] == k
     n := if bd.len() == 2: bd[1] else: 1
-    x := a.to_list()
-    y := b.to_list()
+    # Standard layout shares a contiguous buffer, and copies a view once.
+    sa := a.to_standard()
+    sb := b.to_standard()
+    x := sa.as_list()
+    y := sb.as_list()
     let mut out = [for _ in 0..m * n => T::zero()]
     # i-p-j order: the inner loop runs along rows of both.
     for i in 0..m:
@@ -41,8 +44,10 @@ pub fn matmul[T < Num](a: &Array[T], b: &Array[T]) -> Array[T]:
 pub fn inner[T < Num](a: &Array[T], b: &Array[T]) -> T:
     require("inner takes two 1-D arrays of one length"):
         a.ndim() == 1 && b.ndim() == 1 && a.len() == b.len()
-    x := a.to_list()
-    y := b.to_list()
+    sa := a.to_standard()
+    sb := b.to_standard()
+    x := sa.as_list()
+    y := sb.as_list()
     let s = T::zero()
     for i in 0..x.len():
         s = s + x[i] * y[i]

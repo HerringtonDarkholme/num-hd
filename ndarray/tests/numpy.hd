@@ -7,7 +7,7 @@ use std.encoding.json.{Json, parse}
 use std.fs.read_text
 use std.path.Path
 
-fn number(j: Json) -> f64:
+fn number(j: &Json) -> f64:
     match j.as_f64():
         .Some(x) => x
         .None =>
@@ -16,23 +16,24 @@ fn number(j: Json) -> f64:
                 "-inf" => -1.0 / 0.0
                 _ => 0.0 / 0.0 # "nan"
 
-fn numbers(j: Json) -> List[f64]:
-    let mut out: List[f64] = []
-    let mut i = 0
-    while true:
-        match j.at(i):
-            .Some(v) => out.push(number(v))
-            .None => break
-        i += 1
-    out
+fn numbers(j: &Json) -> List[f64]:
+    match j:
+        .Array(items) => [for v in items => number(v)]
+        _ => []
 
-fn sizes(j: Json) -> List[usize]:
+fn sizes(j: &Json) -> List[usize]:
     [for x in numbers(j) => usize(x)]
 
-fn int(j: Json, i: usize) -> usize:
-    usize(number(j.at(i).unwrap()))
+fn int(j: &Json, i: usize) -> usize:
+    usize(number(&j.at(i).unwrap()))
 
-fn apply(a: Array[f64], op: Json) -> Array[f64]:
+fn elements(shape: &List[usize]) -> usize:
+    let n = 1
+    for d in shape:
+        n *= d
+    n
+
+fn apply(a: Array[f64], op: &Json) -> Array[f64]:
     kind := op.at(0).unwrap().as_text().unwrap()
     match kind:
         "slice" => a.slice_axis(int(op, 1), int(op, 2)..int(op, 3), step=int(op, 4))
@@ -44,37 +45,38 @@ fn apply(a: Array[f64], op: Json) -> Array[f64]:
         "max_axis" => a.max_axis(int(op, 1))
         "mean_axis" => a.mean_axis(int(op, 1))
         "add_shape" =>
-            shape := sizes(op.at(1).unwrap())
-            n := Array::full(shape, 0.0).len()
+            shape := sizes(&op.at(1).unwrap())
+            n := elements(&shape)
             a + arange::[f64](n).reshape(shape) * 100.0
         "where_shape" =>
-            shape := sizes(op.at(1).unwrap())
-            n := Array::full(shape, 0.0).len()
+            shape := sizes(&op.at(1).unwrap())
+            n := elements(&shape)
             where(&a.map(thirds), &a, &arange::[f64](n).reshape(shape).map(fn(x: f64) -> f64: -x))
         "where_cond_shape" =>
-            shape := sizes(op.at(1).unwrap())
-            n := Array::full(shape, 0.0).len()
+            shape := sizes(&op.at(1).unwrap())
+            n := elements(&shape)
             cond := arange::[f64](n).reshape(shape).map(fn(x: f64) -> bool: x % 2.0 == 0.0)
-            where(&cond, &a, &Array::full([], number(op.at(2).unwrap())))
+            where(&cond, &a, &Array::full([], number(&op.at(2).unwrap())))
         "fill_where" =>
+            mask := a.map(thirds)
             let mut b = a
-            b.fill_where(&a.map(thirds), number(op.at(1).unwrap()))
+            b.fill_where(&mask, number(&op.at(1).unwrap()))
             b
         "fill_where_shape" =>
-            shape := sizes(op.at(1).unwrap())
-            n := Array::full(shape, 0.0).len()
+            shape := sizes(&op.at(1).unwrap())
+            n := elements(&shape)
             let mut b = a
             b.fill_where(
                 &arange::[f64](n).reshape(shape).map(fn(x: f64) -> bool: x % 2.0 == 0.0),
-                number(op.at(2).unwrap()),
+                number(&op.at(2).unwrap()),
             )
             b
         "extract" => a.extract(&a.map(thirds))
-        "tile" => a.tile(&sizes(op.at(1).unwrap()))
-        "nonzero" => Array::vector([for i in nonzero(&a.map(thirds))[int(op, 1)] => f64(i)])
+        "tile" => a.tile(&sizes(&op.at(1).unwrap()))
+        "nonzero" => Array::vector([for i in &nonzero(&a.map(thirds))[int(op, 1)] => f64(*i)])
         "argmax" => Array::from_list([f64(a.argmax())], [])
         "argmin" => Array::from_list([f64(a.argmin())], [])
-        "linspace" => linspace(number(op.at(1).unwrap()), number(op.at(2).unwrap()), int(op, 3))
+        "linspace" => linspace(number(&op.at(1).unwrap()), number(&op.at(2).unwrap()), int(op, 3))
         _ => panic("unknown op $kind")
 
 # The mask the fixtures use: multiples of 3 (never NaN).
@@ -90,30 +92,24 @@ it("matches NumPy"):
     text := read_text!(Path("tests/data/numpy.json"))
         .expect("reference/ndarray_fixtures.py writes tests/data/numpy.json")
     fixtures := parse(text).expect("the fixture file parses")
-    cases := fixtures.get("cases").unwrap()
+    let .Some(.Array(cases)) = fixtures.get("cases") else:
+        panic("cases is a list")
     let mut count = 0
-    let mut i = 0
-    while true:
-        c := match cases.at(i):
-            .Some(c) => c
-            .None => break
-        i += 1
+    for c in &cases:
         name := c.get("name").unwrap().as_text().unwrap()
-        shape := sizes(c.get("start").unwrap())
+        shape := sizes(&c.get("start").unwrap())
         values := c.get("values").unwrap()
         let mut a = if values.is_null():
-            arange::[f64](Array::full(shape, 0.0).len()).reshape(shape)
+            arange::[f64](elements(&shape)).reshape(shape)
         else:
-            Array::from_list(numbers(values), shape)
-        ops := c.get("ops").unwrap()
-        let mut k = 0
-        while true:
-            match ops.at(k):
-                .Some(op) => a = apply(a, op)
-                .None => break
-            k += 1
-        assert_equal(a.shape(), sizes(c.get("shape").unwrap()), reason=name)
-        want := numbers(c.get("out").unwrap())
+            Array::from_list(numbers(&values), shape)
+        match c.get("ops").unwrap():
+            .Array(ops) =>
+                for op in &ops:
+                    a = apply(a, op)
+            _ => pass
+        assert_equal(a.shape(), &sizes(&c.get("shape").unwrap()), reason=name)
+        want := numbers(&c.get("out").unwrap())
         got := a.to_list()
         for j in 0..want.len():
             # Exact: the pairwise sum rounds as NumPy's does.

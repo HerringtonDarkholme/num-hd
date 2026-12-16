@@ -47,10 +47,10 @@ fn op(c: &mut Choices, dims: &List[usize]) -> Op:
         _ => .Squeeze
 
 # The op as a view.
-fn view[T](a: &Array[T], o: &Op) -> Array[T]:
-    match *o:
+fn view[T < Copy](a: &Array[T], o: &Op) -> Array[T]:
+    match o:
         .Transpose => a.transpose()
-        .Permute(axes) => a.permute_axes(&axes)
+        .Permute(axes) => a.permute_axes(axes)
         .Slice(axis, from, to, step) => a.slice_axis(axis, from..to, step=step)
         .Flip(axis) => a.flip(axis)
         .Index(axis, at) => a.index_axis(axis, at)
@@ -58,7 +58,7 @@ fn view[T](a: &Array[T], o: &Op) -> Array[T]:
         .Broadcast(lead) =>
             let mut target = [lead]
             for d in a.shape():
-                target.push(d)
+                target.push(*d)
             a.broadcast_to(&target)
         .Squeeze => a.squeeze()
 
@@ -67,7 +67,7 @@ fn view[T](a: &Array[T], o: &Op) -> Array[T]:
 fn built(a: &Array[i64], o: &Op) -> Array[i64]:
     dims := a.shape()
     rank := dims.len()
-    match *o:
+    match o:
         .Transpose =>
             Array::from_fn(
                 [for k in 0..rank => dims[rank - 1 - k]],
@@ -88,43 +88,43 @@ fn built(a: &Array[i64], o: &Op) -> Array[i64]:
             while p < end:
                 kept.push(p)
                 p += step
-            let mut out_dims = dims
+            let mut out_dims = dims.clone()
             out_dims[axis] = kept.len()
             Array::from_fn(out_dims, fn(i: &List[usize]) -> i64:
-                let mut src = *i
+                let mut src = i.clone()
                 src[axis] = kept[i[axis]]
                 a.get(&src)
             )
         .Flip(axis) =>
-            Array::from_fn(dims, fn(i: &List[usize]) -> i64:
-                let mut src = *i
+            Array::from_fn(dims.clone(), fn(i: &List[usize]) -> i64:
+                let mut src = i.clone()
                 src[axis] = dims[axis] - 1 - i[axis]
                 a.get(&src)
             )
         .Index(axis, at) =>
             Array::from_fn([for k in 0..rank if k != axis => dims[k]], fn(i: &List[usize]) -> i64:
-                let mut src = *i
+                let mut src = i.clone()
                 src.insert(axis, at)
                 a.get(&src)
             )
         .Expand(axis) =>
-            let mut out_dims = dims
+            let mut out_dims = dims.clone()
             out_dims.insert(axis, 1)
             Array::from_fn(out_dims, fn(i: &List[usize]) -> i64:
-                let mut src = *i
+                let mut src = i.clone()
                 src.remove(axis)
                 a.get(&src)
             )
         .Broadcast(lead) =>
             let mut out_dims = [lead]
             for d in dims:
-                out_dims.push(d)
+                out_dims.push(*d)
             Array::from_fn(
                 out_dims,
                 fn(i: &List[usize]) -> i64: a.get(&[for k in 1..rank + 1 => i[k]])
             )
         .Squeeze =>
-            Array::from_fn([for d in dims if d != 1 => d], fn(i: &List[usize]) -> i64:
+            Array::from_fn([for d in dims if *d != 1 => *d], fn(i: &List[usize]) -> i64:
                 let mut src: List[usize] = []
                 let mut j = 0
                 for d in dims:
@@ -138,17 +138,17 @@ fn built(a: &Array[i64], o: &Op) -> Array[i64]:
 
 fn distinct(dims: List[usize]) -> Array[i64]:
     let mut n = 1
-    for d in dims:
+    for d in &dims:
         n = n * d
     arange::[i64](n).reshape(dims)
 
 fn chain(c: &mut Choices) -> (List[usize], List[Op]):
     start := shape(c)
-    let mut dims = start
+    let mut dims = start.clone()
     let mut ops: List[Op] = []
     for _ in 0..c.int(1usize..=6):
         o := op(c, &dims)
-        dims = view(&distinct(dims), &o).shape()
+        dims = view(&distinct(dims), &o).shape().clone()
         if dims.len() > 6:
             break
         ops.push(o)
@@ -158,11 +158,11 @@ it_prop_with("a chain of views equals the arrays built element by element", gen=
     input: (List[usize], List[Op]),
 ):
     let (start, ops) = input
-    let mut fast = distinct(start)
+    let mut fast = distinct(start.clone())
     let mut slow = distinct(start)
-    for o in ops:
-        fast = view(&fast, &o)
-        slow = built(&slow, &o)
+    for o in &ops:
+        fast = view(&fast, o)
+        slow = built(&slow, o)
         assert_equal(fast.shape(), slow.shape(), reason=debug(o))
         assert_equal(fast.to_list(), slow.to_list(), reason=debug(o))
     # Element access through the view's strides, too.
@@ -179,15 +179,11 @@ it_prop_with("a chain of views equals the arrays built element by element", gen=
 # and some leading axes dropped.
 fn pair(c: &mut Choices) -> (List[usize], List[usize], List[Op]):
     full := [for _ in 0..c.int(0usize..=4) => c.int(0usize..=4)]
-    let mut other = [for d in full => if c.bool(): d else: 1]
+    let mut other = [for d in &full => if c.bool(): *d else: 1]
     let drop = c.int(0usize..=other.len())
     for _ in 0..drop:
-        other.remove(0)
-    let mut a = full
-    let mut b = other
-    if c.bool():
-        a = other
-        b = full
+        _ := other.remove(0)
+    let (a, b) = if c.bool(): (other, full) else: (full, other)
     # A view on one side, so layouts differ.
     ops := if a.len() >= 1 && c.bool(): [Op.Flip(0)] else: []
     (a, b, ops)
@@ -196,12 +192,13 @@ it_prop_with("broadcast arithmetic equals the element-by-element definition", ge
     input: (List[usize], List[usize], List[Op]),
 ):
     let (da, db, ops) = input
-    let mut a = distinct(da)
-    for o in ops:
-        a = view(&a, &o)
-    b := distinct(db) * 100
+    let mut a = distinct(da.clone())
+    for o in &ops:
+        a = view(&a, o)
+    b := distinct(db.clone()) * 100
     shape := broadcast_shape(&da, &db)
-    got := a - b
+    # `clone` shares the buffers: `a` and `b` are read again below.
+    got := a.clone() - b.clone()
     rank := shape.len()
     want := Array::from_fn(shape, fn(i: &List[usize]) -> i64:
         # Align from the right; a length-1 axis reads index 0.
@@ -214,16 +211,16 @@ it_prop_with("broadcast arithmetic equals the element-by-element definition", ge
 
 fn viewed(c: &mut Choices) -> (List[usize], List[Op], usize):
     let (start, ops) = chain(c)
-    let mut dims = start
-    for o in ops:
-        dims = view(&distinct(dims), &o).shape()
+    let mut dims = start.clone()
+    for o in &ops:
+        dims = view(&distinct(dims), o).shape().clone()
     axis := if dims.len() == 0: 0 else: c.int(0usize..=dims.len() - 1)
     (start, ops, axis)
 
 fn apply_chain(start: &List[usize], ops: &List[Op]) -> Array[i64]:
-    let mut a = distinct(*start)
+    let mut a = distinct(start.clone())
     for o in ops:
-        a = view(&a, &o)
+        a = view(&a, o)
     a
 
 it_prop_with("axis reductions equal loops over the lanes", gen=viewed, cases=300, prop=fn!(
@@ -236,17 +233,21 @@ it_prop_with("axis reductions equal loops over the lanes", gen=viewed, cases=300
         assert_equal(a.sum(), a.to_list()[0])
         return
     rest := [for k in 0..dims.len() if k != axis => dims[k]]
-    lane_sum := fn(i: &List[usize]) -> i64:
+    n := dims[axis]
+    # A view of `a` for the closure; `clone` shares the buffer.
+    source := a.clone()
+    lane_sums := Array::from_fn(rest, fn(i: &List[usize]) -> i64:
         let mut s = 0
-        for j in 0..dims[axis]:
-            let mut src = *i
+        for j in 0..n:
+            let mut src = i.clone()
             src.insert(axis, j)
-            s += a.get(&src)
+            s += source.get(&src)
         s
-    assert(a.sum_axis(axis) == Array::from_fn(rest, lane_sum))
-    assert(a.fold_axis(axis, 0, fn(s: i64, x: i64) -> i64: s + x) == Array::from_fn(rest, lane_sum))
+    )
+    assert(a.sum_axis(axis) == lane_sums)
+    assert(a.fold_axis(axis, 0, fn(s: i64, x: i64) -> i64: s + x) == lane_sums)
     let mut total = 0
-    for x in a.to_list():
+    for x in &a.to_list():
         total += x
     assert_equal(a.sum(), total)
     if dims[axis] > 0:
@@ -255,8 +256,8 @@ it_prop_with("axis reductions equal loops over the lanes", gen=viewed, cases=300
             == a.map_lanes(axis, fn(l: &List[i64]) -> List[i64]:
                 let mut m = l[0]
                 for x in l:
-                    if x > m:
-                        m = x
+                    if *x > m:
+                        m = *x
                 [m]
             )
                 .index_axis(axis, 0)
@@ -270,8 +271,8 @@ it_prop_with("lane kernels: the identity changes nothing; reversing equals flip"
     a := apply_chain(&start, &ops)
     if a.ndim() == 0:
         return
-    assert(a.map_lanes(axis, fn(l: &List[i64]) -> List[i64]: *l) == a)
-    let mut b = a
+    assert(a.map_lanes(axis, fn(l: &List[i64]) -> List[i64]: l.clone()) == a)
+    let mut b = a.clone()
     b.update_lanes(axis, fn(l: &mut List[i64]): l.reverse())
     assert(b == a.flip(axis))
     # The original is untouched: b got its own buffer.
@@ -286,12 +287,12 @@ it_prop_with("concatenate then slice gives the parts back", gen=viewed, cases=30
     if a.ndim() == 0:
         return
     b := a.flip(axis) * 1000
-    joined := concatenate(&[a, b, a], axis)
+    joined := concatenate(&[a.clone(), b.clone(), a.clone()], axis)
     n := a.shape()[axis]
     assert(joined.slice_axis(axis, 0..n) == a)
     assert(joined.slice_axis(axis, n..2 * n) == b)
     assert(joined.slice_axis(axis, 2 * n..3 * n) == a)
-    stacked := stack(&[a, b], axis)
+    stacked := stack(&[a.clone(), b.clone()], axis)
     assert(stacked.index_axis(axis, 0) == a)
     assert(stacked.index_axis(axis, 1) == b)
 )
@@ -302,7 +303,7 @@ it_prop_with("cumsum and cumprod: the last lane value is the reduction; differen
     let (start, ops, axis) = input
     a := apply_chain(&start, &ops)
     flat := a.cumsum()
-    assert_equal(flat.shape(), [a.len()])
+    assert_equal(flat.shape(), &[a.len()])
     assert_equal(flat.to_list(), a.flatten().cumsum_axis(0).to_list())
     if a.len() > 0:
         assert_equal(flat.to_list()[a.len() - 1], a.sum())
@@ -361,14 +362,14 @@ it_prop_with("float functions on any view equal the scalar functions and keep th
 ):
     let (start, ops, lo, hi, scale) = input
     let mut a = distinct(start).map(fn(x: i64) -> f64: as_float(x, scale))
-    for o in ops:
-        a = view(&a, &o)
+    for o in &ops:
+        a = view(&a, o)
     xs := a.to_list()
-    assert(same_all(&a.sin(), &[for x in xs => x.sin()]))
-    assert(same_all(&a.cos(), &[for x in xs => x.cos()]))
-    assert(same_all(&a.exp(), &[for x in xs => x.exp()]))
-    assert(same_all(&a.log(), &[for x in xs => x.ln()]))
-    assert(same_all(&a.tanh(), &[for x in xs => x.tanh()]))
+    assert(same_all(&a.sin(), &[for x in &xs => x.sin()]))
+    assert(same_all(&a.cos(), &[for x in &xs => x.cos()]))
+    assert(same_all(&a.exp(), &[for x in &xs => x.exp()]))
+    assert(same_all(&a.log(), &[for x in &xs => x.ln()]))
+    assert(same_all(&a.tanh(), &[for x in &xs => x.tanh()]))
     assert_equal(a.sin().shape(), a.shape())
     abs := a.abs().to_list()
     sign := a.sign().to_list()
@@ -422,7 +423,7 @@ it_prop_with("where, fill_where, extract and nonzero agree with each other and w
     assert(where(&mask, &a, &a) == a)
     # A 0-d condition broadcasts everywhere.
     assert(where(&Array::full([], true), &a, &other) == a)
-    let mut filled = a
+    let mut filled = a.clone()
     filled.fill_where(&mask, 999999)
     picked := a.extract(&mask)
     assert(filled.extract(&mask).to_list() == [for _ in 0..picked.len() => 999999i64])
@@ -450,12 +451,15 @@ it_prop_with("tile along one axis equals concatenating copies", gen=viewed, case
     for r in 0..4:
         let mut reps = [for _ in 0..a.ndim() => 1usize]
         reps[axis] = r
-        want := if r == 0: a.slice_axis(axis, 0..0) else: concatenate(&[for _ in 0..r => a], axis)
+        want := if r == 0:
+            a.slice_axis(axis, 0..0)
+        else:
+            concatenate(&[for _ in 0..r => a.clone()], axis)
         assert(a.tile(&reps) == want, reason="reps ${debug(reps)}")
     # Extra leading reps add axes; missing ones count as 1.
     assert(a.tile(&[2]).shape().len() == a.ndim())
     two := a.tile(&[for _ in 0..a.ndim() + 1 => 2usize])
-    assert_equal(two.shape(), [[2usize]..., [for d in a.shape() => d * 2]...])
+    assert_equal(two.shape(), &[[2usize]..., [for d in a.shape() => d * 2]...])
 )
 
 fn sizes(c: &mut Choices) -> (usize, usize, usize, u64):
@@ -468,7 +472,7 @@ it_prop_with("matmul equals the sum-of-products definition, and a vector is a ro
     a := Array::from_list([for i in 0..m * k => f64((seed + u64(i) * 7) % 11) - 5.0], [m, k])
     b := Array::from_list([for i in 0..k * n => f64((seed / 3 + u64(i) * 5) % 13) - 6.0], [k, n])
     got := matmul(&a, &b)
-    assert_equal(got.shape(), [m, n])
+    assert_equal(got.shape(), &[m, n])
     for i in 0..m:
         for j in 0..n:
             let s = 0.0
