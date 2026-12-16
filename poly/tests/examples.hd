@@ -24,7 +24,8 @@ it("inputs are array-like: a list or a number works as an Array does"):
     xs := [0.0, 1.0, 2.0, 3.0]
     ys := [1.0, 3.0, 5.0, 7.0]
     fit := Series::fit(Basis.Power, &xs, &ys, 1).unwrap()
-    want := Series::fit(Basis.Power, &Array::vector(xs), &Array::vector(ys), 1).unwrap()
+    want := Series::fit(Basis.Power, &Array::vector(xs.clone()), &Array::vector(ys.clone()), 1)
+        .unwrap()
     assert_equal(fit.coef().to_list(), want.coef().to_list())
     weighted := Series::fit_weighted(Basis.Power, &xs, &ys, 1, &[1.0, 1.0, 1.0, 2.0]).unwrap()
     assert_equal(

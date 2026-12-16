@@ -21,7 +21,7 @@ fn coefs(c: &mut Choices, max_len: usize) -> List[f64]:
     [for _ in 0..c.int(1usize..=max_len) => c.float(-2.0..=2.0)]
 
 fn two(c: &mut Choices) -> (Basis, List[f64], List[f64], f64):
-    (c.choose(BASES), coefs(c, 7), coefs(c, 7), c.float(-1.0..=1.0))
+    (c.choose(BASES.clone()), coefs(c, 7), coefs(c, 7), c.float(-1.0..=1.0))
 
 # |a − b| ≤ tol · max(1, |b|)
 fn near(a: f64, b: f64, tol: f64) -> bool:
@@ -44,11 +44,12 @@ it_prop_with("a·b, a + b and −a evaluate pointwise", gen=two, cases=300, prop
     let (basis, x, y, t) = input
     a := Series::new(basis, x.into())
     b := Series::new(basis, y.into())
-    ab := a * b
+    # The operators take their operands; the clones keep a and b to compare.
+    ab := a.clone() * b.clone()
     bound := 1.0e-14 * (magnitude(&ab, t) + magnitude(&a, t) * magnitude(&b, t))
     assert((ab.eval(t) - a.eval(t) * b.eval(t)).abs() <= 16.0 * bound, reason="product at $t")
-    assert(near((a + b).eval(t), a.eval(t) + b.eval(t), 1.0e-13), reason="sum")
-    assert(near((-a).eval(t), -a.eval(t), 0.0), reason="negation")
+    assert(near((a.clone() + b.clone()).eval(t), a.eval(t) + b.eval(t), 1.0e-13), reason="sum")
+    assert(near((-a.clone()).eval(t), -a.eval(t), 0.0), reason="negation")
     z := a.eval_complex(Complex::new(t, 0.0))
     assert(
         near(z.re, a.eval(t), 1.0e-14) && z.im == 0.0,
@@ -56,7 +57,7 @@ it_prop_with("a·b, a + b and −a evaluate pointwise", gen=two, cases=300, prop
     )
     if b.trim(0.0).coef().to_list() != [0.0]:
         let (q, r) = a.divmod(&b)
-        assert(near((q * b + r).eval(t), a.eval(t), 1.0e-9), reason="q·b + r = a")
+        assert(near((q * b.clone() + r.clone()).eval(t), a.eval(t), 1.0e-9), reason="q·b + r = a")
         assert(
             r.degree() < b.trim(0.0).degree() || r.coef().to_list() == [0.0],
             reason="the remainder has lower degree",
@@ -67,9 +68,9 @@ it_prop_with("conversion keeps the function; integ then deriv is the identity", 
     input: (Basis, List[f64], List[f64], f64),
 ):
     let (basis, x, _, t) = input
-    s := Series::new(basis, x.into())
-    for other in BASES:
-        there := s.convert(other)
+    s := Series::new(basis, x.clone().into())
+    for other in &BASES:
+        there := s.convert(*other)
         bound := 1.0e-14 * (magnitude(&there, t) + magnitude(&s, t))
         assert((there.eval(t) - s.eval(t)).abs() <= 8.0 * bound, reason="via ${debug(other)}")
         back := there.convert(basis)
@@ -91,15 +92,15 @@ fn roots_input(c: &mut Choices) -> (Basis, List[f64]):
     for _ in 0..c.int(1usize..=6):
         roots.push(next)
         next = next + c.float(0.4..=1.2)
-    (c.choose(BASES), roots)
+    (c.choose(BASES.clone()), roots)
 
 it_prop_with("from_roots then roots gives the roots back", gen=roots_input, cases=300, prop=fn!(
     input: (Basis, List[f64]),
 ):
     let (basis, roots) = input
-    s := Series::from_roots(basis, &roots.into())
-    for r in roots:
-        assert(s.eval(r).abs() <= 1.0e-14 * magnitude(&s, r), reason="vanishes at $r")
+    s := Series::from_roots(basis, &roots)
+    for r in &roots:
+        assert(s.eval(*r).abs() <= 1.0e-14 * magnitude(&s, *r), reason="vanishes at $r")
     found := s.roots().unwrap()
     assert_equal(found.len(), roots.len())
     for i in 0..roots.len():
@@ -111,19 +112,20 @@ it_prop_with("from_roots then roots gives the roots back", gen=roots_input, case
 
 fn fit_input(c: &mut Choices) -> (Basis, List[f64], f64, f64):
     lo := c.float(-5.0..=5.0)
-    (c.choose(BASES), coefs(c, 6), lo, lo + c.float(0.5..=10.0))
+    (c.choose(BASES.clone()), coefs(c, 6), lo, lo + c.float(0.5..=10.0))
 
 it_prop_with("a fit to a polynomial's values reproduces it", gen=fit_input, cases=200, prop=fn!(
     input: (Basis, List[f64], f64, f64),
 ):
     let (basis, x, lo, hi) = input
-    truth := Series::new(Basis.Power, x.into())
+    degree := x.len() - 1
     n := 3 * x.len() + 2
+    truth := Series::new(Basis.Power, x.into())
     xs := [for i in 0..n => lo + (hi - lo) * f64(i) / f64(n - 1)]
-    ys := truth.eval_array(&xs.into()).to_list()
-    fitted := Series::fit(basis, &xs.into(), &ys.into(), x.len() - 1).unwrap()
+    ys := truth.eval_array(&xs).to_list()
+    fitted := Series::fit(basis, &xs, &ys, degree).unwrap()
     let scale = 1.0
-    for y in ys:
+    for y in &ys:
         scale = scale.max(y.abs())
     for i in 0..n:
         assert((fitted.eval(xs[i]) - ys[i]).abs() <= 1.0e-10 * scale, reason="at ${xs[i]}")
@@ -169,7 +171,7 @@ fn grid_input(c: &mut Choices) -> (Basis, List[f64], (f64, f64), usize, usize, L
     rows := c.int(1usize..=6)
     cols := c.int(1usize..=6)
     (
-        c.choose(BASES),
+        c.choose(BASES.clone()),
         coefs(c, 7),
         (lo, lo + c.float(0.5..=10.0)),
         rows,
@@ -181,19 +183,17 @@ it_prop_with("eval_array keeps a 2-D x's shape and matches eval element by eleme
     input: (Basis, List[f64], (f64, f64), usize, usize, List[f64]),
 ):
     let (basis, x, domain, rows, cols, values) = input
+    degree := x.len() - 1
     s := Series::with_domain(basis, x.into(), domain, basis.default_window())
-    grid := Array::from_list(values, [rows, cols])
+    grid := Array::from_list(values.clone(), [rows, cols])
     got := s.eval_array(&grid)
-    assert_equal(got.shape(), [rows, cols])
+    assert_equal(got.shape(), &[rows, cols])
     for i in 0..rows:
         for j in 0..cols:
             assert(got[(i, j)].to_bits() == s.eval(grid[(i, j)]).to_bits(), reason="at ($i, $j)")
-    v := vander(basis, &grid, x.len() - 1)
-    assert_equal(v.shape(), [rows, cols, x.len()])
-    assert(
-        v.to_list() == vander(basis, &values.into(), x.len() - 1).to_list(),
-        reason="vander row by row",
-    )
+    v := vander(basis, &grid, degree)
+    assert_equal(v.shape(), &[rows, cols, degree + 1])
+    assert(v.to_list() == vander(basis, &values, degree).to_list(), reason="vander row by row")
 )
 
 it_prop_with("a transposed x gives the numbers of its contiguous copy", gen=grid_input, cases=200, prop=fn!(
@@ -205,7 +205,7 @@ it_prop_with("a transposed x gives the numbers of its contiguous copy", gen=grid
     contiguous := strided.to_standard()
     got := s.eval_array(&strided)
     want := s.eval_array(&contiguous)
-    assert_equal(got.shape(), [cols, rows])
+    assert_equal(got.shape(), &[cols, rows])
     assert_equal(got.shape(), want.shape())
     assert(
         [for v in got.to_list() => v.to_bits()] == [for v in want.to_list() => v.to_bits()],
@@ -219,10 +219,10 @@ it_prop_with("a transposed x gives the numbers of its contiguous copy", gen=grid
 
 it("f32 series agree with f64 to f32 precision"):
     x := [0.5, -1.25, 2.0, 0.125]
-    for basis in BASES:
-        wide := Series::new(basis, x.into())
-        narrow := Series::new(basis, [for v in x => f32(v)].into())
-        product := narrow * narrow
+    for basis in &BASES:
+        wide := Series::new(*basis, x.clone())
+        narrow := Series::new(*basis, [for v in &x => f32(*v)].into())
+        product := narrow.clone() * narrow
         for t in [-0.75, 0.0, 0.3, 0.9]:
             want := wide.eval(t) * wide.eval(t)
             assert(

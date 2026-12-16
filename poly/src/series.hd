@@ -4,6 +4,7 @@ use dep.complex.{Complex, Real}
 use dep.linalg.{LinalgError, eigvals, lstsq}
 use dep.ndarray.{Array, ArrayLike}
 use std.contract.require
+use std.mem.take
 use std.ops.{Add, Mul, Neg, Sub}
 use pkg.basis.Basis
 
@@ -48,13 +49,14 @@ impl[T < Real] Series[T]:
     ## (NumPy's `fromroots` with the default domain). `roots` has one
     ## axis.
     pub fn from_roots[Roots < ArrayLike[T]](basis: Basis, roots: &Roots) -> Series[T]:
-        roots := &roots.to_array()
+        roots := &roots.to_array().to_standard()
         require("the roots have one axis"):
             roots.ndim() <= 1
         let mut acc: List[T] = [T::one()]
         x := mulx_list(basis, &[T::one()])
-        for r in roots.to_list():
-            let mut factor = x
+        for r in roots.as_list():
+            # Each factor is x − r: a fresh copy of x to change.
+            let mut factor = x.clone()
             factor[0] = factor[0] - r
             acc = multiply(basis, &acc, &factor)
         Series::new(basis, Array::vector(acc))
@@ -69,12 +71,12 @@ impl[T < Real] Series[T]:
         y: &Y,
         deg: usize,
     ) -> Result[Series[T], LinalgError]:
-        x := &x.to_array()
-        y := &y.to_array()
+        x := &x.to_array().to_standard()
+        y := &y.to_array().to_standard()
         require("x and y have one axis"):
             x.ndim() == 1 && y.ndim() == 1
         weights := [for _ in 0..x.len() => T::one()]
-        fit_list(basis, &x.to_list(), &y.to_list(), deg, &weights)
+        fit_list(basis, x.as_list(), y.as_list(), deg, &weights)
 
     ## `fit`, minimizing `Σ (wᵢ·(p(xᵢ) − yᵢ))²`.
     pub fn fit_weighted[X < ArrayLike[T], Y < ArrayLike[T], W < ArrayLike[T]](
@@ -84,19 +86,20 @@ impl[T < Real] Series[T]:
         deg: usize,
         w: &W,
     ) -> Result[Series[T], LinalgError]:
-        x := &x.to_array()
-        y := &y.to_array()
-        w := &w.to_array()
+        x := &x.to_array().to_standard()
+        y := &y.to_array().to_standard()
+        w := &w.to_array().to_standard()
         require("x, y and w have one axis"):
             x.ndim() == 1 && y.ndim() == 1 && w.ndim() == 1
-        fit_list(basis, &x.to_list(), &y.to_list(), deg, &w.to_list())
+        fit_list(basis, x.as_list(), y.as_list(), deg, w.as_list())
 
     pub fn basis(&self) -> Basis:
         self.basis
 
-    ## The coefficients, low degree first, as a one-axis array.
+    ## The coefficients, low degree first, as a one-axis array of their
+    ## own.
     pub fn coef(&self) -> Array[T]:
-        Array::vector(self.coef)
+        Array::vector(self.coef.clone())
 
     pub fn domain(&self) -> (T, T):
         self.domain
@@ -123,10 +126,10 @@ impl[T < Real] Series[T]:
     ## NumPy's `p(x)`. Any shape and layout; each element is `eval` of
     ## the matching element of `x`.
     pub fn eval_array[X < ArrayLike[T]](&self, x: &X) -> Array[T]:
-        x := &x.to_array()
+        x := &x.to_array().to_standard()
         let (off, scl) = self.mapparms()
-        out := [for v in x.to_list() => clenshaw(self.basis, &self.coef, off + scl * v)]
-        Array::from_list(out, x.shape())
+        out := [for v in x.as_list() => clenshaw(self.basis, &self.coef, off + scl * v)]
+        Array::from_list(out, x.shape().clone())
 
     ## The value at a complex point.
     pub fn eval_complex(&self, z: Complex[T]) -> Complex[T]:
@@ -159,7 +162,7 @@ impl[T < Real] Series[T]:
     ## The `m`-th derivative (NumPy's `deriv`).
     pub fn deriv(&self, m: usize) -> Series[T]:
         let (_, scl) = self.mapparms()
-        let mut c = self.coef
+        let mut c = self.coef.clone()
         for _ in 0..m:
             c = derivative(self.basis, &c, scl)
         Series { basis: self.basis, coef: c, domain: self.domain, window: self.window }
@@ -168,13 +171,13 @@ impl[T < Real] Series[T]:
     ## (0 past the end of `k`) fixed so the integral is that constant at
     ## `lbnd` (NumPy's `integ`).
     pub fn integ[K < ArrayLike[T]](&self, m: usize, k: &K, lbnd: T) -> Series[T]:
-        k := &k.to_array()
+        k := &k.to_array().to_standard()
         require("the constants have one axis"):
             k.ndim() <= 1
-        constants := k.to_list()
+        constants := k.as_list()
         let (off, scl) = self.mapparms()
         at := off + scl * lbnd
-        let mut c = self.coef
+        let mut c = self.coef.clone()
         for i in 0..m:
             constant := if i < constants.len(): constants[i] else: T::zero()
             c = integral(self.basis, &c, constant, at, T::one() / scl)
@@ -206,7 +209,7 @@ impl[T < Real] Series[T]:
             let (a, b, _) = rec::[T](self.basis, 0)
             found.push(Complex::new(-(c[0] / c[1] + b) / a, T::zero()))
         else:
-            found = eigvals(&companion(self.basis, &c))?.to_list()
+            found = eigvals(&companion(self.basis, &c))?.into_list()
         let (off, scl) = mapparms(self.window, self.domain)
         let mut out = [for z in found => Complex::new(off + scl * z.re, scl * z.im)]
         sort_complex(&mut out)
@@ -236,17 +239,19 @@ impl[T < Real] Add for Series[T]:
     type Out = Series[T]
     fn add(self, rhs: Series[T]) -> Series[T]:
         self.same_kind(&rhs)
-        let mut out = self.coef
-        accumulate(&mut out, T::one(), &rhs.coef)
-        self.with_coef(trim_zeros(out))
+        let mut out = self
+        accumulate(&mut out.coef, T::one(), &rhs.coef)
+        out.coef = nonempty(trim_zeros(take(&mut out.coef)))
+        out
 
 impl[T < Real] Sub for Series[T]:
     type Out = Series[T]
     fn sub(self, rhs: Series[T]) -> Series[T]:
         self.same_kind(&rhs)
-        let mut out = self.coef
-        accumulate(&mut out, -T::one(), &rhs.coef)
-        self.with_coef(trim_zeros(out))
+        let mut out = self
+        accumulate(&mut out.coef, -T::one(), &rhs.coef)
+        out.coef = nonempty(trim_zeros(take(&mut out.coef)))
+        out
 
 impl[T < Real] Mul for Series[T]:
     type Out = Series[T]
@@ -257,12 +262,12 @@ impl[T < Real] Mul for Series[T]:
 impl[T < Real] Mul[T] for Series[T]:
     type Out = Series[T]
     fn mul(self, rhs: T) -> Series[T]:
-        self.with_coef([for c in self.coef => c * rhs])
+        self.with_coef([for c in &self.coef => c * rhs])
 
 impl[T < Real] Neg for Series[T]:
     type Out = Series[T]
     fn neg(self) -> Series[T]:
-        self.with_coef([for c in self.coef => -c])
+        self.with_coef([for c in &self.coef => -c])
 
 ## The coefficients, low degree first, of the monic `Π (x − rᵢ)` in the
 ## power basis, for complex roots (NumPy's `poly` reversed). Conjugate
@@ -270,11 +275,11 @@ impl[T < Real] Neg for Series[T]:
 pub fn from_complex_roots[T < Real, Roots < ArrayLike[Complex[T]]](
     roots: &Roots,
 ) -> Array[Complex[T]]:
-    roots := &roots.to_array()
+    roots := &roots.to_array().to_standard()
     require("the roots have one axis"):
         roots.ndim() <= 1
     let mut acc: List[Complex[T]] = [Complex::one()]
-    for r in roots.to_list():
+    for r in roots.as_list():
         let mut next: List[Complex[T]] = [for _ in 0..acc.len() + 1 => Complex::zero()]
         for k in 0..acc.len():
             next[k + 1] = next[k + 1] + acc[k]
@@ -287,10 +292,10 @@ pub fn from_complex_roots[T < Real, Roots < ArrayLike[Complex[T]]](
 ## `polyvander`, `chebvander`, …). A one-axis `x` gives the
 ## `len(x) × (deg + 1)` matrix.
 pub fn vander[T < Real, X < ArrayLike[T]](basis: Basis, x: &X, deg: usize) -> Array[T]:
-    x := &x.to_array()
-    let mut shape = x.shape()
+    x := &x.to_array().to_standard()
+    let mut shape = x.shape().clone()
     shape.push(deg + 1)
-    Array::from_list(vander_list(basis, &x.to_list(), deg), shape)
+    Array::from_list(vander_list(basis, x.as_list(), deg), shape)
 
 # Row i holds P₀(xᵢ), …, P_deg(xᵢ), rows concatenated.
 fn vander_list[T < Real](basis: Basis, x: &List[T], deg: usize) -> List[T]:
@@ -319,10 +324,10 @@ pub fn mapparms[T < Real](old: (T, T), new: (T, T)) -> (T, T):
 ## `x·Σ cₖPₖ` in the same basis: `x·Pₖ = (P₍ₖ₊₁₎ − βₖPₖ + γₖPₖ₋₁)/αₖ`
 ## (NumPy's `polymulx`, `chebmulx`, …). `c` has one axis.
 pub fn mulx[T < Real, C < ArrayLike[T]](basis: Basis, c: &C) -> Array[T]:
-    c := &c.to_array()
+    c := &c.to_array().to_standard()
     require("the coefficients have one axis"):
         c.ndim() <= 1
-    Array::vector(mulx_list(basis, &c.to_list()))
+    Array::vector(mulx_list(basis, c.as_list()))
 
 fn mulx_list[T < Real](basis: Basis, c: &List[T]) -> List[T]:
     n := c.len()
@@ -359,9 +364,9 @@ fn fit_list[T < Real](
     let hi = x[0]
     for v in x:
         if v < lo:
-            lo = v
+            lo = *v
         if v > hi:
-            hi = v
+            hi = *v
     window := default_window::[T](basis)
     # One distinct x leaves no interval to map; NumPy divides by zero.
     domain := if lo == hi: window else: (lo, hi)
@@ -383,7 +388,7 @@ fn fit_list[T < Real](
         for j in 0..cols:
             data[i * cols + j] = data[i * cols + j] / norms[j]
     rhs := [for i in 0..n => y[i] * w[i]]
-    solution := lstsq(&Array::from_list(data, [n, cols]), &Array::vector(rhs))?.solution.to_list()
+    solution := lstsq(&Array::from_list(data, [n, cols]), &Array::vector(rhs))?.solution.into_list()
     coef := [for j in 0..cols => solution[j] / norms[j]]
     .Ok(Series { basis, coef, domain, window })
 
@@ -404,7 +409,10 @@ fn trim_zeros[T < Real](coef: List[T]) -> List[T]:
     if n == coef.len(): coef else: [for k in 0..n => coef[k]]
 
 fn trimmed[T < Real](coef: &List[T]) -> List[T]:
-    trim_zeros(*coef)
+    let n = coef.len()
+    while n > 1 && coef[n - 1] == T::zero():
+        n -= 1
+    coef.slice(0, n)
 
 # acc += factor·x, growing acc to x's length.
 fn accumulate[T < Real](acc: &mut List[T], factor: T, x: &List[T]) -> void:
@@ -467,11 +475,11 @@ fn divide[T < Real](basis: Basis, x: &List[T], y: &List[T]) -> (List[T], List[T]
     require("the divisor is not zero"):
         y[y.len() - 1] != T::zero()
     if x.len() < y.len():
-        return ([T::zero()], *x)
+        return ([T::zero()], x.clone())
     if y.len() == 1:
         return ([for v in x => v / y[0]], [T::zero()])
     let mut quo = [for _ in 0..x.len() - y.len() + 1 => T::zero()]
-    let mut rem = *x
+    let mut rem = x.clone()
     let i = x.len() - y.len() + 1
     while i > 0:
         i -= 1

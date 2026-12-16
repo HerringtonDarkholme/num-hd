@@ -52,7 +52,7 @@ fn pair(j: Json) -> (f64, f64):
 fn assert_close(got: &List[f64], want: &List[f64], tol: f64, what: string) -> void:
     assert(
         got.len() == want.len(),
-        reason="$what: ${got.len()} values, NumPy ${want.len()}: ${debug(*got)}",
+        reason="$what: ${got.len()} values, NumPy ${want.len()}: ${debug(got)}",
     )
     let big = 1.0
     for w in want:
@@ -88,7 +88,7 @@ fn assert_roots(
 
 it("evaluation"):
     all := fixtures!()
-    for (name, basis) in BASES:
+    for (name, basis) in &BASES:
         for c in list(field(&all, name).get("eval").unwrap()):
             s := Series::new(basis, vector(field(&c, "coef")).into())
             assert_close(
@@ -100,7 +100,7 @@ it("evaluation"):
 
 it("multiplication and division"):
     all := fixtures!()
-    for (name, basis) in BASES:
+    for (name, basis) in &BASES:
         group := field(&all, name)
         for c in list(field(&group, "mul")):
             a := Series::new(basis, vector(field(&c, "a")).into())
@@ -120,7 +120,7 @@ it("multiplication and division"):
 
 it("derivatives and integrals"):
     all := fixtures!()
-    for (name, basis) in BASES:
+    for (name, basis) in &BASES:
         group := field(&all, name)
         for c in list(field(&group, "deriv")):
             s := Series::new(basis, vector(field(&c, "coef")).into())
@@ -144,7 +144,7 @@ it("derivatives and integrals"):
 
 it("roots and from_roots"):
     all := fixtures!()
-    for (name, basis) in BASES:
+    for (name, basis) in &BASES:
         group := field(&all, name)
         for c in list(field(&group, "roots")):
             s := Series::new(basis, vector(field(&c, "coef")).into())
@@ -160,12 +160,12 @@ it("roots and from_roots"):
     z := field(&all, "from_complex_roots")
     got := from_complex_roots(&complexes(field(&z, "roots")).into()).to_list()
     want := complexes(field(&z, "coef"))
-    assert_close(&[for w in got => w.re], &[for w in want => w.re], 1.0e-15, "poly re")
-    assert_close(&[for w in got => w.im], &[for w in want => w.im], 1.0e-15, "poly im")
+    assert_close(&[for w in &got => w.re], &[for w in &want => w.re], 1.0e-15, "poly re")
+    assert_close(&[for w in &got => w.im], &[for w in &want => w.im], 1.0e-15, "poly im")
 
 it("conversion between bases"):
     all := fixtures!()
-    for (name, basis) in BASES:
+    for (name, basis) in &BASES:
         group := field(&all, name)
         t := field(&group, "to_power")
         assert_close(
@@ -190,7 +190,7 @@ it("conversion between bases"):
 
 it("least-squares fits"):
     all := fixtures!()
-    for (name, basis) in BASES:
+    for (name, basis) in &BASES:
         f := field(&field(&all, name), "fit")
         let x: Array[f64] = vector(field(&f, "x")).into()
         let y: Array[f64] = vector(field(&f, "y")).into()
@@ -209,7 +209,7 @@ it("least-squares fits"):
 
 it("Vandermonde matrices"):
     all := fixtures!()
-    for (name, basis) in BASES:
+    for (name, basis) in &BASES:
         v := field(&field(&all, name), "vander")
         m := vander(basis, &vector(field(&v, "x")).into(), usize(num(field(&v, "deg"))))
         let mut want: List[f64] = []
@@ -220,7 +220,7 @@ it("Vandermonde matrices"):
 
 it("a domain other than the window"):
     all := fixtures!()
-    for (name, basis) in BASES:
+    for (name, basis) in &BASES:
         d := field(&field(&all, name), "domain")
         s := Series::with_domain(
             basis,
@@ -261,7 +261,7 @@ it("a domain other than the window"):
 
 it("Gauss quadrature rules, against exact ones"):
     all := fixtures!()
-    for (name, basis) in BASES:
+    for (name, basis) in &BASES:
         if basis == Basis.Power:
             continue
         for g in list(field(&field(&all, name), "gauss")):

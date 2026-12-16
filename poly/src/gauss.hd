@@ -37,7 +37,7 @@ pub fn gauss[T < Real](basis: Basis, n: usize) -> Result[(Array[T], Array[T]), L
         if k + 1 < n:
             j[(k + 1) * n + k] = off[k + 1]
             j[k * n + k + 1] = off[k + 1]
-    let mut nodes = eigvalsh(&Array::from_list(j, [n, n]))?.to_list()
+    let mut nodes = eigvalsh(&Array::from_list(j, [n, n]))?.into_list()
     p0 := T::one() / total.sqrt()
     let mut weights: List[T] = []
     for i in 0..n:
@@ -58,7 +58,7 @@ pub fn gauss[T < Real](basis: Basis, n: usize) -> Result[(Array[T], Array[T]), L
         weights = sym_weights
     # The weights sum to ∫ w; scaling to it removes a common rounding.
     let sum = T::zero()
-    for w in weights:
+    for w in &weights:
         sum = sum + w
     .Ok((Array::vector(nodes), Array::vector([for w in weights => w * total / sum])))
 
@@ -83,7 +83,7 @@ pub fn chebpts2[T < Real](n: usize) -> Array[T]:
 pub fn chebinterpolate[T < Real](f: fn(T) -> T, deg: usize) -> Series[T]:
     order := deg + 1
     x := chebpts1_list::[T](order)
-    y := [for v in x => f(v)]
+    y := [for v in &x => f(*v)]
     m := vander(Basis.Chebyshev, &Array::vector(x), deg)
     let mut c: List[T] = []
     for j in 0..order:
