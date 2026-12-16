@@ -102,8 +102,8 @@ impl Zpk:
     ## The transfer function, `k·poly(zeros)` over `poly(poles)` (SciPy's
     ## `zpk2tf`). Takes real parts: conjugate pairs make them real.
     pub fn to_ba(&self) -> Ba:
-        b := poly_high_first(&self.zeros.to_list())
-        a := poly_high_first(&self.poles.to_list())
+        b := poly_high_first(&self.zeros)
+        a := poly_high_first(&self.poles)
         Ba { b: Array::vector([for v in b => v * self.gain]), a: Array::vector(a) }
 
     ## Second-order sections, paired and ordered as SciPy's `zpk2sos`
@@ -160,7 +160,7 @@ impl Sos:
     ## The sections as SciPy's `(n, 6)` array, a section per row.
     pub fn to_array(&self) -> Array[f64]:
         let mut flat: List[f64] = []
-        for s in self.sections:
+        for s in &self.sections:
             for v in s.coefficients():
                 flat.push(v)
         Array::from_list(flat, [self.sections.len(), 6])
@@ -170,7 +170,7 @@ impl Sos:
     pub fn to_ba(&self) -> Ba:
         let mut b: List[f64] = [1.0]
         let mut a: List[f64] = [1.0]
-        for s in self.sections:
+        for s in &self.sections:
             b = multiply(&b, &[s.b0, s.b1, s.b2])
             a = multiply(&a, &[s.a0, s.a1, s.a2])
         Ba { b: Array::vector(b), a: Array::vector(a) }
@@ -181,7 +181,7 @@ impl Sos:
         let mut zeros: List[Complex[f64]] = []
         let mut poles: List[Complex[f64]] = []
         let gain = 1.0
-        for s in self.sections:
+        for s in &self.sections:
             part := Ba::new(Array::vector([s.b0, s.b1, s.b2]), Array::vector([s.a0, s.a1, s.a2]))
                 .to_zpk()?
             for i in 0..2:
@@ -197,9 +197,11 @@ impl Sos:
         freqs: &Freqs,
         fs: f64 = 2.0 * f64::pi(),
     ) -> Array[Complex[f64]]:
-        freqs := &freqs.to_array()
-        sections := self.sections
-        freqs.map(fn(f: f64) -> Complex[f64]: sos_at(&sections, f, fs))
+        freqs := &freqs.to_array().to_standard()
+        Array::from_list(
+            [for f in freqs.as_list() => sos_at(&self.sections, *f, fs)],
+            freqs.shape().clone(),
+        )
 
 ## `n` frequencies from 0 up to (not including) fs/2, or fs when
 ## `whole`: SciPy's default `freqz` grid, in Hz.
@@ -265,8 +267,8 @@ fn roots_high_first(c: &List[f64]) -> Result[List[Complex[f64]], LinalgError]:
 
 # The real parts of the monic polynomial with these roots, highest
 # power first (NumPy's `poly`).
-fn poly_high_first(roots: &List[Complex[f64]]) -> List[f64]:
-    low := from_complex_roots(&Array::vector(*roots)).to_list()
+fn poly_high_first(roots: &Array[Complex[f64]]) -> List[f64]:
+    low := from_complex_roots(roots).to_list()
     [for k in 0..low.len() => low[low.len() - 1 - k].re]
 
 # ---- zpk2sos, SciPy's algorithm step by step ----
@@ -277,7 +279,7 @@ TOL := 2.220446049250313e-14
 # partner), then the real values; each sorted by real part, then |imag|
 # (SciPy's `_cplxreal`, concatenated).
 fn cplxreal(values: &List[Complex[f64]]) -> List[Complex[f64]]:
-    let mut sorted = *values
+    let mut sorted = values.clone()
     for i in 1..sorted.len():
         let j = i
         while (
@@ -350,9 +352,9 @@ fn nearest(from: &List[Complex[f64]], to: Complex[f64], which: Which) -> usize:
         best < from.len()
     best
 
-fn single(zeros: &List[Complex[f64]], poles: &List[Complex[f64]]) -> Section:
-    b := poly_high_first(zeros)
-    a := poly_high_first(poles)
+fn single(zeros: List[Complex[f64]], poles: List[Complex[f64]]) -> Section:
+    b := poly_high_first(&Array::vector(zeros))
+    a := poly_high_first(&Array::vector(poles))
     let mut row = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     for i in 0..b.len():
         row[3 - b.len() + i] = b[i]
@@ -363,7 +365,7 @@ fn single(zeros: &List[Complex[f64]], poles: &List[Complex[f64]]) -> Section:
 fn count_real(v: &List[Complex[f64]]) -> usize:
     let n = 0
     for z in v:
-        if is_real(z):
+        if is_real(*z):
             n += 1
     n
 
@@ -390,13 +392,13 @@ fn pairing(zpk: &Zpk) -> Sos:
         if is_real(p1) && count_real(&p) == 0:
             # The last real pole: pair it with the nearest real zero.
             z1 := z.remove(nearest(&z, p1, .Real))
-            sections[si] = single(&[z1, Complex::zero()], &[p1, Complex::zero()])
+            sections[si] = single([z1, Complex::zero()], [p1, Complex::zero()])
         else:
             if p.len() + 1 == z.len() && !is_real(p1) && count_real(&p) == 1 && count_real(&z) == 1:
                 # One real pole and one real zero left: this complex pole
                 # must take a complex zero.
                 z1 := z.remove(nearest(&z, p1, .Complex))
-                sections[si] = single(&[z1, z1.conj()], &[p1, p1.conj()])
+                sections[si] = single([z1, z1.conj()], [p1, p1.conj()])
             else:
                 let p2 = p1.conj()
                 if is_real(p1):
@@ -404,20 +406,20 @@ fn pairing(zpk: &Zpk) -> Sos:
                     for i in 0..p.len():
                         if is_real(p[i]):
                             real_idx.push(i)
-                    reals := [for i in real_idx => p[i]]
+                    reals := [for i in &real_idx => p[*i]]
                     p2 = p.remove(real_idx[idx_worst(&reals)])
                 if z.len() > 0:
                     z1 := z.remove(nearest(&z, p1, .Any))
                     if !is_real(z1):
-                        sections[si] = single(&[z1, z1.conj()], &[p1, p2])
+                        sections[si] = single([z1, z1.conj()], [p1, p2])
                     else:
                         if z.len() > 0:
                             z2 := z.remove(nearest(&z, p1, .Real))
-                            sections[si] = single(&[z1, z2], &[p1, p2])
+                            sections[si] = single([z1, z2], [p1, p2])
                         else:
-                            sections[si] = single(&[z1], &[p1, p2])
+                            sections[si] = single([z1], [p1, p2])
                 else:
-                    sections[si] = single(&[], &[p1, p2])
+                    sections[si] = single([], [p1, p2])
     first := sections[0]
     sections[0] = Section {
         b0: first.b0 * zpk.gain,

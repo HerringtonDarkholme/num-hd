@@ -130,7 +130,7 @@ fn upfirdn_list[T < Real](taps: &List[T], x: &List[T], up: usize, down: usize) -
         y.push(s)
     y
 
-fn cut[T](y: &List[T], start: usize, count: usize) -> List[T]:
+fn cut[T < Copy](y: &List[T], start: usize, count: usize) -> List[T]:
     [for k in start..start + count => y[k]]
 
 fn output_len(len_h: usize, n_in: usize, up: usize, down: usize) -> usize:

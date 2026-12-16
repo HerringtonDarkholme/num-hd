@@ -36,8 +36,8 @@ pub fn lfilter[T < Real, B < ArrayLike[f64], A < ArrayLike[f64], X < ArrayLike[T
     lanes := if n == 0: 0 else: flat.len() / n
     k := order_len(&bl, &al) - 1
     zi := [for _ in 0..lanes * k => T::zero()]
-    let (y, _) = lfilter_lanes(&bl, &al, &flat, n, &zi)
-    scatter(y, permuted(&shape, &order), &order)
+    let (y, _) = lfilter_lanes(&bl, &al, flat.as_list(), n, &zi)
+    scatter(y, permuted(shape, &order), &order)
 
 ## `lfilter` from the state `zi`, returning the output and the final
 ## state, so a long signal can be filtered in blocks (SciPy's
@@ -61,15 +61,16 @@ pub fn lfilter_with[
     at := resolve_axis(x, axis)
     shape := x.shape()
     k := order_len(&bl, &al) - 1
-    let mut state_shape = shape
+    let mut state_shape = shape.clone()
     state_shape[at] = k
     require("zi has x's shape with the axis max(len a, len b) − 1 long"):
-        zi.shape() == state_shape
+        zi.shape() == &state_shape
     order := last_order(shape.len(), at)
     flat := gather(x, &order)
-    let (y, z) = lfilter_lanes(&bl, &al, &flat, shape[at], &gather(zi, &order))
+    state := gather(zi, &order)
+    let (y, z) = lfilter_lanes(&bl, &al, flat.as_list(), shape[at], state.as_list())
     (
-        scatter(y, permuted(&shape, &order), &order),
+        scatter(y, permuted(shape, &order), &order),
         scatter(z, permuted(&state_shape, &order), &order),
     )
 
@@ -95,14 +96,14 @@ pub fn sosfilt[T < Real, X < ArrayLike[T]](sos: &Sos, x: &X, axis: usize? = .Non
     at := resolve_axis(x, axis)
     shape := x.shape()
     order := last_order(shape.len(), at)
-    let mut y = gather(x, &order)
+    let mut y = gather(x, &order).into_list()
     n := shape[at]
     let mut f = SosFilter::new(sos)
     if n > 0:
         for lane in 0..y.len() / n:
             f.reset()
             f.run(&mut y, lane * n, n)
-    scatter(y, permuted(&shape, &order), &order)
+    scatter(y, permuted(shape, &order), &order)
 
 ## `sosfilt` from the state `zi`, returning the output and the final
 ## state. `zi` is shaped as SciPy's: `(sections, …)` where `…` is `x`'s
@@ -120,16 +121,16 @@ pub fn sosfilt_with[T < Real, X < ArrayLike[T], Zi < ArrayLike[T]](
     shape := x.shape()
     rank := shape.len()
     count := sos.sections.len()
-    let mut lane_state = shape
+    let mut lane_state = shape.clone()
     lane_state[at] = 2
     state_shape := [[count]..., lane_state...]
     require("zi has shape (sections, …x's shape with the axis 2 long)"):
-        zi.shape() == state_shape
+        zi.shape() == &state_shape
     order := last_order(rank, at)
     # zi's axis q + 1 is x's axis q; its lanes are (section, 2) blocks.
     zorder := [[for q in 0..rank if q != at => q + 1]..., 0, at + 1]
-    let mut y = gather(x, &order)
-    let mut z = gather(zi, &zorder)
+    let mut y = gather(x, &order).into_list()
+    let mut z = gather(zi, &zorder).into_list()
     n := shape[at]
     width := 2 * count
     let mut f = SosFilter::new(sos)
@@ -141,7 +142,7 @@ pub fn sosfilt_with[T < Real, X < ArrayLike[T], Zi < ArrayLike[T]](
             for k in 0..width:
                 z[lane * width + k] = f.state[k]
     (
-        scatter(y, permuted(&shape, &order), &order),
+        scatter(y, permuted(shape, &order), &order),
         scatter(z, permuted(&state_shape, &zorder), &zorder),
     )
 
@@ -187,7 +188,7 @@ pub fn sosfiltfilt[T < Real, X < ArrayLike[T]](
     x := &x.to_array()
     let zero_b = 0
     let zero_a = 0
-    for s in sos.sections:
+    for s in &sos.sections:
         if s.b2 == 0.0:
             zero_b += 1
         if s.a2 == 0.0:
@@ -214,10 +215,10 @@ impl[T < Real] SosFilter[T]:
     ## The filter at rest. Every section must have `a0 = 1`, as SciPy
     ## requires.
     pub fn new(sos: &Sos) -> SosFilter[T]:
-        for s in sos.sections:
+        for s in &sos.sections:
             require("every section has a0 = 1"):
                 s.a0 == 1.0
-        sections := sos.sections
+        sections := &sos.sections
         SosFilter {
             b0: [for s in sections => T::from_f64(s.b0)],
             b1: [for s in sections => T::from_f64(s.b1)],
@@ -245,14 +246,14 @@ impl[T < Real] SosFilter[T]:
 
     ## The state, shape `(sections, 2)` as SciPy's `zi`.
     pub fn state(&self) -> Array[T]:
-        Array::from_list(self.state, [self.b0.len(), 2])
+        Array::from_list(self.state.clone(), [self.b0.len(), 2])
 
     ## Sets the state, shape `(sections, 2)`: from `sosfilt_zi` scaled
     ## by the first sample, say.
     pub fn set_state[Zi < ArrayLike[T]](&mut self, zi: &Zi) -> void:
         zi := &zi.to_array()
         require("zi has shape (sections, 2)"):
-            zi.shape() == [self.b0.len(), 2]
+            zi.shape() == &[self.b0.len(), 2]
         self.state = zi.to_list()
 
     # The cascade over x[start..start + count], in place.
@@ -280,7 +281,7 @@ fn lfilter_lanes[T < Real](
     if flat.len() == n:
         return df2t(b, a, flat, zi)
     let mut y: List[T] = []
-    let mut states = *zi
+    let mut states = zi.clone()
     if n == 0:
         return (y, states)
     y.reserve(flat.len())
@@ -288,8 +289,7 @@ fn lfilter_lanes[T < Real](
     for lane in 0..flat.len() / n:
         lane_x := [for t in lane * n..lane * n + n => flat[t]]
         let (part, z) = df2t(b, a, &lane_x, &[for i in 0..k => states[lane * k + i]])
-        for v in part:
-            y.push(v)
+        y.extend(part)
         for i in 0..k:
             states[lane * k + i] = z[i]
     (y, states)
@@ -303,7 +303,7 @@ fn df2t[T < Real](b: &List[f64], a: &List[f64], x: &List[T], zi: &List[T]) -> (L
     a0 := a[0]
     bb := [for k in 0..n => T::from_f64(if k < b.len(): b[k] / a0 else: 0.0)]
     aa := [for k in 0..n => T::from_f64(if k < a.len(): a[k] / a0 else: 0.0)]
-    let mut z = *zi
+    let mut z = zi.clone()
     let mut y: List[T] = []
     y.reserve(x.len())
     for v in x:
@@ -337,7 +337,7 @@ fn lfilter_zi_list(b: &List[f64], a: &List[f64]) -> Result[Array[f64], LinalgErr
 fn sosfilt_zi_list(sos: &Sos) -> Result[List[f64], LinalgError]:
     let mut zi: List[f64] = []
     let scale = 1.0
-    for s in sos.sections:
+    for s in &sos.sections:
         part := lfilter_zi_list(&[s.b0, s.b1, s.b2], &[s.a0, s.a1, s.a2])?
         zi.push(scale * part[0])
         zi.push(scale * part[1])
@@ -395,7 +395,7 @@ fn reverse[T < Real](x: &List[T]) -> List[T]:
 # 2·x[0] − x[n..1], x, 2·x[−1] − x[−2..−(n+1)] (SciPy's `odd_ext`).
 fn odd_ext[T < Real](x: &List[T], n: usize) -> List[T]:
     if n == 0:
-        return *x
+        return x.clone()
     len := x.len()
     two := T::one() + T::one()
     let mut out: List[T] = []
@@ -403,7 +403,7 @@ fn odd_ext[T < Real](x: &List[T], n: usize) -> List[T]:
     for k in 0..n:
         out.push(two * x[0] - x[n - k])
     for v in x:
-        out.push(v)
+        out.push(*v)
     for k in 0..n:
         out.push(two * x[len - 1] - x[len - 2 - k])
     out

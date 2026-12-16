@@ -109,7 +109,7 @@ pub fn detrend[T < Real, X < ArrayLike[T]](
         x,
         axis,
         fn(lane: &List[T]) -> List[T]:
-            [for v in detrended(&[for v in lane => v.to_f64()], kind) => T::from_f64(v)]
+            [for v in detrended([for v in lane => v.to_f64()], kind) => T::from_f64(v)]
     )
 
 fn weigh[T < Real](lane: &List[Complex[T]], h: &List[T]) -> List[Complex[T]]:
@@ -140,7 +140,7 @@ fn welch_lane[T < Real](
     let mut total = [for _ in 0..bins => 0.0]
     for s in 0..count:
         start := s * step
-        piece := detrended(&[for k in 0..seg => x[start + k].to_f64()], detrend)
+        piece := detrended([for k in 0..seg => x[start + k].to_f64()], detrend)
         spectrum := rfft(&Array::vector([for k in 0..seg => piece[k] * w[k]])).to_list()
         for k in 0..bins:
             total[k] += spectrum[k].norm_sqr()
@@ -151,19 +151,19 @@ fn welch_lane[T < Real](
         psd[k] = psd[k] * 2.0
     psd
 
-fn detrended(x: &List[f64], kind: Detrend) -> List[f64]:
+fn detrended(x: List[f64], kind: Detrend) -> List[f64]:
     n := x.len()
     match kind:
-        .None => *x
+        .None => x
         .Constant =>
             let s = 0.0
-            for v in x:
-                s += v
+            for v in &x:
+                s += *v
             mean := s / f64(n)
-            [for v in x => v - mean]
+            [for v in &x => *v - mean]
         .Linear =>
             if n < 2:
-                return [for _ in x => 0.0]
+                return [for _ in 0..n => 0.0]
             # Fit a + b·t with t centered, so the normal equations split.
             tc := (f64(n) - 1.0) / 2.0
             let sy = 0.0

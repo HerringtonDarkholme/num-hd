@@ -54,7 +54,7 @@ fn symmetric(window: &Window, m: usize) -> List[f64]:
         .Nuttall => general_cosine(m, &[0.3635819, 0.4891775, 0.1365995, 0.0106411])
         .Flattop =>
             general_cosine(m, &[0.21557895, 0.41663158, 0.277263158, 0.083578947, 0.006947368])
-        .GeneralCosine(a) => general_cosine(m, &a)
+        .GeneralCosine(a) => general_cosine(m, a)
         .Cosine => [for i in 0..m => (f64::pi() / mf * (f64(i) + 0.5)).sin()]
         .Bartlett =>
             half := (mf - 1.0) / 2.0
@@ -67,12 +67,13 @@ fn symmetric(window: &Window, m: usize) -> List[f64]:
             let mut w: List[f64] = []
             for k in 1..count + 1:
                 w.push(if m % 2 == 0: (2.0 * f64(k) - 1.0) / mf else: 2.0 * f64(k) / (mf + 1.0))
-            let mut out = w
+            # The rising half, then it mirrored.
             let j = if m % 2 == 0: count else: count - 1
             while j > 0:
                 j -= 1
-                out.push(w[j])
-            out
+                v := w[j]
+                w.push(v)
+            w
         .Kaiser(beta) =>
             alpha := (mf - 1.0) / 2.0
             [for i in 0..m => i0(

@@ -77,10 +77,11 @@ it_prop_with("SosFilter in blocks equals sosfilt in one call", gen=design, cases
     let (order, b, k, blocks, seed) = input
     sos := iirfilter(order, b, k, .Some(1000.0)).to_sos()
     let total = 0
-    for n in blocks:
-        total += n
-    x := noise_list(total, seed)
-    whole := sosfilt(&sos, &Array::vector(x)).to_list()
+    for n in &blocks:
+        total += *n
+    signal := Array::vector(noise_list(total, seed))
+    x := signal.as_list()
+    whole := sosfilt(&sos, &signal).to_list()
     let mut f = SosFilter::new(&sos)
     let mut start = 0
     for n in blocks:
@@ -135,9 +136,9 @@ it_prop_with("a long signal and a short kernel: overlap-add equals the direct su
     let (n, m, seed) = input
     a := noise(n, seed)
     b := noise(m, seed + 1)
-    for (x, y) in [(a, b), (b, a)]:
-        d := convolve(&x, &y, Mode.Full, .Direct).to_list()
-        f := convolve(&x, &y, Mode.Full, .Fft).to_list()
+    for (x, y) in [(&a, &b), (&b, &a)]:
+        d := convolve(x, y, Mode.Full, .Direct).to_list()
+        f := convolve(x, y, Mode.Full, .Fft).to_list()
         assert_equal(d.len(), f.len())
         for i in 0..d.len():
             assert((d[i] - f[i]).abs() <= 1.0e-13 * f64(n + m), reason="n = $n, m = $m, at $i")
@@ -268,11 +269,11 @@ it_prop_with("lfilter and sosfilt along either axis equal each lane alone, bit f
         s := sosfilt(&sos, &x, .Some(axis))
         assert_equal(y.shape(), shape)
         # States: one per lane, from the noise, along the same axis.
-        let mut zshape = shape
+        let mut zshape = shape.clone()
         zshape[axis] = k
         zi := Array::from_list(noise_list(rows * cols / shape[axis] * k, seed + 7), zshape)
         let (yz, zf) = lfilter_with(&ba.b, &ba.a, &x, &zi, .Some(axis))
-        let mut sshape = shape
+        let mut sshape = shape.clone()
         sshape[axis] = 2
         szi := Array::from_list(
             noise_list(sos.sections.len() * lanes * 2, seed + 9),
@@ -315,7 +316,8 @@ it_prop_with("a transposed input gives its contiguous copy's numbers", gen=grid,
         # A column of a matrix is a strided one-axis view.
         column := Array::from_list(noise_list(rows * cols, seed), [rows, cols]).index_axis(1, 0)
         let mut f = SosFilter::new(&sos)
-        let mut streamed = column
+        # `clone` shares the buffer; `process` copies it on its first write.
+        let mut streamed = column.clone()
         f.process(&mut streamed)
         assert_equal(streamed.to_list(), sosfilt(&sos, &column.to_standard()).to_list())
 )

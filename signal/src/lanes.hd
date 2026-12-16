@@ -27,14 +27,16 @@ pub fn resolve_axis[X](x: &Array[X], axis: usize?) -> usize:
 pub fn last_order(rank: usize, along: usize) -> List[usize]:
     [[for k in 0..rank if k != along => k]..., along]
 
-## The elements of `x` with its axes in `order`, row-major. With the
-## lane axis last in `order`, that is lane after lane.
-pub fn gather[X](x: &Array[X], order: &List[usize]) -> List[X]:
-    x.permute_axes(order).to_list()
+## The elements of `x` with its axes in `order`, row-major, as a
+## standard-layout array: read them with `as_list()`, or take them with
+## `into_list()` to write. With the lane axis last in `order`, that is
+## lane after lane. Shares `x`'s buffer when it already lies that way.
+pub fn gather[X < Copy](x: &Array[X], order: &List[usize]) -> Array[X]:
+    x.permute_axes(order).to_standard()
 
 ## `flat`, read as an array of shape `moved` whose axes are the original
 ## axes in `order`, with the axes put back.
-pub fn scatter[X](flat: List[X], moved: List[usize], order: &List[usize]) -> Array[X]:
+pub fn scatter[X < Copy](flat: List[X], moved: List[usize], order: &List[usize]) -> Array[X]:
     rank := order.len()
     let mut back = [for _ in 0..rank => 0usize]
     for k in 0..rank:
@@ -43,17 +45,18 @@ pub fn scatter[X](flat: List[X], moved: List[usize], order: &List[usize]) -> Arr
 
 ## `shape` with its axes in `order`.
 pub fn permuted(shape: &List[usize], order: &List[usize]) -> List[usize]:
-    [for k in order => shape[k]]
+    [for k in order => shape[*k]]
 
 ## `kernel` on each lane of `x` along `axis` (the last for `.None`); its
 ## results, all of one length, make that axis of the result. A one-axis
 ## array goes to the kernel as its own buffer, without a copy.
-pub fn along[T, U, F < ?Copy & FnMut(&List[T]) -> List[U]](
+pub fn along[T < Copy, U < Copy, F < FnMut(&List[T]) -> List[U]](
     x: &Array[T],
     axis: usize?,
     mut kernel: F,
 ) -> Array[U]:
     at := resolve_axis(x, axis)
     if x.ndim() == 1:
-        return Array::vector(kernel(&x.to_list()))
+        standard := x.to_standard()
+        return Array::vector(kernel(standard.as_list()))
     x.map_lanes(at, kernel)
