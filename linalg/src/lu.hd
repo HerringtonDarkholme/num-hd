@@ -32,8 +32,8 @@ impl[T < Real] Lu[T]:
         )
 
     ## Row `i` of `P·A` is row `order()[i]` of `A`.
-    pub fn order(&self) -> List[usize]:
-        self.order
+    pub fn order(&self) -> &List[usize]:
+        &self.order
 
     ## `P` as SciPy's `lu` returns it, with `A = P·L·U`.
     pub fn p(&self) -> Array[T]:
@@ -75,7 +75,7 @@ impl[T < Real] Lu[T]:
         let mut out: List[List[T]] = []
         for column in columns_of(b, self.n):
             out.push(self.solve_list(&column)?)
-        .Ok(from_columns(&out, b.shape()))
+        .Ok(from_columns(out, b.shape()))
 
     fn solve_list(&self, b: &List[T]) -> Result[List[T], LinalgError]:
         n := self.n
@@ -162,9 +162,9 @@ pub fn inv[T < Real, A < ArrayLike[T]](a: &A) -> Result[Array[T], LinalgError]:
 ## The lower-triangular `L` with `A = L·Lᵀ`, for symmetric positive
 ## definite `A`. Reads the lower triangle only, as LAPACK's `potrf`.
 pub fn cholesky[T < Real, A < ArrayLike[T]](a: &A) -> Result[Array[T], LinalgError]:
-    a := &a.to_array()
+    a := &a.to_array().to_standard()
     n := square(a)
-    src := a.to_list()
+    src := a.as_list()
     let mut l = [for _ in 0..n * n => T::zero()]
     for j in 0..n:
         let d = src[j * n + j]

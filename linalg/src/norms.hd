@@ -8,9 +8,9 @@ use pkg.svd.svdvals
 
 ## The Frobenius norm, √(Σ aᵢⱼ²), scaled so the squares don't overflow.
 pub fn norm_fro[T < Real, A < ArrayLike[T]](a: &A) -> T:
-    a := &a.to_array()
+    a := &a.to_array().to_standard()
     _ := shape2(a)
-    data := a.to_list()
+    data := a.as_list()
     let big = T::zero()
     for v in data:
         if v.abs() > big:
@@ -25,9 +25,9 @@ pub fn norm_fro[T < Real, A < ArrayLike[T]](a: &A) -> T:
 
 ## The largest column sum of absolute values (NumPy's `norm(a, 1)`).
 pub fn norm_1[T < Real, A < ArrayLike[T]](a: &A) -> T:
-    a := &a.to_array()
+    a := &a.to_array().to_standard()
     let (m, n) = shape2(a)
-    data := a.to_list()
+    data := a.as_list()
     let best = T::zero()
     for j in 0..n:
         let s = T::zero()
@@ -39,9 +39,9 @@ pub fn norm_1[T < Real, A < ArrayLike[T]](a: &A) -> T:
 
 ## The largest row sum of absolute values (NumPy's `norm(a, inf)`).
 pub fn norm_inf[T < Real, A < ArrayLike[T]](a: &A) -> T:
-    a := &a.to_array()
+    a := &a.to_array().to_standard()
     let (m, n) = shape2(a)
-    data := a.to_list()
+    data := a.as_list()
     let best = T::zero()
     for i in 0..m:
         let s = T::zero()
@@ -54,13 +54,13 @@ pub fn norm_inf[T < Real, A < ArrayLike[T]](a: &A) -> T:
 ## The spectral norm: the largest singular value (NumPy's `norm(a, 2)`).
 pub fn norm_2[T < Real, A < ArrayLike[T]](a: &A) -> Result[T, LinalgError]:
     a := &a.to_array()
-    s := svdvals(a)?.to_list()
+    s := svdvals(a)?.into_list()
     .Ok(if s.len() == 0: T::zero() else: s[0])
 
 ## The 2-norm condition number σ_max / σ_min; ∞ for a singular matrix.
 pub fn cond[T < Real, A < ArrayLike[T]](a: &A) -> Result[T, LinalgError]:
     a := &a.to_array()
-    s := svdvals(a)?.to_list()
+    s := svdvals(a)?.into_list()
     if s.len() == 0:
         return .Ok(T::zero())
     low := s[s.len() - 1]
@@ -72,13 +72,13 @@ pub fn cond[T < Real, A < ArrayLike[T]](a: &A) -> Result[T, LinalgError]:
 pub fn matrix_power[T < Real, A < ArrayLike[T]](a: &A, k: i64) -> Result[Array[T], LinalgError]:
     a := &a.to_array()
     n := square(a)
-    let base: Array[T] = if k < 0: inv(a)? else: *a
+    let base: Array[T] = if k < 0: inv(a)? else: a.clone()
     let e = if k < 0: -k else: k
     let result = eye::[T](n)
     let first = true
     while e > 0:
         if e % 2 == 1:
-            result = if first: base else: matmul(&result, &base)
+            result = if first: base.clone() else: matmul(&result, &base)
             first = false
         e = e / 2
         if e > 0:

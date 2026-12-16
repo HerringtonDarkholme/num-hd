@@ -23,10 +23,10 @@ pub struct Svd[T < Real]:
 ## bidiagonalization for large matrices, and accurate to high relative
 ## precision even for the small singular values.
 pub fn svd[T < Real, A < ArrayLike[T]](a: &A) -> Result[Svd[T], LinalgError]:
-    a := &a.to_array()
+    a := &a.to_array().to_standard()
     let (m, n) = shape2(a)
     k := if m < n: m else: n
-    d := svd_list(m, n, &a.to_list())?
+    d := svd_list(m, n, a.as_list())?
     .Ok(
         Svd {
             u: Array::from_list(d.u, [m, k]),
@@ -126,9 +126,9 @@ fn svd_list[T < Real](m: usize, n: usize, a: &List[T]) -> Result[SvdList[T], Lin
 ## The singular values alone, descending (NumPy's `svd(compute_uv=False)`
 ## and `svdvals`).
 pub fn svdvals[T < Real, A < ArrayLike[T]](a: &A) -> Result[Array[T], LinalgError]:
-    a := &a.to_array()
+    a := &a.to_array().to_standard()
     let (m, n) = shape2(a)
-    .Ok(Array::vector(svd_list(m, n, &a.to_list())?.s))
+    .Ok(Array::vector(svd_list(m, n, a.as_list())?.s))
 
 ## The default cutoff below which a singular value counts as zero:
 ## NumPy's `max(m, n)·ε·σ_max`.
@@ -141,12 +141,12 @@ pub fn default_tolerance[T < Real](rows: usize, cols: usize, s: &List[T]) -> T:
 ## The number of singular values above `default_tolerance` (NumPy's
 ## `matrix_rank`).
 pub fn matrix_rank[T < Real, A < ArrayLike[T]](a: &A) -> Result[usize, LinalgError]:
-    a := &a.to_array()
+    a := &a.to_array().to_standard()
     let (m, n) = shape2(a)
-    s := svd_list(m, n, &a.to_list())?.s
+    s := svd_list(m, n, a.as_list())?.s
     tol := default_tolerance(m, n, &s)
     let rank = 0
-    for v in s:
+    for v in &s:
         if v > tol:
             rank += 1
     .Ok(rank)
@@ -156,9 +156,9 @@ pub fn matrix_rank[T < Real, A < ArrayLike[T]](a: &A) -> Result[usize, LinalgErr
 ## NumPy's bare default cuts at 1e-15·σ_max instead, which is below f32's
 ## ε; the two differ only for singular values between the cutoffs.
 pub fn pinv[T < Real, A < ArrayLike[T]](a: &A) -> Result[Array[T], LinalgError]:
-    a := &a.to_array()
+    a := &a.to_array().to_standard()
     let (m, n) = shape2(a)
-    d := svd_list(m, n, &a.to_list())?
+    d := svd_list(m, n, a.as_list())?
     k := d.s.len()
     tol := default_tolerance(m, n, &d.s)
     let mut out = [for _ in 0..n * m => T::zero()]
@@ -190,14 +190,14 @@ pub fn lstsq[T < Real, A < ArrayLike[T], B < ArrayLike[T]](
     a: &A,
     b: &B,
 ) -> Result[Lstsq[T], LinalgError]:
-    a := &a.to_array()
-    b := &b.to_array()
+    a := &a.to_array().to_standard()
+    b := &b.to_array().to_standard()
     let (m, n) = shape2(a)
     require("b has one axis, with one entry per row of A"):
         b.ndim() == 1 && b.len() == m
-    data := a.to_list()
-    rhs := b.to_list()
-    d := svd_list(m, n, &data)?
+    data := a.as_list()
+    rhs := b.as_list()
+    d := svd_list(m, n, data)?
     k := d.s.len()
     tol := default_tolerance(m, n, &d.s)
     let mut x = [for _ in 0..n => T::zero()]

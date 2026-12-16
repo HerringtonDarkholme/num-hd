@@ -65,10 +65,10 @@ fn matrix(j: Json) -> Array[f64]:
     rows := [for r in list(j) => floats(r)]
     cols := if rows.len() == 0: 0 else: rows[0].len()
     let mut data: List[f64] = []
-    for r in rows:
+    for r in &rows:
         assert(r.len() == cols, reason="a fixture matrix has rows of one length")
         for v in r:
-            data.push(v)
+            data.push(*v)
     Array::from_list(data, [rows.len(), cols])
 
 # The square matrix with `values` on its diagonal.
@@ -186,7 +186,7 @@ it("eigvals of general matrices"):
         )]
         assert(got.len() == want.len())
         # Match each of NumPy's to the nearest unused one of ours.
-        let mut used = [for _ in got => false]
+        let mut used = [for _ in &got => false]
         for w in want:
             let best = 0
             let gap = 1.0 / 0.0

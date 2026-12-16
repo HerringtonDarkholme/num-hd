@@ -41,7 +41,7 @@ pub fn square[T](a: &Array[T]) -> usize:
     m
 
 # The `rows × cols` row-major `data`, transposed: `cols × rows`.
-pub fn transpose_list[T](data: &List[T], rows: usize, cols: usize) -> List[T]:
+pub fn transpose_list[T < Copy](data: &List[T], rows: usize, cols: usize) -> List[T]:
     let mut out: List[T] = []
     out.reserve(data.len())
     for j in 0..cols:
@@ -51,23 +51,25 @@ pub fn transpose_list[T](data: &List[T], rows: usize, cols: usize) -> List[T]:
 
 # The columns of a right-hand side of one axis (one column) or two, with
 # `n` rows each.
-pub fn columns_of[T](b: &Array[T], n: usize) -> List[List[T]]:
+pub fn columns_of[T < Copy](b: &Array[T], n: usize) -> List[List[T]]:
     require("b has one or two axes"):
         b.ndim() == 1 || b.ndim() == 2
     d := b.shape()
     require("b has one row per row of A"):
         d[0] == n
-    data := b.to_list()
     if d.len() == 1:
-        return [data]
+        return [b.to_list()]
     k := d[1]
+    s := b.to_standard()
+    data := s.as_list()
     [for j in 0..k => [for i in 0..n => data[i * k + j]]]
 
 # The array of `b`'s shape whose columns are `columns`, as `columns_of`
 # read them.
-pub fn from_columns[T](columns: &List[List[T]], shape: List[usize]) -> Array[T]:
+pub fn from_columns[T < Copy](columns: List[List[T]], shape: &List[usize]) -> Array[T]:
     if shape.len() == 1:
-        return Array::from_list(columns[0], shape)
+        let mut columns = columns
+        return Array::from_list(columns.swap_remove(0), shape.clone())
     n := shape[0]
     k := shape[1]
     let mut out: List[T] = []
@@ -75,4 +77,4 @@ pub fn from_columns[T](columns: &List[List[T]], shape: List[usize]) -> Array[T]:
     for i in 0..n:
         for j in 0..k:
             out.push(columns[j][i])
-    Array::from_list(out, shape)
+    Array::from_list(out, shape.clone())

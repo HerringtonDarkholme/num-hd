@@ -20,13 +20,13 @@ pub struct Eigh[T < Real]:
 ## The eigen-decomposition of a symmetric matrix (NumPy's `eigh`). Reads
 ## the lower triangle only.
 pub fn eigh[T < Real, A < ArrayLike[T]](a: &A) -> Result[Eigh[T], LinalgError]:
-    a := &a.to_array()
+    a := &a.to_array().to_standard()
     n := square(a)
     if n == 0:
         return .Ok(
             Eigh { values: Array::from_list([], [0]), vectors: Array::from_list([], [0, 0]) },
         )
-    src := a.to_list()
+    src := a.as_list()
     let mut v = [for idx in 0..n * n => if idx / n >= idx % n:
         src[idx]
     else:

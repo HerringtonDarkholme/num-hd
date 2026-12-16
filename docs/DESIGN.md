@@ -426,9 +426,10 @@ norm_fro, norm_1, norm_inf, norm_2, cond, matrix_power, epsilon
   one axis or two (one system per column), as NumPy's `solve` does.
   Products, the identity and the trace are `ndarray`'s `matmul`, `eye`
   and `trace`; linalg has no matrix type of its own.
-- **Any layout.** Each function reads its input once with `to_list()`
-  (free for a standard-layout array) and runs a private row-major list
-  kernel, so a transposed or sliced view gives the same bits as its
+- **Any layout.** Each function reads its input once as
+  `to_standard()` and borrows its `as_list()` (free for a
+  standard-layout array), or copies it with `to_list()` when the kernel
+  works in place, and runs a private row-major list kernel, so a transposed or sliced view gives the same bits as its
   contiguous copy. A property test checks every function on
   `a.transpose()` against `a.transpose().to_standard()`.
 - **Same answers as NumPy and SciPy where they are unique.** LU pivots

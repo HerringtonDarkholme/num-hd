@@ -76,12 +76,12 @@ pub fn solve_triangular[T < Real, Tri < ArrayLike[T], B < ArrayLike[T]](
     b: &B,
     lower: bool,
 ) -> Array[T]:
-    t := &t.to_array()
+    t := &t.to_array().to_standard()
     b := &b.to_array()
     n := square(t)
-    data := t.to_list()
-    columns := [for c in columns_of(b, n) => triangular_list(&data, n, c, lower)]
-    from_columns(&columns, b.shape())
+    data := t.as_list()
+    columns := [for c in columns_of(b, n) => triangular_list(data, n, c, lower)]
+    from_columns(columns, b.shape())
 
 fn triangular_list[T < Real](data: &List[T], n: usize, b: List[T], lower: bool) -> List[T]:
     let mut x = b

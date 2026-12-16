@@ -122,7 +122,7 @@ fn decompositions[T < Real](rows: usize, cols: usize, rank: usize, seed: u64) ->
         reason="P·L·U = A, $what",
     )
 
-    sym := a + a.transpose()
+    sym := a.clone() + a.transpose()
     e := eigh(&sym).unwrap()
     assert(
         error(&matmul(&sym, &e.vectors), &matmul(&e.vectors, &diag(&e.values)), n, norm_fro(&sym))
@@ -191,7 +191,7 @@ fn same_array[T < Real](
     y: &Result[Array[T], LinalgError],
 ) -> bool:
     match (x, y):
-        (.Ok(p), .Ok(q)) => same_values(&p, &q)
+        (.Ok(p), .Ok(q)) => same_values(p, q)
         (.Err(p), .Err(q)) => p == q
         _ => false
 
