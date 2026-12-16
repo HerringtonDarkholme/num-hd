@@ -146,7 +146,7 @@ pub fn read_csv(
     for k in 0..width:
         at := [for r in 0..rows => (r + first) * width + k]
         columns.push(
-            infer(names[k], [for p in at => all.text[p]], [for p in at => !all.missing[p]]),
+            infer(names[k], [for p in &at => all.text[*p]], [for p in &at => !all.missing[*p]]),
         )
     .Ok(DataFrame::new(columns))
 
@@ -273,7 +273,7 @@ pub fn write_csv(df: &DataFrame, separator: char = ',') -> string:
             out.push(sep)
         out.push(quote(columns[k].name(), sep))
     out.push_char('\n')
-    texts := [for c in columns => column_text(&c, sep)]
+    texts := [for c in columns => column_text(c, sep)]
     for i in 0..df.height():
         for k in 0..texts.len():
             if k > 0:

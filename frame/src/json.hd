@@ -98,7 +98,7 @@ pub fn read_json(text: string) -> Result[DataFrame, JsonReadError]:
         .Ok(_) => return .Err(JsonReadError.NotRows)
         .Err(e) => return .Err(JsonReadError.Syntax("${debug(e)}"))
     let mut names: List[string] = []
-    for r in rows:
+    for r in &rows:
         match r:
             .Object(fields) =>
                 for k in fields.keys():
@@ -107,7 +107,7 @@ pub fn read_json(text: string) -> Result[DataFrame, JsonReadError]:
             _ => return .Err(JsonReadError.NotRows)
     let mut columns: List[Series] = []
     for name in names:
-        cells := [for r in rows => r.get(name).unwrap_or(Json.Null)]
+        cells := [for r in &rows => r.get(name).unwrap_or(Json.Null)]
         match column_of(name, &cells):
             .Some(s) => columns.push(s)
             .None => return .Err(JsonReadError.MixedTypes(name))

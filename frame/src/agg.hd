@@ -157,7 +157,7 @@ pub fn mean_range[T < Numeric](c: &Column[T], start: usize, end: usize) -> f64?:
     n := count_range(c, start, end)
     if n == 0:
         return .None
-    .Some(T::to_f64(T::sum_range(&c.values(), &c.validity(), start, end)) / f64(n))
+    .Some(T::to_f64(T::sum_range(c.values(), c.validity(), start, end)) / f64(n))
 
 pub fn var_range[T < Numeric](c: &Column[T], start: usize, end: usize, ddof: usize) -> f64?:
     n := count_range(c, start, end)
@@ -196,10 +196,10 @@ fn n_unique_range[T < Element](c: &Column[T], start: usize, end: usize) -> usize
 ## `starts[g]..starts[g + 1]`.
 pub fn aggregate(col: &Series, op: AggOp, starts: &List[usize]) -> Data:
     match col.data():
-        .Int(c) => aggregate_numeric(&c, op, starts)
-        .Float(c) => aggregate_numeric(&c, op, starts)
-        .Str(c) => aggregate_any(&c, op, starts, col.name())
-        .Bool(c) => aggregate_any(&c, op, starts, col.name())
+        .Int(c) => aggregate_numeric(c, op, starts)
+        .Float(c) => aggregate_numeric(c, op, starts)
+        .Str(c) => aggregate_any(c, op, starts, col.name())
+        .Bool(c) => aggregate_any(c, op, starts, col.name())
 
 fn aggregate_numeric[T < Numeric](c: &Column[T], op: AggOp, starts: &List[usize]) -> Data:
     g := starts.len() - 1
@@ -209,7 +209,7 @@ fn aggregate_numeric[T < Numeric](c: &Column[T], op: AggOp, starts: &List[usize]
         .Sum =>
             T::wrap(
                 Column::new(
-                    [for k in 0..g => T::sum_range(&values, &valid, starts[k], starts[k + 1])],
+                    [for k in 0..g => T::sum_range(values, valid, starts[k], starts[k + 1])],
                 ),
             )
         .Mean =>

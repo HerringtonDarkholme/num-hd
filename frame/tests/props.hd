@@ -45,12 +45,12 @@ fn rows(c: &mut Choices) -> (List[i64?], List[f64?], List[string?]):
     (keys, values, words)
 
 fn frame(input: &(List[i64?], List[f64?], List[string?])) -> DataFrame:
-    let (keys, values, words) = *input
+    # The frame owns its columns; the property keeps the input to check.
     DataFrame::new(
         [
-            Series::new("k", Column::from_options(keys)),
-            Series::new("v", Column::from_options(values)),
-            Series::new("s", Column::from_options(words)),
+            Series::new("k", Column::from_options(input._0.clone())),
+            Series::new("v", Column::from_options(input._1.clone())),
+            Series::new("s", Column::from_options(input._2.clone())),
         ],
     )
 
@@ -115,11 +115,11 @@ it_prop_with("inner and left joins equal a nested loop", gen=two_frames, cases=3
             got := left.join(&right, ["k"], how, nulls_equal)
             expected := DataFrame::new(
                 [
-                    left.column("k").gather(&[for p in want => p._0]),
-                    left.column("v").gather(&[for p in want => p._0]),
-                    left.column("s").gather(&[for p in want => p._0]),
-                    right.column("v").gather(&[for p in want => p._1]).rename("v_right"),
-                    right.column("s").gather(&[for p in want => p._1]).rename("s_right"),
+                    left.column("k").gather(&[for p in &want => p._0]),
+                    left.column("v").gather(&[for p in &want => p._0]),
+                    left.column("s").gather(&[for p in &want => p._0]),
+                    right.column("v").gather(&[for p in &want => p._1]).rename("v_right"),
+                    right.column("s").gather(&[for p in &want => p._1]).rename("s_right"),
                 ],
             )
             assert(got.equals(&expected), reason="${debug(how)} join, nulls_equal=$nulls_equal")
@@ -132,9 +132,9 @@ it_prop_with("group counts and sums equal per-key loops; unique keeps first rows
     groups := df.group_by(["k"]).agg([Agg::len(), Agg::count("v").alias("n"), Agg::sum("v")])
     keys := groups.get::[i64]("k")
     let mut first_seen: List[i64?] = []
-    for k in input._0:
-        if !first_seen.contains(&k):
-            first_seen.push(k)
+    for k in &input._0:
+        if !first_seen.contains(k):
+            first_seen.push(*k)
     assert(keys.to_options() == first_seen, reason="groups not in first-appearance order")
     for g in 0..keys.len():
         let rows = 0

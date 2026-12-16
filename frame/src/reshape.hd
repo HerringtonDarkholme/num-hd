@@ -26,7 +26,8 @@ pub fn pivot_frame(
     let mut slot = [for _ in 0..nrows * ncols => -1]
     for r in first_rows(&cells, ncells):
         slot[usize(rows[r]) * ncols + usize(cols[r])] = cells[r]
-    let mut columns = [for name in index => df.column(name).take(&first_rows(&rows, nrows))]
+    firsts := first_rows(&rows, nrows)
+    let mut columns = [for name in index => df.column(*name).take(&firsts)]
     names := df.column(on)
     zero := fills_zero(op)
     for r in first_rows(&cols, ncols):
@@ -49,37 +50,38 @@ fn fills_zero(op: AggOp) -> bool:
 ## every column not in `index`. The `on` columns must share a dtype,
 ## except that integers mix with floats as floats.
 pub fn unpivot_frame(df: &DataFrame, index: &List[string], on: &List[string]) -> DataFrame:
-    stacked := if on.is_empty(): [for n in df.names() if !index.contains(&n) => n] else: *on
+    stacked := if on.is_empty(): [for n in df.names() if !index.contains(&n) => n] else: on.clone()
     require("unpivot needs at least one column to stack"):
         !stacked.is_empty()
-    let mut parts = [for n in stacked => df.column(n)]
-    if any_float(&parts):
-        parts = [for p in parts => p.to_float()]
-    for p in parts:
+    # Integers become floats when any part is float; `to_float` shares an
+    # unchanged column's buffers.
+    floats := any_float(df, &stacked)
+    parts := [for n in &stacked => if floats: df.column(*n).to_float() else: df.column(*n).clone()]
+    for p in &parts:
         require(
             "`${p.name()}` is ${p.dtype().name()} and `${parts[0].name()}` is ${parts[0].dtype().name()}",
         ):
             same_dtype(p.dtype(), parts[0].dtype())
     h := df.height()
     let mut rows: List[usize] = []
-    for _ in stacked:
+    for _ in &stacked:
         for i in 0..h:
             rows.push(i)
-    let mut columns = [for n in index => df.column(n).take(&rows)]
+    let mut columns = [for n in index => df.column(*n).take(&rows)]
     let mut variable: List[string] = []
-    for n in stacked:
+    for n in &stacked:
         for _ in 0..h:
-            variable.push(n)
+            variable.push(*n)
     columns.push(Series::new("variable", Column::new(variable)))
-    let mut value = parts[0]
+    let mut value = parts[0].clone()
     for k in 1..parts.len():
         value = value.append(&parts[k])
     columns.push(value.rename("value"))
     DataFrame::new(columns)
 
-fn any_float(parts: &List[Series]) -> bool:
-    for p in parts:
-        match p.dtype():
+fn any_float(df: &DataFrame, names: &List[string]) -> bool:
+    for n in names:
+        match df.column(*n).dtype():
             .Float => return true
             _ => ()
     false

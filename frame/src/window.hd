@@ -23,7 +23,7 @@ pub fn rolling_sum[T < Numeric](c: &Column[T], window: usize, min_samples: usize
     valid := c.validity()
     Column::from_options(
         [for i in 0..c.len() => if count_range(c, starts[i], i + 1) >= need:
-            .Some(T::sum_range(&values, &valid, starts[i], i + 1))
+            .Some(T::sum_range(values, valid, starts[i], i + 1))
         else:
             .None]
     )
@@ -81,7 +81,7 @@ pub fn cum_sum[T < Numeric](c: &Column[T]) -> Column[T]:
         if c.is_valid(i):
             total = T::add(total, c.raw(i))
         out.push(total)
-    Column::with_validity(out, c.validity())
+    Column::with_validity(out, c.validity().clone())
 
 ## The running minimum (`largest` false) or maximum; missing rows stay
 ## missing, and NaN is passed over once a number has been seen.
@@ -101,7 +101,7 @@ pub fn cum_extreme[T < Element](c: &Column[T], largest: bool) -> Column[T]:
                         if (largest && o == Ordering.Greater) || (!largest && o == Ordering.Less):
                             best = .Some(v)
         out.push(best.unwrap_or(T::filler()))
-    Column::with_validity(out, c.validity())
+    Column::with_validity(out, c.validity().clone())
 
 ## `x[i] − x[i − n]`, missing where either is or for the first n rows.
 pub fn diff[T < Numeric](c: &Column[T], n: usize) -> Column[T]:

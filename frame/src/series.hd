@@ -3,6 +3,7 @@
 
 use pkg.column.{Column}
 use std.contract.require
+use std.sync.Arc
 
 ## A column's element type.
 @derive(Eq, Debug)
@@ -33,7 +34,7 @@ pub enum Data:
     Bool(col: Column[bool])
 
 ## An element type a column can hold: `i64`, `f64`, `string` or `bool`.
-pub trait Element:
+pub trait Element < Copy:
     ## The value stored under a missing one.
     fn filler() -> Self
     ## A total order: NaN above every number, −0 equal to 0.
@@ -41,6 +42,7 @@ pub trait Element:
     fn is_nan(v: Self) -> bool
     fn dtype() -> Dtype
     fn wrap(col: Column[Self]) -> Data
+    ## The column, sharing its buffers, when `data` holds this type.
     fn unwrap(data: &Data) -> Column[Self]?
     ## The value as CSV and pivot column names write it.
     fn text(v: Self) -> string
@@ -48,8 +50,8 @@ pub trait Element:
     ## code, and the number of codes.
     fn codes(col: &Column[Self]) -> (List[i64], usize)
     ## Integers in the order of `compare` (equal values equal), or `None`
-    ## when the type has none (text).
-    fn sort_keys(col: &Column[Self]) -> List[i64]?
+    ## when the type has none (text). An `i64` column shares its values.
+    fn sort_keys(col: &Column[Self]) -> Arc[List[i64]]?
 
 ## An element type with arithmetic: `i64` or `f64`.
 pub trait Numeric < Element:
@@ -63,7 +65,7 @@ pub trait Numeric < Element:
 fn order[T < PartialOrd](a: T, b: T) -> Ordering:
     if a < b: Ordering.Less else if b < a: Ordering.Greater else: Ordering.Equal
 
-fn first_codes[K < Eq & Hash](keys: List[K], col_valid: &List[bool]) -> (List[i64], usize):
+fn first_codes[K < Copy & Eq & Hash](keys: &List[K], col_valid: &List[bool]) -> (List[i64], usize):
     let mut seen: Map[K, i64] = Map::with_capacity(16)
     let mut codes: List[i64] = List::with_capacity(keys.len())
     let null_code: i64 = -1
@@ -75,7 +77,7 @@ fn first_codes[K < Eq & Hash](keys: List[K], col_valid: &List[bool]) -> (List[i6
                 next += 1
             codes.push(null_code)
             continue
-        match seen.get(keys[i]):
+        match seen.get(&keys[i]).copied():
             .Some(c) => codes.push(c)
             .None =>
                 _ := seen.insert(keys[i], next)
@@ -96,14 +98,14 @@ impl Element for i64:
         Data.Int(col)
     fn unwrap(data: &Data) -> Column[i64]?:
         match data:
-            .Int(c) => .Some(c)
+            .Int(c) => .Some(c.clone())
             _ => .None
     fn text(v: i64) -> string:
         "$v"
     fn codes(col: &Column[i64]) -> (List[i64], usize):
-        first_codes(col.values(), &col.validity())
-    fn sort_keys(col: &Column[i64]) -> List[i64]?:
-        .Some(col.values())
+        first_codes(col.values(), col.validity())
+    fn sort_keys(col: &Column[i64]) -> Arc[List[i64]]?:
+        .Some(col.shared_values())
 
 impl Numeric for i64:
     fn to_f64(v: i64) -> f64:
@@ -136,14 +138,14 @@ impl Element for f64:
         Data.Float(col)
     fn unwrap(data: &Data) -> Column[f64]?:
         match data:
-            .Float(c) => .Some(c)
+            .Float(c) => .Some(c.clone())
             _ => .None
     fn text(v: f64) -> string:
         format_float(v)
     fn codes(col: &Column[f64]) -> (List[i64], usize):
-        first_codes([for v in col.values() => canonical_bits(v)], &col.validity())
-    fn sort_keys(col: &Column[f64]) -> List[i64]?:
-        .Some([for v in col.values() => ordered_bits(v)])
+        first_codes(&[for v in col.values() => canonical_bits(*v)], col.validity())
+    fn sort_keys(col: &Column[f64]) -> Arc[List[i64]]?:
+        .Some(Arc::new([for v in col.values() => ordered_bits(*v)]))
 
 impl Numeric for f64:
     fn to_f64(v: f64) -> f64:
@@ -168,13 +170,13 @@ impl Element for string:
         Data.Str(col)
     fn unwrap(data: &Data) -> Column[string]?:
         match data:
-            .Str(c) => .Some(c)
+            .Str(c) => .Some(c.clone())
             _ => .None
     fn text(v: string) -> string:
         v
     fn codes(col: &Column[string]) -> (List[i64], usize):
-        first_codes(col.values(), &col.validity())
-    fn sort_keys(col: &Column[string]) -> List[i64]?:
+        first_codes(col.values(), col.validity())
+    fn sort_keys(col: &Column[string]) -> Arc[List[i64]]?:
         .None
 
 impl Element for bool:
@@ -190,14 +192,14 @@ impl Element for bool:
         Data.Bool(col)
     fn unwrap(data: &Data) -> Column[bool]?:
         match data:
-            .Bool(c) => .Some(c)
+            .Bool(c) => .Some(c.clone())
             _ => .None
     fn text(v: bool) -> string:
         if v: "true" else: "false"
     fn codes(col: &Column[bool]) -> (List[i64], usize):
-        first_codes([for v in col.values() => bit(v)], &col.validity())
-    fn sort_keys(col: &Column[bool]) -> List[i64]?:
-        .Some([for v in col.values() => i64(bit(v))])
+        first_codes(&[for v in col.values() => bit(*v)], col.validity())
+    fn sort_keys(col: &Column[bool]) -> Arc[List[i64]]?:
+        .Some(Arc::new([for v in col.values() => i64(bit(*v))]))
 
 ## The bits of `x` with −0 as 0 and every NaN as one NaN.
 fn canonical_bits(x: f64) -> u64:
@@ -298,36 +300,36 @@ impl Series:
     pub fn name(&self) -> string:
         self.name
 
-    pub fn data(&self) -> Data:
-        self.data
+    pub fn data(&self) -> &Data:
+        &self.data
 
     ## The same column under another name.
     pub fn rename(&self, name: string) -> Series:
-        Series { name, data: self.data }
+        Series { name, data: self.data.clone() }
 
     pub fn dtype(&self) -> Dtype:
-        match self.data:
+        match &self.data:
             .Int(_) => Dtype.Int
             .Float(_) => Dtype.Float
             .Str(_) => Dtype.Str
             .Bool(_) => Dtype.Bool
 
     pub fn len(&self) -> usize:
-        match self.data:
+        match &self.data:
             .Int(c) => c.len()
             .Float(c) => c.len()
             .Str(c) => c.len()
             .Bool(c) => c.len()
 
     pub fn null_count(&self) -> usize:
-        match self.data:
+        match &self.data:
             .Int(c) => c.null_count()
             .Float(c) => c.null_count()
             .Str(c) => c.null_count()
             .Bool(c) => c.null_count()
 
     pub fn is_valid(&self, i: usize) -> bool:
-        match self.data:
+        match &self.data:
             .Int(c) => c.is_valid(i)
             .Float(c) => c.is_valid(i)
             .Str(c) => c.is_valid(i)
@@ -350,7 +352,7 @@ impl Series:
 
     ## Row `i` as CSV writes it, or `None` when missing.
     pub fn text(&self, i: usize) -> string?:
-        match self.data:
+        match &self.data:
             .Int(c) =>
                 c.get(i).map(fn(v: i64) -> string: i64::text(v))
             .Float(c) =>
@@ -360,7 +362,7 @@ impl Series:
                 c.get(i).map(fn(v: bool) -> string: bool::text(v))
 
     pub fn take(&self, rows: &List[usize]) -> Series:
-        data := match self.data:
+        data := match &self.data:
             .Int(c) => Data.Int(c.take(rows))
             .Float(c) => Data.Float(c.take(rows))
             .Str(c) => Data.Str(c.take(rows))
@@ -369,7 +371,7 @@ impl Series:
 
     ## Rows by index; −1 gives a missing value.
     pub fn gather(&self, rows: &List[i64]) -> Series:
-        data := match self.data:
+        data := match &self.data:
             .Int(c) => Data.Int(c.gather(rows))
             .Float(c) => Data.Float(c.gather(rows))
             .Str(c) => Data.Str(c.gather(rows))
@@ -377,7 +379,7 @@ impl Series:
         Series { name: self.name, data }
 
     pub fn filter(&self, mask: &Column[bool]) -> Series:
-        data := match self.data:
+        data := match &self.data:
             .Int(c) => Data.Int(c.filter(mask))
             .Float(c) => Data.Float(c.filter(mask))
             .Str(c) => Data.Str(c.filter(mask))
@@ -385,7 +387,7 @@ impl Series:
         Series { name: self.name, data }
 
     pub fn slice(&self, offset: usize, len: usize) -> Series:
-        data := match self.data:
+        data := match &self.data:
             .Int(c) => Data.Int(c.slice(offset, len))
             .Float(c) => Data.Float(c.slice(offset, len))
             .Str(c) => Data.Str(c.slice(offset, len))
@@ -394,46 +396,46 @@ impl Series:
 
     ## This series followed by `other`, which must have the same dtype.
     pub fn append(&self, other: &Series) -> Series:
-        data := match (self.data, other.data):
-            (.Int(a), .Int(b)) => Data.Int(a.append(&b))
-            (.Float(a), .Float(b)) => Data.Float(a.append(&b))
-            (.Str(a), .Str(b)) => Data.Str(a.append(&b))
-            (.Bool(a), .Bool(b)) => Data.Bool(a.append(&b))
+        data := match (&self.data, &other.data):
+            (.Int(a), .Int(b)) => Data.Int(a.append(b))
+            (.Float(a), .Float(b)) => Data.Float(a.append(b))
+            (.Str(a), .Str(b)) => Data.Str(a.append(b))
+            (.Bool(a), .Bool(b)) => Data.Bool(a.append(b))
             _ =>
                 require(
                     "`${self.name}` is ${self.dtype().name()} and `${other.name}` is ${other.dtype().name()}",
                 ):
                     false
-                self.data
+                self.data.clone()
         Series { name: self.name, data }
 
     ## Integers as floats; other types unchanged.
     pub fn to_float(&self) -> Series:
-        match self.data:
+        match &self.data:
             .Int(c) => Series { name: self.name, data: Data.Float(c.map(int_to_float)) }
-            _ => *self
+            _ => self.clone()
 
     ## Missing values replaced by zero (a number column) or left as they
     ## are (other types).
     pub fn fill_zero(&self) -> Series:
-        data := match self.data:
+        data := match &self.data:
             .Int(c) => Data.Int(c.fill_null(0))
             .Float(c) => Data.Float(c.fill_null(0.0))
-            _ => self.data
+            _ => self.data.clone()
         Series { name: self.name, data }
 
     ## Dense codes in order of first appearance; see `Element.codes`.
     pub fn codes(&self) -> (List[i64], usize):
-        match self.data:
-            .Int(c) => i64::codes(&c)
-            .Float(c) => f64::codes(&c)
-            .Str(c) => string::codes(&c)
-            .Bool(c) => bool::codes(&c)
+        match &self.data:
+            .Int(c) => i64::codes(c)
+            .Float(c) => f64::codes(c)
+            .Str(c) => string::codes(c)
+            .Bool(c) => bool::codes(c)
 
     ## Each row's rank among the distinct values, ascending, −1 when
     ## missing.
     pub fn ranks(&self) -> List[i64]:
-        match self.data:
+        match &self.data:
             .Int(c) => c.ranks()
             .Float(c) => c.ranks()
             .Str(c) => c.ranks()
@@ -445,16 +447,16 @@ impl Series:
 
     ## Whether the two series hold the same rows (names aside).
     pub fn equals(&self, other: &Series) -> bool:
-        match (self.data, other.data):
-            (.Int(a), .Int(b)) => a.equals(&b)
-            (.Float(a), .Float(b)) => a.equals(&b)
-            (.Str(a), .Str(b)) => a.equals(&b)
-            (.Bool(a), .Bool(b)) => a.equals(&b)
+        match (&self.data, &other.data):
+            (.Int(a), .Int(b)) => a.equals(b)
+            (.Float(a), .Float(b)) => a.equals(b)
+            (.Str(a), .Str(b)) => a.equals(b)
+            (.Bool(a), .Bool(b)) => a.equals(b)
             _ => false
 
     ## The row order that sorts the series; see `Column.arg_sort`.
     pub fn arg_sort(&self, descending: bool = false, nulls_last: bool = false) -> List[usize]:
-        match self.data:
+        match &self.data:
             .Int(c) => c.arg_sort(descending, nulls_last)
             .Float(c) => c.arg_sort(descending, nulls_last)
             .Str(c) => c.arg_sort(descending, nulls_last)
@@ -483,7 +485,7 @@ pub fn sort_order(
 fn sort_keys(ranks: &List[i64], descending: bool, nulls_last: bool) -> List[i64]:
     low := -9223372036854775807 - 1
     high := 9223372036854775807
-    [for r in ranks => if r < 0: (if nulls_last: high else: low) else if descending: -r else: r]
+    [for r in ranks => if *r < 0: (if nulls_last: high else: low) else if descending: -*r else: *r]
 
 fn compare_rows(keys: &List[List[i64]], a: usize, b: usize) -> Ordering:
     for k in keys:

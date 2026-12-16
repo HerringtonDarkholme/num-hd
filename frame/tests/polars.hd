@@ -141,10 +141,10 @@ fn how_of(name: string) -> JoinHow:
 # A reduction as a one-row series, so it compares like any column.
 fn reduce(s: &Series, op: string) -> Series:
     match s.data():
-        .Int(c) => reduce_numeric(&c, op)
-        .Float(c) => reduce_numeric(&c, op)
-        .Str(c) => reduce_any(&c, op)
-        .Bool(c) => reduce_any(&c, op)
+        .Int(c) => reduce_numeric(c, op)
+        .Float(c) => reduce_numeric(c, op)
+        .Str(c) => reduce_any(c, op)
+        .Bool(c) => reduce_any(c, op)
 
 fn one_float(v: f64?) -> Series:
     Series::new("x", Column::from_options([v]))
@@ -187,7 +187,7 @@ it("whole-column reductions against Polars"):
     for case in list(field(&data, "reductions")):
         op := text(field(&case, "op"))
         source := match case.get("column"):
-            .Some(c) => base.column(text(c))
+            .Some(c) => base.column(text(c)).clone()
             .None =>
                 Series::new(
                     "v",
@@ -203,12 +203,9 @@ it("sorts against Polars"):
         by := texts(field(&case, "by"))
         descending := [for v in list(field(&case, "descending")) => v.as_bool().unwrap()]
         nulls_last := field(&case, "nulls_last").as_bool().unwrap()
+        what := "sort ${debug(&by)} ${debug(&descending)} $nulls_last"
         got := base.sort(by, descending, nulls_last)
-        same_frame(
-            &got,
-            &frame_of(field(&case, "frame")),
-            "sort ${debug(by)} ${debug(descending)} $nulls_last",
-        )
+        same_frame(&got, &frame_of(field(&case, "frame")), what)
 
 it("group-by aggregations against Polars"):
     data := fixtures!()
@@ -221,8 +218,9 @@ it("group-by aggregations against Polars"):
             op := text(pair.at(1).unwrap())
             aggs.push(Agg::new(column, op_of(op)).alias("${column}_$op"))
         aggs.push(Agg::len())
+        what := "group_by ${debug(&keys)}"
         got := base.group_by(keys).agg(aggs)
-        same_frame(&got, &frame_of(field(&case, "frame")), "group_by ${debug(keys)}")
+        same_frame(&got, &frame_of(field(&case, "frame")), what)
 
 it("joins against Polars"):
     data := fixtures!()
@@ -233,12 +231,9 @@ it("joins against Polars"):
         how := text(field(&case, "how"))
         nulls_equal := field(&case, "nulls_equal").as_bool().unwrap()
         coalesce := field(&case, "coalesce").as_bool().unwrap()
+        what := "$how join on ${debug(&on)} nulls_equal=$nulls_equal coalesce=$coalesce"
         got := left.join(&right, on, how_of(how), nulls_equal, coalesce)
-        same_frame(
-            &got,
-            &frame_of(field(&case, "frame")),
-            "$how join on ${debug(on)} nulls_equal=$nulls_equal coalesce=$coalesce",
-        )
+        same_frame(&got, &frame_of(field(&case, "frame")), what)
 
 it("pivot and unpivot against Polars"):
     data := fixtures!()
@@ -249,25 +244,23 @@ it("pivot and unpivot against Polars"):
         index := texts(field(&case, "index"))
         values := text(field(&case, "values"))
         op := text(field(&case, "op"))
+        what := "pivot on $on by ${debug(&index)} $op of $values"
         got := p.pivot(on, index, values, op_of(op))
-        same_frame(
-            &got,
-            &frame_of(field(&case, "frame")),
-            "pivot on $on by ${debug(index)} $op of $values",
-        )
+        same_frame(&got, &frame_of(field(&case, "frame")), what)
     for case in list(field(&data, "unpivots")):
         index := texts(field(&case, "index"))
         on := texts(field(&case, "on"))
+        what := "unpivot ${debug(&index)} ${debug(&on)}"
         got := base.unpivot(index, on)
-        same_frame(&got, &frame_of(field(&case, "frame")), "unpivot ${debug(index)} ${debug(on)}")
+        same_frame(&got, &frame_of(field(&case, "frame")), what)
 
 fn window_of(s: &Series, op: string, window: i64, min_samples: usize) -> Series:
     w := usize(window.abs())
     data := match s.data():
-        .Int(c) => window_numeric(&c, op, window, w, min_samples)
-        .Float(c) => window_numeric(&c, op, window, w, min_samples)
-        .Str(c) => window_any(&c, op, window)
-        .Bool(c) => window_any(&c, op, window)
+        .Int(c) => window_numeric(c, op, window, w, min_samples)
+        .Float(c) => window_numeric(c, op, window, w, min_samples)
+        .Str(c) => window_any(c, op, window)
+        .Bool(c) => window_any(c, op, window)
     data.rename(s.name())
 
 fn window_numeric[T < Numeric](
@@ -309,7 +302,7 @@ it("window functions against Polars"):
         m := usize(field(&case, "min_samples").as_i64().unwrap())
         source := match case.get("input"):
             .Some(j) => series_of(j)
-            .None => base.column(name)
+            .None => base.column(name).clone()
         got := window_of(&source, op, window, m)
         same_series(&got, &series_of(field(&case, "values")), "$name.$op($window, $m)")
 
@@ -318,11 +311,8 @@ it("unique rows against Polars"):
     base := frame_of(field(&data, "base"))
     for case in list(field(&data, "uniques")):
         subset := texts(field(&case, "subset"))
-        same_frame(
-            &base.unique(subset),
-            &frame_of(field(&case, "frame")),
-            "unique ${debug(subset)}",
-        )
+        what := "unique ${debug(&subset)}"
+        same_frame(&base.unique(subset), &frame_of(field(&case, "frame")), what)
 
 it("CSV and JSON against Polars"):
     data := fixtures!()
