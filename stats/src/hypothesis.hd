@@ -99,11 +99,12 @@ fn normal_p(z: f64, alternative: Alternative) -> f64:
         .TwoSided => 2.0 * ndtr(-z.abs())
 
 # The values of a sample, which has one axis: SciPy would test an n-d
-# array along an axis, not flattened.
-fn sample_list(x: &Array[f64]) -> List[f64]:
+# array along an axis, not flattened. Takes the array's buffer when it is
+# the only owner (a list input, converted on entry), else copies.
+fn sample_list(x: Array[f64]) -> List[f64]:
     require("a sample has one axis"):
         x.ndim() == 1
-    x.to_list()
+    x.into_list()
 
 # ---- t tests ----
 
@@ -114,8 +115,7 @@ pub fn ttest_1samp[X < ArrayLike[f64]](
     popmean: f64,
     alternative: Alternative = Alternative.TwoSided,
 ) -> TtestResult:
-    x := &x.to_array()
-    ttest_1samp_list(&sample_list(x), popmean, alternative)
+    ttest_1samp_list(&sample_list(x.to_array()), popmean, alternative)
 
 fn ttest_1samp_list(x: &List[f64], popmean: f64, alternative: Alternative) -> TtestResult:
     n := f64(x.len())
@@ -129,8 +129,8 @@ pub fn ttest_rel[A < ArrayLike[f64], B < ArrayLike[f64]](
     b: &B,
     alternative: Alternative = Alternative.TwoSided,
 ) -> TtestResult:
-    a := sample_list(&a.to_array())
-    b := sample_list(&b.to_array())
+    a := sample_list(a.to_array())
+    b := sample_list(b.to_array())
     require("paired samples have the same length"):
         a.len() == b.len()
     d := [for i in 0..a.len() => a[i] - b[i]]
@@ -144,8 +144,8 @@ pub fn ttest_ind[A < ArrayLike[f64], B < ArrayLike[f64]](
     equal_var: bool = true,
     alternative: Alternative = Alternative.TwoSided,
 ) -> TtestResult:
-    a := sample_list(&a.to_array())
-    b := sample_list(&b.to_array())
+    a := sample_list(a.to_array())
+    b := sample_list(b.to_array())
     n1 := f64(a.len())
     n2 := f64(b.len())
     v1 := var_list(&a, 1)
@@ -178,8 +178,8 @@ pub fn pearsonr[X < ArrayLike[f64], Y < ArrayLike[f64]](
     y: &Y,
     alternative: Alternative = Alternative.TwoSided,
 ) -> TestResult:
-    x := sample_list(&x.to_array())
-    y := sample_list(&y.to_array())
+    x := sample_list(x.to_array())
+    y := sample_list(y.to_array())
     require("x and y have the same length, at least 2"):
         x.len() == y.len() && x.len() >= 2
     n := x.len()
@@ -222,8 +222,8 @@ pub fn spearmanr[X < ArrayLike[f64], Y < ArrayLike[f64]](
     y: &Y,
     alternative: Alternative = Alternative.TwoSided,
 ) -> TestResult:
-    x := sample_list(&x.to_array())
-    y := sample_list(&y.to_array())
+    x := sample_list(x.to_array())
+    y := sample_list(y.to_array())
     require("x and y have the same length, at least 2"):
         x.len() == y.len() && x.len() >= 2
     let (rx, _) = rank_with_ties(&x)
@@ -259,8 +259,8 @@ pub fn kendalltau[X < ArrayLike[f64], Y < ArrayLike[f64]](
     method: Method = Method.Auto,
     alternative: Alternative = Alternative.TwoSided,
 ) -> RankTestResult:
-    x := sample_list(&x.to_array())
-    y := sample_list(&y.to_array())
+    x := sample_list(x.to_array())
+    y := sample_list(y.to_array())
     require("x and y have the same length"):
         x.len() == y.len()
     require("kendalltau has no permutation method"):
@@ -357,7 +357,7 @@ fn tie_counts(v: &List[i64]) -> (i64, f64, f64):
     (pairs, a, b)
 
 fn sorted_ints(v: &List[i64]) -> List[i64]:
-    let mut s = *v
+    let mut s = v.clone()
     s.sort()
     s
 
@@ -431,7 +431,7 @@ fn kendall_p_exact(n: usize, c_in: i64, alternative: Alternative) -> f64:
                     counts[k] -= counts[k - j]
                     k -= 1
         let total = 0.0
-        for v in counts:
+        for v in &counts:
             total += v
         if n < 171:
             prob = 2.0 * total / factorial(n)
@@ -484,8 +484,8 @@ pub fn linregress[X < ArrayLike[f64], Y < ArrayLike[f64]](
     y: &Y,
     alternative: Alternative = Alternative.TwoSided,
 ) -> Regression:
-    x := sample_list(&x.to_array())
-    y := sample_list(&y.to_array())
+    x := sample_list(x.to_array())
+    y := sample_list(y.to_array())
     require("x and y have the same length, at least 2"):
         x.len() == y.len() && x.len() >= 2
     n := f64(x.len())
@@ -551,9 +551,9 @@ fn dot(a: &List[f64], b: &List[f64]) -> f64:
 ## Pearson's χ² goodness of fit against equal expected counts, with
 ## k − 1 − ddof degrees of freedom. SciPy's `chisquare`.
 pub fn chisquare[Observed < ArrayLike[f64]](observed: &Observed, ddof: usize = 0) -> TestResult:
-    observed := sample_list(&observed.to_array())
+    observed := sample_list(observed.to_array())
     m := mean_list(&observed)
-    expected := [for _ in observed => m]
+    expected := [for _ in &observed => m]
     chisquare_list(&observed, &expected, ddof)
 
 ## Pearson's χ² against `expected` counts, which must have the same total
@@ -563,9 +563,7 @@ pub fn chisquare_expected[Observed < ArrayLike[f64], Expected < ArrayLike[f64]](
     expected: &Expected,
     ddof: usize = 0,
 ) -> TestResult:
-    observed := &observed.to_array()
-    expected := &expected.to_array()
-    chisquare_list(&sample_list(observed), &sample_list(expected), ddof)
+    chisquare_list(&sample_list(observed.to_array()), &sample_list(expected.to_array()), ddof)
 
 fn chisquare_list(observed: &List[f64], expected: &List[f64], ddof: usize) -> TestResult:
     require("observed and expected have the same length"):
@@ -600,7 +598,7 @@ pub fn chi2_contingency[Table < ArrayLike[f64]](
     table: &Table,
     correction: bool = true,
 ) -> Contingency:
-    table := &table.to_array()
+    table := &table.to_array().to_standard()
     require("the table has two axes"):
         table.ndim() == 2
     shape := table.shape()
@@ -608,7 +606,7 @@ pub fn chi2_contingency[Table < ArrayLike[f64]](
     cols := shape[1]
     require("the table has rows"):
         rows > 0
-    counts := table.to_list()
+    counts := table.as_list()
     let mut row_sums = [for _ in 0..rows => 0.0]
     let mut col_sums = [for _ in 0..cols => 0.0]
     let total = 0.0
@@ -627,7 +625,7 @@ pub fn chi2_contingency[Table < ArrayLike[f64]](
             statistic: 0.0,
             pvalue: 1.0,
             dof,
-            expected: Array::from_list(expected, shape),
+            expected: Array::from_list(expected, shape.clone()),
         }
     let stat = 0.0
     for i in 0..rows:
@@ -644,7 +642,7 @@ pub fn chi2_contingency[Table < ArrayLike[f64]](
         statistic: stat,
         pvalue: ChiSquared::new(f64(dof)).sf(stat),
         dof,
-        expected: Array::from_list(expected, shape),
+        expected: Array::from_list(expected, shape.clone()),
     }
 
 ## Fisher's exact test of the 2 × 2 table [[a, b], [c, d]]. The statistic
@@ -759,8 +757,8 @@ pub fn mannwhitneyu[X < ArrayLike[f64], Y < ArrayLike[f64]](
     alternative: Alternative = Alternative.TwoSided,
     method: Method = Method.Auto,
 ) -> RankTestResult:
-    x := sample_list(&x.to_array())
-    y := sample_list(&y.to_array())
+    x := sample_list(x.to_array())
+    y := sample_list(y.to_array())
     require("mannwhitneyu has no permutation method"):
         !is_permutation(method)
     n1 := x.len()
@@ -854,7 +852,7 @@ pub fn wilcoxon[D < ArrayLike[f64]](
     alternative: Alternative = Alternative.TwoSided,
     method: Method = Method.Auto,
 ) -> RankTestResult:
-    d := sample_list(&d.to_array())
+    d := sample_list(d.to_array())
     st := signed_rank(&d, zero_method)
     n_zero := count_zeros(&d)
     let chosen = method
@@ -916,8 +914,8 @@ fn signed_rank(d: &List[f64], zero_method: ZeroMethod) -> SignedRank:
     drop_zeros := match zero_method:
         .Wilcox => true
         _ => false
-    kept := [for v in d if !(drop_zeros && v == 0.0) => v]
-    abs_kept := [for v in kept => v.abs()]
+    kept := [for v in d if !(drop_zeros && v == 0.0) => *v]
+    abs_kept := [for v in &kept => v.abs()]
     let (ranks, ties) = rank_with_ties(&abs_kept)
     let r_plus = 0.0
     let r_minus = 0.0
@@ -936,7 +934,7 @@ fn signed_rank(d: &List[f64], zero_method: ZeroMethod) -> SignedRank:
     let mn = count * (count + 1.0) * 0.25
     let se = count * (count + 1.0) * (2.0 * count + 1.0)
     let tie_correct = 0.0
-    for t in ties:
+    for t in &ties:
         tie_correct += t * t * t - t
     if is_pratt(zero_method):
         nz := f64(count_zeros(&kept))
@@ -1018,11 +1016,12 @@ fn sign_flip_p(
 pub fn kruskal(groups: &List[Array[f64]]) -> TestResult:
     require("at least two groups"):
         groups.len() >= 2
-    groups := [for g in groups => sample_list(&g)]
+    # `clone` shares each group's buffer; `sample_list` copies it out.
+    groups := [for g in groups => sample_list(g.clone())]
     let mut all: List[f64] = []
-    for g in groups:
+    for g in &groups:
         for v in g:
-            all.push(v)
+            all.push(*v)
     let (ranks, ties) = rank_with_ties(&all)
     total := f64(all.len())
     let correction = 1.0
@@ -1035,7 +1034,7 @@ pub fn kruskal(groups: &List[Array[f64]]) -> TestResult:
         correction != 0.0
     let start: usize = 0
     let ssbn = 0.0
-    for g in groups:
+    for g in &groups:
         let s = 0.0
         for i in start..start + g.len():
             s += ranks[i]
@@ -1049,20 +1048,21 @@ pub fn kruskal(groups: &List[Array[f64]]) -> TestResult:
 pub fn f_oneway(groups: &List[Array[f64]]) -> TestResult:
     require("at least two groups"):
         groups.len() >= 2
-    groups := [for g in groups => sample_list(&g)]
+    # `clone` shares each group's buffer; `sample_list` copies it out.
+    groups := [for g in groups => sample_list(g.clone())]
     let mut all: List[f64] = []
-    for g in groups:
+    for g in &groups:
         for v in g:
-            all.push(v)
+            all.push(*v)
     bign := f64(all.len())
     offset := mean_list(&all)
-    shifted := [for v in all => v - offset]
+    shifted := [for v in &all => v - offset]
     total := sum_list(&shifted)
     normalized := total * total / bign
-    squares := [for v in shifted => v * v]
+    squares := [for v in &shifted => v * v]
     sstot := sum_list(&squares) - normalized
     let ssbn = 0.0
-    for g in groups:
+    for g in &groups:
         sg := [for v in g => v - offset]
         s := sum_list(&sg)
         ssbn += s * s / f64(g.len())
@@ -1086,16 +1086,17 @@ pub fn levene(groups: &List[Array[f64]], center: Center = Center.Median) -> Test
     k := groups.len()
     require("at least two groups"):
         k >= 2
-    groups := [for g in groups => sample_list(&g)]
+    # `clone` shares each group's buffer; `sample_list` copies it out.
+    groups := [for g in groups => sample_list(g.clone())]
     let ntot = 0.0
     let zbar = 0.0
     let mut deviations: List[List[f64]] = []
     let mut zbars: List[f64] = []
-    for g in groups:
+    for g in &groups:
         c := match center:
-            .Median => median_list(&g)
-            .Mean => mean_list(&g)
-            .Trimmed => trim_mean_list(&g, 0.05)
+            .Median => median_list(g)
+            .Mean => mean_list(g)
+            .Trimmed => trim_mean_list(g, 0.05)
         z := [for v in g => (v - c).abs()]
         zm := mean_list(&z)
         zbars.push(zm)
@@ -1107,7 +1108,7 @@ pub fn levene(groups: &List[Array[f64]], center: Center = Center.Median) -> Test
     let dvar = 0.0
     for i in 0..k:
         numer += f64(groups[i].len()) * (zbars[i] - zbar) * (zbars[i] - zbar)
-        sq := [for v in deviations[i] => (v - zbars[i]) * (v - zbars[i])]
+        sq := [for v in &deviations[i] => (v - zbars[i]) * (v - zbars[i])]
         dvar += sum_list(&sq)
     w := (ntot - f64(k)) * numer / ((f64(k) - 1.0) * dvar)
     TestResult { statistic: w, pvalue: FisherF::new(f64(k) - 1.0, ntot - f64(k)).sf(w) }
@@ -1118,14 +1119,15 @@ pub fn bartlett(groups: &List[Array[f64]]) -> TestResult:
     k := f64(groups.len())
     require("at least two groups"):
         groups.len() >= 2
-    groups := [for g in groups => sample_list(&g)]
+    # `clone` shares each group's buffer; `sample_list` copies it out.
+    groups := [for g in groups => sample_list(g.clone())]
     let ntot = 0.0
     let pooled = 0.0
     let log_sum = 0.0
     let inv_sum = 0.0
-    for g in groups:
+    for g in &groups:
         ni := f64(g.len())
-        v := var_list(&g, 1)
+        v := var_list(g, 1)
         ntot += ni
         pooled += (ni - 1.0) * v
         log_sum += (ni - 1.0) * v.ln()
@@ -1144,8 +1146,7 @@ pub fn skewtest[X < ArrayLike[f64]](
     x: &X,
     alternative: Alternative = Alternative.TwoSided,
 ) -> TestResult:
-    x := &x.to_array()
-    skewtest_list(&sample_list(x), alternative)
+    skewtest_list(&sample_list(x.to_array()), alternative)
 
 fn skewtest_list(x: &List[f64], alternative: Alternative) -> TestResult:
     n := f64(x.len())
@@ -1175,8 +1176,7 @@ pub fn kurtosistest[X < ArrayLike[f64]](
     x: &X,
     alternative: Alternative = Alternative.TwoSided,
 ) -> TestResult:
-    x := &x.to_array()
-    kurtosistest_list(&sample_list(x), alternative)
+    kurtosistest_list(&sample_list(x.to_array()), alternative)
 
 fn kurtosistest_list(x: &List[f64], alternative: Alternative) -> TestResult:
     n := f64(x.len())
@@ -1205,7 +1205,7 @@ fn kurtosistest_list(x: &List[f64], alternative: Alternative) -> TestResult:
 ## squared skewness and kurtosis z-scores, χ² with 2 degrees of freedom.
 ## SciPy's `normaltest`.
 pub fn normaltest[X < ArrayLike[f64]](x: &X) -> TestResult:
-    x := sample_list(&x.to_array())
+    x := sample_list(x.to_array())
     s := skewtest_list(&x, Alternative.TwoSided).statistic
     k := kurtosistest_list(&x, Alternative.TwoSided).statistic
     stat := s * s + k * k

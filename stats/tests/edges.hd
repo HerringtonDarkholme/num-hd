@@ -48,13 +48,13 @@ it("NaN propagates through means, quantiles and ranks"):
 it("axis reductions of empty arrays"):
     # An empty lane gives NaN, as NumPy's mean of an empty axis does.
     rows := mean_axis(&Array::from_list([], [3, 0]), 1)
-    assert_equal(rows.shape(), [3usize])
+    assert_equal(rows.shape(), &[3usize])
     for v in rows.to_list():
         assert(v.is_nan())
     # No lanes at all: the axis goes, nothing is left.
-    assert_equal(median_axis(&Array::from_list([], [0, 3]), 1).shape(), [0usize])
-    assert_equal(mean_axis(&Array::from_list([], [0, 0]), 0).shape(), [0usize])
-    assert_equal(mean_axis(&Array::from_list([], [2, 0, 4]), 0).shape(), [0usize, 4])
+    assert_equal(median_axis(&Array::from_list([], [0, 3]), 1).shape(), &[0usize])
+    assert_equal(mean_axis(&Array::from_list([], [0, 0]), 0).shape(), &[0usize])
+    assert_equal(mean_axis(&Array::from_list([], [2, 0, 4]), 0).shape(), &[0usize, 4])
 
 it("mode counts NaN as a value above the rest"):
     let (v, c) = mode(&a([1.0, NAN, 1.0]))
@@ -100,7 +100,7 @@ it("degenerate tables and extreme counts"):
     assert((g.pvalue - 0.0606060606060606).abs() < 1.0e-15)
     c := chi2_contingency(&Array::from_list([3.0, 4.0], [1, 2]))
     assert_equal((c.statistic, c.pvalue, c.dof), (0.0, 1.0, 0usize))
-    assert_equal(c.expected.shape(), [1usize, 2])
+    assert_equal(c.expected.shape(), &[1usize, 2])
     assert_equal(c.expected.to_list(), [3.0, 4.0])
     b0 := binomtest(0, 10, 0.3)
     assert((b0.pvalue - 0.0388396033).abs() < 1.0e-10)

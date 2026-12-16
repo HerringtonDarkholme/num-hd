@@ -84,7 +84,7 @@ use pkg.{
 use std.testing.{Choices, it_prop_with}
 
 fn arr(values: &List[f64]) -> Array[f64]:
-    Array::vector(*values)
+    Array::vector(values.clone())
 
 fn unit(c: &mut Choices) -> (usize, f64, u64):
     k := c.int(0usize..=15)
@@ -493,13 +493,13 @@ it_prop_with("a transposed view sums in memory order, as NumPy does; order-free 
     # Element-wise results keep the shape; ranks and sorts flatten, as
     # SciPy's and NumPy's do with axis=None.
     z := zscore(&view, 1)
-    assert_equal(z.shape(), [n, m])
+    assert_equal(z.shape(), &[n, m])
     zs := z.to_list()
     zc := zscore(&copy, 1).to_list()
     for i in 0..zs.len():
         same(zs[i], zc[i], "zscore[$i]")
     assert_equal(rankdata(&view).to_list(), rankdata(&copy).to_list())
-    assert_equal(rankdata(&view).shape(), [m * n])
+    assert_equal(rankdata(&view).shape(), &[m * n])
     assert_equal(sorted(&view).to_list(), sorted(&copy).to_list())
 )
 
@@ -522,7 +522,7 @@ it_prop_with("axis reductions equal the reduction of each lane", gen=cube, cases
     stds := std_axis(&x, axis)
     medians := median_axis(&x, axis)
     q3 := quantile_axis(&x, 0.75, axis, QuantileMethod.Weibull)
-    assert_equal(means.shape(), [dims[others[0]], dims[others[1]]])
+    assert_equal(means.shape(), &[dims[others[0]], dims[others[1]]])
     for i in 0..dims[others[0]]:
         for j in 0..dims[others[1]]:
             # Drop the later axis first, so the earlier keeps its number.
@@ -537,8 +537,9 @@ it_prop_with("axis reductions equal the reduction of each lane", gen=cube, cases
 it("inputs are array-like: a list gives what its Array gives"):
     xs := [5.1, 4.9, 5.6, 5.8, 6.0, 5.4, 5.2, 4.7, 5.0, 6.3]
     ys := [1.0, 2.5, 2.0, 3.5, 4.0, 3.0, 2.2, 1.1, 1.9, 4.4]
-    x := Array::vector(xs)
-    y := Array::vector(ys)
+    # The same samples as arrays, to compare with the lists.
+    x := Array::vector(xs.clone())
+    y := Array::vector(ys.clone())
     assert_equal(sum(&xs), sum(&x))
     assert_equal(mean(&xs), mean(&x))
     assert_equal(gmean(&xs), gmean(&x))
