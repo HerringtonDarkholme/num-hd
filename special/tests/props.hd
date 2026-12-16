@@ -14,11 +14,11 @@ it_prop_with("logsumexp along an axis is logsumexp of each lane, on any layout",
     let (rows, cols, xs) = input
     a := Array::from_list(xs, [rows, cols])
     across := logsumexp_axis(&a, 1)
-    assert_equal(across.shape(), [rows])
+    assert_equal(across.shape(), &[rows])
     for i in 0..rows:
         assert_equal(across.get(&[i]), logsumexp(&a.index_axis(0, i)))
     down := logsumexp_axis(&a, 0)
-    assert_equal(down.shape(), [cols])
+    assert_equal(down.shape(), &[cols])
     for j in 0..cols:
         assert_equal(down.get(&[j]), logsumexp(&a.index_axis(1, j).to_standard()))
     # A transposed view gives its contiguous copy's numbers.
@@ -32,17 +32,17 @@ it_prop_with("logsumexp is at least the largest value and at most ln n above it"
 ):
     let (_, _, xs) = input
     let top = xs[0]
-    for x in xs:
+    for x in &xs:
         if x > top:
-            top = x
-    got := logsumexp(&xs.into())
+            top = *x
+    got := logsumexp(&xs)
     assert(got >= top, reason="$got below the largest value $top")
     assert(got <= top + f64(xs.len()).ln() + 1.0e-12, reason="$got more than ln n above $top")
 )
 
 it("logsumexp takes a list or a number as it takes an Array"):
     xs := [1.0, 2.0, -0.5]
-    assert_equal(logsumexp(&xs), logsumexp(&Array::vector(xs)))
+    assert_equal(logsumexp(&xs), logsumexp(&Array::vector(xs.clone())))
     assert_equal(logsumexp(&[1.0, 2.0]), logsumexp(&Array::vector([1.0, 2.0])))
     # A number is one element: ln e^x = x.
     assert_equal(logsumexp(&3.0), 3.0)

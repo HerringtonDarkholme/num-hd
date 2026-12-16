@@ -26,8 +26,8 @@ pub fn logit(p: f64) -> f64:
 ## overflows: SciPy's `logsumexp`. −∞ for an empty array; NaN if any
 ## element is NaN.
 pub fn logsumexp[X < ArrayLike[f64]](x: &X) -> f64:
-    x := &x.to_array()
-    lse(&x.to_list())
+    x := &x.to_array().to_standard()
+    lse(x.as_list())
 
 ## `logsumexp` along one axis, which is removed from the shape (SciPy's
 ## `logsumexp(x, axis=k)`); the counterpart of ndarray's `sum_axis`.
@@ -39,9 +39,9 @@ fn lse(xs: &List[f64]) -> f64:
     let top = -INF
     for x in xs:
         if x.is_nan():
-            return x
+            return *x
         if x > top:
-            top = x
+            top = *x
     if top.is_infinite():
         return top
     let sum = 0.0
