@@ -31,7 +31,7 @@ impl SeedSequence:
     pub fn from_seeds(seeds: &List[u64]) -> SeedSequence:
         let mut words: List[u32] = []
         for s in seeds:
-            for w in int_words(s):
+            for w in int_words(*s):
                 words.push(w)
         SeedSequence::from_words(words)
 
@@ -42,19 +42,19 @@ impl SeedSequence:
         SeedSequence::with_key(entropy, [], 0)
 
     fn with_key(entropy: List[u32], spawn_key: List[u32], children: u32) -> SeedSequence:
-        let mut assembled = entropy
+        let mut assembled = entropy.clone()
         if spawn_key.len() > 0:
             # Pad the run entropy to the pool size so spawn keys can't
             # collide with longer seeds.
             while assembled.len() < POOL_SIZE:
                 assembled.push(0u32)
-            for w in spawn_key:
-                assembled.push(w)
+            for w in &spawn_key:
+                assembled.push(*w)
         SeedSequence { entropy, spawn_key, pool: mix_entropy(&assembled), children }
 
     ## The spawn path: child `i` of child `j` has key `[j, i]`.
-    pub fn spawn_key(&self) -> List[u32]:
-        self.spawn_key
+    pub fn spawn_key(&self) -> &List[u32]:
+        &self.spawn_key
 
     ## `n` 32-bit words of state drawn from the pool
     ## (`generate_state(n, np.uint32)`).
@@ -80,9 +80,9 @@ impl SeedSequence:
     pub fn spawn(&mut self, n: usize) -> List[SeedSequence]:
         let mut out: List[SeedSequence] = []
         for i in 0..n:
-            let mut key = self.spawn_key
+            let mut key = self.spawn_key.clone()
             key.push(self.children + u32(i))
-            out.push(SeedSequence::with_key(self.entropy, key, 0))
+            out.push(SeedSequence::with_key(self.entropy.clone(), key, 0))
         self.children += u32(n)
         out
 

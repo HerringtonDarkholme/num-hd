@@ -91,7 +91,7 @@ it_prop_with("shuffle moves whole rows, in permutation's order, for any layout",
         Array::from_list(values, [rows, cols])
     let mut g = default_rng(seed)
     g.shuffle(&mut x)
-    assert_equal(x.shape(), [rows, cols])
+    assert_equal(x.shape(), &[rows, cols])
     let mut h = default_rng(seed)
     if cols == 0:
         # An empty array draws nothing.
@@ -115,7 +115,7 @@ it_prop_with("a shaped draw is that many scalar draws, reshaped, and leaves the 
 ):
     let (seed, size) = input
     let n = 1
-    for d in size:
+    for d in &size:
         n *= d
     let mut g = default_rng(seed)
     let mut h = default_rng(seed)
@@ -129,20 +129,20 @@ it_prop_with("a shaped draw is that many scalar draws, reshaped, and leaves the 
     ]
     let mut got: List[f64] = []
     let arrays: List[Array[f64]] = [
-        g.random_array(size),
-        g.uniform_array(size, &-2.0, &3.0),
-        g.standard_normal_array(size),
-        g.normal_array(size, &1.0, &0.5),
-        g.standard_exponential_array(size),
-        g.exponential_array(size, &4.0),
+        g.random_array(size.clone()),
+        g.uniform_array(size.clone(), &-2.0, &3.0),
+        g.standard_normal_array(size.clone()),
+        g.normal_array(size.clone(), &1.0, &0.5),
+        g.standard_exponential_array(size.clone()),
+        g.exponential_array(size.clone(), &4.0),
     ]
-    for a in arrays:
-        assert_equal(a.shape(), size)
-        for v in a.to_list():
-            got.push(v)
-    assert_equal([for v in got => v.to_bits()], [for v in want => v.to_bits()])
-    ints := g.integers_array(size, -5, 1000000, true)
-    assert_equal(ints.shape(), size)
+    for a in &arrays:
+        assert_equal(a.shape(), &size)
+        for v in &a.to_list():
+            got.push(*v)
+    assert_equal([for v in &got => v.to_bits()], [for v in &want => v.to_bits()])
+    ints := g.integers_array(size.clone(), -5, 1000000, true)
+    assert_equal(ints.shape(), &size)
     assert_equal(ints.to_list(), [for _ in 0..n => h.integers(-5, 1000000, true)])
     assert_equal(g.next_u64(), h.next_u64())
 )
@@ -161,9 +161,9 @@ it_prop_with("a row of parameters over a matrix size is element-wise scalar draw
     let mut g = default_rng(seed)
     let mut h = default_rng(seed)
     x := g.normal_array([rows, cols], &loc, &scale)
-    u := g.uniform_array([rows, cols], &Array::vector(loc), &high)
+    u := g.uniform_array([rows, cols], &loc, &high)
     e := g.exponential_array([rows, cols], &scale)
-    assert_equal(x.shape(), [rows, cols])
+    assert_equal(x.shape(), &[rows, cols])
     want_x := [for i in 0..rows for j in 0..cols => h.normal(loc[j], scale[(i, 0)])]
     want_u := [for i in 0..rows for j in 0..cols => h.uniform(loc[j], high[j])]
     want_e := [for i in 0..rows for j in 0..cols => h.exponential(scale[(i, 0)])]
@@ -202,7 +202,7 @@ it_prop_with("a strided view of weights draws what its contiguous copy draws", g
 # The mean of `n` draws is within five standard errors of `mean`.
 fn check_mean(name: string, draws: List[f64], mean: f64, sd: f64) -> void:
     let s = 0.0
-    for v in draws:
+    for v in &draws:
         s += v
     got := s / f64(draws.len())
     se := sd / f64(draws.len()).sqrt()
@@ -330,5 +330,5 @@ it("spawned children are reproducible, distinct, and new on each call"):
     # A copied bit generator replays the stream.
     let mut c = default_rng(5)
     c.random()
-    let mut d = Generator::new(c.bit_generator())
+    let mut d = Generator::new(c.bit_generator().clone())
     assert_equal(c.next_u64(), d.next_u64())

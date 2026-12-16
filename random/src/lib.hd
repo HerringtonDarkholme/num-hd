@@ -33,7 +33,7 @@
 ## assert_equal(default_rng(42).standard_normal(), x)
 ## # Five draws in one array: the stream five scalar draws give.
 ## xs := default_rng(42).standard_normal_array([5])
-## assert_equal(xs.shape(), [5])
+## assert_equal(xs.shape(), &[5])
 ## assert_equal(xs[0], x)
 ## # A 2 × 3 array, each column with its own mean.
 ## ys := rng.normal_array([2, 3], &[0.0, 10.0, 20.0], &0.1)

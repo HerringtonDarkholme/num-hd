@@ -115,7 +115,8 @@ impl Pcg64:
     ## A copy moved ahead by `jumps`·(φ − 1)·2¹²⁸ draws, as
     ## `jumped(jumps)`: a stream that won't overlap this one in practice.
     pub fn jumped(&self, jumps: u64 = 1) -> Pcg64:
-        let mut g = *self
+        # A second, independent stream: its own state and seed sequence.
+        let mut g = self.clone()
         let (h, l) = mul128(JUMP_HI, JUMP_LO, 0, jumps)
         g.advance(h, l)
         g
@@ -208,7 +209,8 @@ impl Pcg64Dxsm:
         self.spare = 0
 
     pub fn jumped(&self, jumps: u64 = 1) -> Pcg64Dxsm:
-        let mut g = *self
+        # A second, independent stream: its own state and seed sequence.
+        let mut g = self.clone()
         let (h, l) = mul128(JUMP_HI, JUMP_LO, 0, jumps)
         g.advance(h, l)
         g
