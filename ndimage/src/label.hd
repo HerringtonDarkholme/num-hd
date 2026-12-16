@@ -39,18 +39,18 @@ pub fn label[Input < ArrayLike[bool]](
     input: &Input,
     structure: Array[bool]? = .None,
 ) -> (Array[i32], usize):
-    input := &input.to_array()
+    input := &input.to_array().to_standard()
     dims := input.shape()
     rank := dims.len()
     s := structure.unwrap_or(generate_binary_structure(rank, 1))
     require("structure has input's rank"):
         s.shape().len() == rank
     require("structure is 3 wide along every axis"):
-        s.shape().iter().all(fn(d: &usize) -> bool: *d == 3)
-    cells := s.to_list()
+        s.shape().all(fn(d: &usize) -> bool: *d == 3)
+    cells := s.into_list()
     require("structure is symmetric about its centre"):
-        cells == cells.iter().rev().collect::[List[bool]]()
-    mask := input.to_list()
+        cells == cells.reversed()
+    mask := input.as_list()
     n := mask.len()
     require("fewer than 2³¹ elements, so labels fit in i32"):
         n < 2147483648
@@ -75,11 +75,11 @@ pub fn label[Input < ArrayLike[bool]](
     for p in 0..n:
         if mask[p]:
             for j in 0..offsets.len():
-                if inside(&at, &offsets[j], &dims):
+                if inside(&at, &offsets[j], dims):
                     q := usize(i64(p) + steps[j])
                     if mask[q]:
                         join(&mut parent, p, q)
-        step_index(&mut at, &dims)
+        step_index(&mut at, dims)
     let mut out = [for _ in 0..n => 0i32]
     let count: usize = 0
     for p in 0..n:
@@ -90,7 +90,7 @@ pub fn label[Input < ArrayLike[bool]](
                 out[p] = i32(count)
             else:
                 out[p] = out[root]
-    (Array::from_list(out, dims), count)
+    (Array::from_list(out, dims.clone()), count)
 
 fn dot(a: &List[i64], b: &List[i64]) -> i64:
     let total: i64 = 0

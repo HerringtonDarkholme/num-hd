@@ -67,7 +67,7 @@ fn flood(dims: &List[usize], mask: &List[bool], connectivity: usize) -> (List[i3
     let mut deltas: List[List[i64]] = []
     for code in 0..product(&[for _ in 0..rank => 3usize]):
         d := [for v in coords(code, &[for _ in 0..rank => 3usize]) => v - 1]
-        moved := d.iter().filter(fn(v: &i64) -> bool: *v != 0).count()
+        moved := d.filter(fn(v: &i64) -> bool: *v != 0).len()
         if moved > 0 && moved <= connectivity:
             deltas.push(d)
     let mut out = [for _ in mask => 0i32]
@@ -98,17 +98,15 @@ it_prop_with("label equals a row-major flood fill; full connectivity only merges
     input: (List[usize], List[bool], usize),
 ):
     let (dims, mask, connectivity) = input
+    rank := dims.len()
     image := Array::from_list(mask, dims)
-    structure := generate_binary_structure(dims.len(), connectivity)
+    structure := generate_binary_structure(rank, connectivity)
     let (got, n) = label(&image, structure=.Some(structure))
-    let (want, m) = flood(&dims, &mask, connectivity)
+    let (want, m) = flood(image.shape(), image.as_list(), connectivity)
     assert(n == m, reason="$n components, flood fill finds $m")
     assert(got.to_list() == want, reason="labels differ from the flood fill")
     let (cross, nc) = label(&image)
-    let (full, nf) = label(
-        &image,
-        structure=.Some(generate_binary_structure(dims.len(), dims.len())),
-    )
+    let (full, nf) = label(&image, structure=.Some(generate_binary_structure(rank, rank)))
     assert(nf <= n && n <= nc)
     # Each cross component lies inside one full component.
     let mut owner = [for _ in 0..nc + 1 => 0i32]
@@ -125,21 +123,23 @@ it_prop_with("find_objects: each box is the tightest one around its label", gen=
     input: (List[usize], List[bool], usize),
 ):
     let (dims, mask, _) = input
+    rank := dims.len()
     let (labels, n) = label(&Array::from_list(mask, dims))
     boxes := find_objects(&labels)
     assert_equal(boxes.len(), n)
     flat := labels.to_list()
     for k in 0..n:
-        b := boxes[k].unwrap()
+        let .Some(b) = &boxes[k] else:
+            panic("label ${k + 1} has a box")
         l := i32(k + 1)
-        inside := labels.crop(&b)
+        inside := labels.crop(b)
         # Cropping keeps every element of the label ...
         assert_equal(
-            inside.to_list().iter().filter(fn(v: &i32) -> bool: *v == l).count(),
-            flat.iter().filter(fn(v: &i32) -> bool: *v == l).count()
+            inside.to_list().filter(fn(v: &i32) -> bool: *v == l).len(),
+            flat.filter(fn(v: &i32) -> bool: *v == l).len()
         )
         # ... and each face of the box touches it.
-        for d in 0..dims.len():
+        for d in 0..rank:
             edge_lo := inside.index_axis(d, 0).to_list()
             edge_hi := inside.index_axis(d, b[d].end - b[d].start - 1).to_list()
             assert(edge_lo.contains(&l) && edge_hi.contains(&l), reason="label $l, axis $d")
@@ -166,11 +166,15 @@ fn spread(l: i32) -> i32:
 it_prop_with("measurements equal direct loops for any index", gen=regions, cases=300, prop=fn!(
     input: (List[usize], List[f64], List[i32]),
 ):
-    let (dims, xs, ls) = input
-    values := Array::from_list(xs, dims)
-    labels := Array::from_list(ls, dims)
-    wanted := [-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 1, -2]
-    let index: Regions = .Labels(Array::vector(wanted))
+    let (dims, x_values, l_values) = input
+    values := Array::from_list(x_values, dims.clone())
+    labels := Array::from_list(l_values, dims)
+    xs := values.as_list()
+    ls := labels.as_list()
+    wanted_array := Array::vector([-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 1, -2])
+    # `clone` shares the buffer.
+    let index: Regions = .Labels(wanted_array.clone())
+    wanted := wanted_array.as_list()
     counts := count(&values, &labels, &index).to_list()
     sums := sum(&values, &labels, &index).to_list()
     means := mean(&values, &labels, &index).to_list()
@@ -215,8 +219,8 @@ it_prop_with("measurements equal direct loops for any index", gen=regions, cases
         && sum(&values, &labels).to_list() == [all_sum],
     )
     # Labels a hundred thousand apart take the map path; the numbers stay.
-    far := Array::from_list([for l in ls => spread(l)], dims)
-    let far_index: Regions = .Labels(Array::vector([for l in wanted => spread(l)]))
+    far := Array::from_list([for l in ls => spread(*l)], labels.shape().clone())
+    let far_index: Regions = .Labels(Array::vector([for l in wanted => spread(*l)]))
     assert(
         count(&values, &far, &far_index).to_list() == counts
         && sum(&values, &far, &far_index).to_list() == sums,
@@ -257,8 +261,8 @@ fn measure_all(
     (counts, out)
 
 fn agree(a: &(Array[usize], List[Array[f64]]), b: &(Array[usize], List[Array[f64]])) -> bool:
-    let (ca, fa) = *a
-    let (cb, fb) = *b
+    let (ca, fa) = a
+    let (cb, fb) = b
     if ca.shape() != cb.shape() || ca.to_list() != cb.to_list():
         return false
     if fa.len() != fb.len():
@@ -281,8 +285,8 @@ it_prop_with("transposed input and labels measure as their contiguous copies", g
     input: (List[usize], List[f64], List[i32]),
 ):
     let (dims, xs, ls) = input
-    values := Array::from_list(xs, dims).transpose()
-    labels := Array::from_list(ls, dims).transpose()
+    values := Array::from_list(xs, dims.clone()).transpose()
+    labels := Array::from_list(ls, dims.clone()).transpose()
     assert(dims[0] == 1 || dims[1] == 1 || !values.is_standard_layout())
     copy_values := values.to_standard()
     copy_labels := labels.to_standard()
@@ -307,16 +311,18 @@ it_prop_with("a 2-D index gives a result of its shape, element by element", gen=
     input: (List[usize], List[f64], List[i32]),
 ):
     let (dims, xs, ls) = input
-    values := Array::from_list(xs, dims)
+    values := Array::from_list(xs, dims.clone())
     labels := Array::from_list(ls, dims)
-    flat := [3, -2, 0, 1, 9, 1, 2, 4]
-    let grid: Regions = .Labels(Array::from_list(flat, [2, 4]))
-    let line: Regions = .Labels(Array::vector(flat))
+    line_labels := Array::vector([3, -2, 0, 1, 9, 1, 2, 4])
+    flat := line_labels.as_list()
+    # Both share `line_labels`' buffer.
+    let grid: Regions = .Labels(line_labels.reshape([2, 4]))
+    let line: Regions = .Labels(line_labels.clone())
     let (gc, gf) = measure_all(&values, &labels, &grid)
     let (lc, lf) = measure_all(&values, &labels, &line)
-    assert(gc.shape() == [2, 4] && gc.to_list() == lc.to_list())
+    assert(gc.shape() == &[2, 4] && gc.to_list() == lc.to_list())
     for k in 0..gf.len():
-        assert(gf[k].shape() == [2, 4])
+        assert(gf[k].shape() == &[2, 4])
         assert(same(&gf[k].reshape([8]), &lf[k]))
     # Each element is that label measured alone.
     for i in 0..2:
@@ -330,14 +336,14 @@ it_prop_with("a 2-D index gives a result of its shape, element by element", gen=
 )
 
 it("the image is array-like: a list measures as its Array"):
-    values := [1.0, 9.0, 3.0, 9.0, 5.0]
-    a := Array::vector(values)
+    a := Array::vector([1.0, 9.0, 3.0, 9.0, 5.0])
+    values := a.as_list()
     let (lbl, n) = label(&[true, false, true, true, false])
     assert(n == 2)
     assert(lbl.to_list() == label(&Array::vector([true, false, true, true, false]))._0.to_list())
     let index: Regions = .Labels(Array::vector([1, 2]))
-    assert(count(&values, &lbl, &index).to_list() == count(&a, &lbl, &index).to_list())
-    assert(sum(&values, &lbl, &index).to_list() == sum(&a, &lbl, &index).to_list())
-    assert(mean(&values, &lbl, &index).to_list() == mean(&a, &lbl, &index).to_list())
-    assert(minimum(&values, &lbl, &index).to_list() == minimum(&a, &lbl, &index).to_list())
-    assert(maximum(&values, &lbl, &index).to_list() == maximum(&a, &lbl, &index).to_list())
+    assert(count(values, &lbl, &index).to_list() == count(&a, &lbl, &index).to_list())
+    assert(sum(values, &lbl, &index).to_list() == sum(&a, &lbl, &index).to_list())
+    assert(mean(values, &lbl, &index).to_list() == mean(&a, &lbl, &index).to_list())
+    assert(minimum(values, &lbl, &index).to_list() == minimum(&a, &lbl, &index).to_list())
+    assert(maximum(values, &lbl, &index).to_list() == maximum(&a, &lbl, &index).to_list())

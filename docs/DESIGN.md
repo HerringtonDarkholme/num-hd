@@ -104,7 +104,7 @@ pandas' own regrets, and what `frame` does instead:
 | `NaN` doubles as "missing", so integer columns with a gap become floats | every column has an explicit validity mask; `Column[i64]` stays `i64` |
 | the `object` dtype holds anything, slowly | columns are typed; a mixed column is an enum the user declares |
 | a row index on every frame, with implicit alignment on every operation | no row index; joins and alignment are explicit |
-| years of "view or copy?" warnings until copy-on-write became the default in pandas 3.0 | hd values already copy on write: a selection is never a view that writes back |
+| years of "view or copy?" warnings until copy-on-write became the default in pandas 3.0 | a column's buffers are shared and never written: a selection shares them and is never a view that writes back |
 | eager evaluation only | eager first; a lazy query plan, as Polars has, only if measurements call for it |
 
 `@derive` could map a struct of rows to columns and back, which would give
@@ -1012,8 +1012,8 @@ sum, mean, minimum, maximum(input, labels, index=&.All) -> Array[f64]
   give a one-element 1-D array where SciPy returns a scalar, so every
   measurement has one return type and `r[0]` reads it; there is no
   scalar twin. Input, labels and index may have any layout: kernels
-  read `to_list()`, so a transposed view gives its contiguous copy's
-  bits.
+  read `to_standard()`'s borrowed `as_list()`, so a transposed view
+  gives its contiguous copy's bits.
 - **`count`** is not in SciPy. It is the divisor of `mean`, equal to
   `sum_labels(ones_like(input), labels, index)`. It is `Array[usize]`:
   SciPy counts with `bincount`, whose `intp` is NumPy's index type, and
@@ -1089,8 +1089,9 @@ package's next release (0.0.2) carries the change.
    `logsumexp_axis`).
 3. **Any layout.** A transposed or sliced view is a valid input and
    gives the same numbers as its contiguous copy. Kernels read
-   `x.to_list()`, which costs nothing for a standard-layout array and
-   copies once otherwise, and build results with `Array::from_list`.
+   `x.to_standard()` and borrow its `as_list()`, which costs nothing for
+   a standard-layout array and copies once otherwise, and build results
+   with `Array::from_list`.
 4. **Writing in place goes through `&mut Array`.** Writing into an array
    held by one owner does not copy (copy-on-write copies only shared
    buffers; measured: 20 passes over a million elements in place, 22 ms).

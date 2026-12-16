@@ -30,8 +30,8 @@ pub fn count[Input < ArrayLike[f64]](
     match index:
         .Labels(wanted) =>
             Array::from_list(
-                [for r in per_label(input, labels, &wanted.to_list()) => r.count],
-                wanted.shape(),
+                [for r in per_label(input, labels, wanted) => r.count],
+                wanted.shape().clone(),
             )
         _ => Array::vector([region(input, labels, index).len()])
 
@@ -49,8 +49,8 @@ pub fn sum[Input < ArrayLike[f64]](
     match index:
         .Labels(wanted) =>
             Array::from_list(
-                [for r in per_label(input, labels, &wanted.to_list()) => r.sum],
-                wanted.shape(),
+                [for r in per_label(input, labels, wanted) => r.sum],
+                wanted.shape().clone(),
             )
         _ => Array::vector([Array::vector(region(input, labels, index)).sum()])
 
@@ -64,12 +64,13 @@ pub fn mean[Input < ArrayLike[f64]](
     match index:
         .Labels(wanted) =>
             Array::from_list(
-                [for r in per_label(input, labels, &wanted.to_list()) => r.sum / f64(r.count)],
-                wanted.shape(),
+                [for r in per_label(input, labels, wanted) => r.sum / f64(r.count)],
+                wanted.shape().clone(),
             )
         _ =>
             values := region(input, labels, index)
-            Array::vector([Array::vector(values).sum() / f64(values.len())])
+            n := values.len()
+            Array::vector([Array::vector(values).sum() / f64(n)])
 
 ## The smallest value of each region. For `.Labels`, NaN is the largest
 ## value (SciPy sorts), so a region is NaN only when all of it is, and an
@@ -84,8 +85,8 @@ pub fn minimum[Input < ArrayLike[f64]](
     match index:
         .Labels(wanted) =>
             Array::from_list(
-                [for r in per_label(input, labels, &wanted.to_list()) => r.min],
-                wanted.shape(),
+                [for r in per_label(input, labels, wanted) => r.min],
+                wanted.shape().clone(),
             )
         _ => Array::vector([extreme(&region(input, labels, index), true)])
 
@@ -101,8 +102,8 @@ pub fn maximum[Input < ArrayLike[f64]](
     match index:
         .Labels(wanted) =>
             Array::from_list(
-                [for r in per_label(input, labels, &wanted.to_list()) => r.max],
-                wanted.shape(),
+                [for r in per_label(input, labels, wanted) => r.max],
+                wanted.shape().clone(),
             )
         _ => Array::vector([extreme(&region(input, labels, index), false)])
 
@@ -111,8 +112,10 @@ pub fn maximum[Input < ArrayLike[f64]](
 fn region(input: &Array[f64], labels: &Array[i32], index: &Regions) -> List[f64]:
     require("input and labels have one shape"):
         input.shape() == labels.shape()
-    values := input.to_list()
-    marks := labels.to_list()
+    input := input.to_standard()
+    labels := labels.to_standard()
+    values := input.as_list()
+    marks := labels.as_list()
     let mut out: List[f64] = []
     for i in 0..values.len():
         keep := match index:
@@ -129,9 +132,9 @@ fn extreme(values: &List[f64], smallest: bool) -> f64:
     let best = values[0]
     for v in values:
         if v.is_nan():
-            return v
+            return *v
         if (smallest && v < best) || (!smallest && v > best):
-            best = v
+            best = *v
     best
 
 struct Running:
@@ -142,7 +145,7 @@ struct Running:
 
 # 1 + the label's position among the wanted labels, or 0 when unwanted.
 fn slot_of(slots: &Map[i32, usize], label: i32) -> usize:
-    match slots.get(label):
+    match slots.get(&label):
         .Some(s) => s + 1
         .None => 0
 
@@ -150,15 +153,19 @@ fn slot_of(slots: &Map[i32, usize], label: i32) -> usize:
 # label's region as SciPy's sequence-index path does: the sum from +0 one
 # element at a time, the minimum and maximum in sorted order with NaN
 # last, 0 for an empty region.
-fn per_label(input: &Array[f64], labels: &Array[i32], wanted: &List[i32]) -> List[Running]:
+fn per_label(input: &Array[f64], labels: &Array[i32], wanted: &Array[i32]) -> List[Running]:
     require("input and labels have one shape"):
         input.shape() == labels.shape()
-    values := input.to_list()
-    marks := labels.to_list()
+    input := input.to_standard()
+    labels := labels.to_standard()
+    wanted_standard := wanted.to_standard()
+    values := input.as_list()
+    marks := labels.as_list()
+    wanted := wanted_standard.as_list()
     let mut slots: Map[i32, usize] = {}
     for l in wanted:
         if slots.get(l).is_none():
-            _ := slots.insert(l, slots.len())
+            _ := slots.insert(*l, slots.len())
     let mut acc = [for _ in 0..slots.len() => Running { count: 0, sum: 0.0, min: 0.0, max: 0.0 }]
     # A dense table from label to slot when the labels span little more
     # than the image, as they do from `label`; otherwise the map.
@@ -168,10 +175,10 @@ fn per_label(input: &Array[f64], labels: &Array[i32], wanted: &List[i32]) -> Lis
         lo = i64(marks[0])
         hi = lo
         for m in marks:
-            if i64(m) < lo:
-                lo = i64(m)
-            if i64(m) > hi:
-                hi = i64(m)
+            if i64(*m) < lo:
+                lo = i64(*m)
+            if i64(*m) > hi:
+                hi = i64(*m)
     dense := hi - lo < i64(marks.len()) + 1024
     let mut table: List[usize] = []
     if dense:
@@ -194,4 +201,4 @@ fn per_label(input: &Array[f64], labels: &Array[i32], wanted: &List[i32]) -> Lis
                 r.max = v
         r.count += 1
         r.sum += v
-    [for l in wanted => acc[slots.get(l).unwrap()]]
+    [for l in wanted => acc[*slots.get(l).unwrap()]]
