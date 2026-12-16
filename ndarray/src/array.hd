@@ -637,8 +637,10 @@ impl[T < Copy] Array[T]:
     pub fn extract(&self, mask: &Array[bool]) -> Array[T]:
         require("the mask has the array's shape"):
             mask.dims == self.dims
-        m := mask.to_list()
-        values := self.to_list()
+        mask_standard := mask.to_standard()
+        standard := self.to_standard()
+        m := mask_standard.as_list()
+        values := standard.as_list()
         Array::vector([for i in 0..m.len() if m[i] => values[i]])
 
     ## This array repeated `reps[k]` times along each axis: NumPy's
@@ -694,8 +696,8 @@ impl[T < Num] Array[T]:
         # NumPy sums in memory order: a transposed array's buffer as it
         # lies, not its row-major copy.
         # Added to +0, NumPy's identity: a sum of −0s is +0, as NumPy's is.
-        v := self.in_memory_order()
-        T::zero() + pairwise_sum(&v.to_list(), 0, v.len())
+        v := self.in_memory_order().to_standard()
+        T::zero() + pairwise_sum(v.as_list(), 0, v.len())
 
     ## Sums along `axis`. Along the last axis each lane is summed pairwise;
     ## along another axis of a standard-layout array, whole rows are added
@@ -814,11 +816,11 @@ impl[T < Num] Array[T]:
     ## The row-major position of the first least element; of the first NaN
     ## when there is one, as NumPy's `argmin`.
     pub fn argmin(&self) -> usize:
-        arg_extreme(&self.to_list(), true)
+        arg_extreme(self.to_standard().as_list(), true)
 
     ## The row-major position of the first greatest element, or first NaN.
     pub fn argmax(&self) -> usize:
-        arg_extreme(&self.to_list(), false)
+        arg_extreme(self.to_standard().as_list(), false)
 
     fn lane_extreme(&self, axis: usize, lowest: bool) -> Array[T]:
         require("the axis exists"):
@@ -923,8 +925,10 @@ impl[T < Copy & Eq] Eq for Array[T]:
     fn eq(&self, other: &Array[T]) -> bool:
         if self.dims != other.dims:
             return false
-        a := self.to_list()
-        b := other.to_list()
+        x := self.to_standard()
+        y := other.to_standard()
+        a := x.as_list()
+        b := y.as_list()
         for k in 0..a.len():
             if a[k] != b[k]:
                 return false
@@ -1093,6 +1097,11 @@ pub fn eye[T < Num](n: usize) -> Array[T]:
     for i in 0..n:
         out.set(&[i, i], T::one())
     out
+
+## The sum of a list as `Array.sum` adds it, by NumPy's pairwise method,
+## from +0; 0 for an empty list. For a list kernel that has no array.
+pub fn sum_of[T < Num](xs: &List[T]) -> T:
+    T::zero() + pairwise_sum(xs, 0, xs.len())
 
 # NumPy's pairwise sum: blocks of up to 128 summed with 8 accumulators,
 # halves summed recursively.
