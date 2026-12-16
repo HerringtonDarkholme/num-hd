@@ -17,7 +17,7 @@ fn at(
     right: f64? = .None,
     period: f64? = .None,
 ) -> List[f64]:
-    interp(&x.into(), &xp.into(), &fp.into(), left=left, right=right, period=period).to_list()
+    interp(x, xp, fp, left=left, right=right, period=period).to_list()
 
 # A seed expanded into floats, so long inputs need few draws.
 fn stream(seed: u64, n: usize) -> List[f64]:
@@ -141,8 +141,8 @@ it_prop_with("interp keeps x's shape and works element by element on any view", 
     let (xp, fp, xs) = input
     # 60 queries as a 6 × 10 grid, transposed so the layout is strided.
     grid := Array::from_list(xs, [6, 10]).transpose()
-    got := interp(&grid, &xp.into(), &fp.into())
-    assert_equal(got.shape(), [10, 6])
+    got := interp(&grid, &xp, &fp)
+    assert_equal(got.shape(), &[10, 6])
     assert(got.to_list() == at(&grid.to_list(), &xp, &fp))
 )
 

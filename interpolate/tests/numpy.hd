@@ -4,7 +4,7 @@
 # `right`, repeated and infinite `xp`, infinite and NaN `fp`, and
 # `period`.
 
-use dep.ndarray.{IntoArray}
+use dep.ndarray.{Array, IntoArray}
 use pkg.{interp, remainder}
 use std.encoding.json.{Json, parse}
 use std.fs.{FsRead, read_text}
@@ -40,9 +40,9 @@ fn option(j: Json) -> f64?:
 it("interp equals numpy.interp bit for bit"):
     for case in list(field(&fixtures!(), "cases")):
         name := field(&case, "name").as_text().unwrap()
-        x := floats(field(&case, "x"))
+        x := Array::vector(floats(field(&case, "x")))
         got := interp(
-            &x.into(),
+            &x,
             &floats(field(&case, "xp")).into(),
             &floats(field(&case, "fp")).into(),
             left=option(field(&case, "left")),

@@ -32,13 +32,13 @@ pub fn interp[X < ArrayLike[f64], Xp < ArrayLike[f64], Fp < ArrayLike[f64]](
     right: f64? = .None,
     period: f64? = .None,
 ) -> Array[f64]:
-    x := &x.to_array()
-    xp := &xp.to_array()
-    fp := &fp.to_array()
+    x := &x.to_array().to_standard()
+    xp := &xp.to_array().to_standard()
+    fp := &fp.to_array().to_standard()
     require("xp and fp have one axis"):
         xp.ndim() == 1 && fp.ndim() == 1
-    out := interp_list(&x.to_list(), &xp.to_list(), &fp.to_list(), left, right, period)
-    Array::from_list(out, x.shape())
+    out := interp_list(x.as_list(), xp.as_list(), fp.as_list(), left, right, period)
+    Array::from_list(out, x.shape().clone())
 
 fn interp_list(
     x: &List[f64],
@@ -58,22 +58,22 @@ fn interp_list(
                 p != 0.0
             q := p.abs()
             let (wxp, wfp) = wrap(xp, fp, q)
-            interp_sorted(&[for v in x => remainder(v, q)], &wxp, &wfp, .None, .None)
+            interp_sorted(&[for v in x => remainder(*v, q)], &wxp, &wfp, .None, .None)
         .None => interp_sorted(x, xp, fp, left, right)
 
 # The periodic setup: xp modulo the period, sorted (stably) with fp, then
 # the last point copied one period below the start and the first one
 # period above the end.
 fn wrap(xp: &List[f64], fp: &List[f64], period: f64) -> (List[f64], List[f64]):
-    wrapped := [for v in xp => remainder(v, period)]
+    wrapped := [for v in xp => remainder(*v, period)]
     let mut order = [for i in 0..xp.len() => i]
     order.sort_by(fn(a: &usize, b: &usize) -> Ordering: wrapped[*a].total_cmp(wrapped[*b]))
     n := order.len()
     let mut sx = [wrapped[order[n - 1]] - period]
     let mut sf = [fp[order[n - 1]]]
-    for i in order:
-        sx.push(wrapped[i])
-        sf.push(fp[i])
+    for i in &order:
+        sx.push(wrapped[*i])
+        sf.push(fp[*i])
     sx.push(wrapped[order[0]] + period)
     sf.push(fp[order[0]])
     (sx, sf)
@@ -104,6 +104,7 @@ fn interp_sorted(
     let mut out: List[f64] = List::with_capacity(x.len())
     let j: i64 = 0
     for v in x:
+        v := *v
         if v.is_nan():
             out.push(v)
             continue

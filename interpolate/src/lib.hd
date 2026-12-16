@@ -16,7 +16,7 @@
 ## assert(interp(&3.0, &xp, &fp, right=.Some(-1.0)).to_list() == [-1.0])
 ## # x keeps its shape: an image of positions gives an image of values.
 ## grid := Array::from_list([0.0, 0.5, 1.0, 1.5], [2, 2])
-## assert(interp(&grid, &xp, &fp).shape() == [2, 2])
+## assert(interp(&grid, &xp, &fp).shape() == &[2, 2])
 ## # Angles: 350° and 10° are 20° apart across the wrap.
 ## assert(interp(&0.0, &[350.0, 10.0], &[1.0, 3.0], period=.Some(360.0)).to_list() == [2.0])
 ## ```
