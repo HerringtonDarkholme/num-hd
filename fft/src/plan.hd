@@ -108,8 +108,8 @@ impl[T < Real] Planner[T]:
         require("a plan's length is at least 1"):
             len >= 1
         key := (len, direction)
-        match self.complex.get(key):
-            .Some(found) => return found
+        match self.complex.get(&key):
+            .Some(found) => return *found
             .None => pass
         engine := self.engine(len, direction == .Inverse)
         let made: *dyn Fft[T] = box(ComplexPlan { direction, engine })
@@ -126,8 +126,8 @@ impl[T < Real] Planner[T]:
     pub fn plan_real(&mut self, len: usize) -> *dyn RealFft[T]:
         require("a plan's length is at least 1"):
             len >= 1
-        match self.real.get(len):
-            .Some(found) => return found
+        match self.real.get(&len):
+            .Some(found) => return *found
             .None => pass
         # Even lengths pack pairs of samples into one complex value and
         # transform half the length.
@@ -154,8 +154,8 @@ impl[T < Real] Planner[T]:
     fn engine(&mut self, len: usize, inverse: bool) -> Engine[T]:
         if is_smooth(len):
             return .Radix(self.mixed_radix(len, inverse))
-        match self.chirp.get((len, inverse)):
-            .Some(found) => return .Chirp(found)
+        match self.chirp.get(&(len, inverse)):
+            .Some(found) => return .Chirp(*found)
             .None => pass
         inner := self.mixed_radix(smooth_at_least(2 * len - 1), false)
         made := box(Bluestein::new(len, inverse, inner))
@@ -163,11 +163,11 @@ impl[T < Real] Planner[T]:
         .Chirp(made)
 
     fn mixed_radix(&mut self, len: usize, inverse: bool) -> *MixedRadix[T]:
-        match self.radix.get((len, inverse)):
-            .Some(found) => return found
+        match self.radix.get(&(len, inverse)):
+            .Some(found) => return *found
             .None => pass
         # The other direction shares everything but the twiddles' sign.
-        made := match self.radix.get((len, !inverse)):
+        made := match self.radix.get(&(len, !inverse)):
             .Some(other) => box(other.reversed())
             .None => box(MixedRadix::new(len, inverse))
         self.radix[(len, inverse)] = made
@@ -230,12 +230,14 @@ impl[T < Real] Fft[T] for ComplexPlan[T]:
             output_len == input_len
         require("scratch holds at least scratch_len() elements"):
             scratch_len >= self.engine.scratch_len()
-        source := input.to_list()
+        # A standard-layout input is read where it lies; a view is copied once.
+        standard := input.to_standard()
+        source := standard.as_list()
         target := output.as_list_mut()
         work := scratch.as_list_mut()
         let off = 0
         while off < input_len:
-            self.engine.run_into(&source, off, target, off, work)
+            self.engine.run_into(source, off, target, off, work)
             off += n
 
 struct RealPlan[T < Real]:
@@ -285,15 +287,17 @@ impl[T < Real] RealFft[T] for RealPlan[T]:
             output_len == input_len / n * s
         require("scratch holds at least scratch_len() elements"):
             scratch_len >= self.scratch_len()
-        source := input.to_list()
+        # A standard-layout input is read where it lies; a view is copied once.
+        standard := input.to_standard()
+        source := standard.as_list()
         target := output.as_list_mut()
         work := scratch.as_list_mut()
         let chunk = 0
         while chunk * n < input_len:
             if n % 2 == 0:
-                self.forward_even(&source, chunk * n, target, chunk * s, work)
+                self.forward_even(source, chunk * n, target, chunk * s, work)
             else:
-                self.forward_odd(&source, chunk * n, target, chunk * s, work)
+                self.forward_odd(source, chunk * n, target, chunk * s, work)
             chunk += 1
 
     fn inverse(
@@ -318,15 +322,17 @@ impl[T < Real] RealFft[T] for RealPlan[T]:
             output_len == input_len / s * n
         require("scratch holds at least scratch_len() elements"):
             scratch_len >= self.scratch_len()
-        source := input.to_list()
+        # A standard-layout input is read where it lies; a view is copied once.
+        standard := input.to_standard()
+        source := standard.as_list()
         target := output.as_list_mut()
         work := scratch.as_list_mut()
         let chunk = 0
         while chunk * s < input_len:
             if n % 2 == 0:
-                self.inverse_even(&source, chunk * s, target, chunk * n, work)
+                self.inverse_even(source, chunk * s, target, chunk * n, work)
             else:
-                self.inverse_odd(&source, chunk * s, target, chunk * n, work)
+                self.inverse_odd(source, chunk * s, target, chunk * n, work)
             chunk += 1
 
 impl[T < Real] RealPlan[T]:

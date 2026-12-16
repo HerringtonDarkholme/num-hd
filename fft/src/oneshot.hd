@@ -56,7 +56,7 @@ pub fn rfft[T < Real, X < ArrayLike[T]](
     let mut scratch = plan.make_scratch()
     plan.forward(&input, &mut out, &mut scratch)
     normalize(&mut out, n, .Forward, norm)
-    restore(&out, &shape, along, n / 2 + 1)
+    restore(&out, shape, along, n / 2 + 1)
 
 ## `n` real samples back from each lane of `n/2 + 1` bins along `axis`,
 ## the last by default. That axis becomes `n` long. `n` is required: an
@@ -81,7 +81,7 @@ pub fn irfft[T < Real, X < ArrayLike[Complex[T]]](
     let mut scratch = plan.make_scratch()
     plan.inverse(&input, &mut out, &mut scratch)
     normalize_real(&mut out, n, .Inverse, norm)
-    restore(&out, &shape, along, n)
+    restore(&out, shape, along, n)
 
 fn transform[T < Real](
     x: &Array[Complex[T]],
@@ -100,4 +100,4 @@ fn transform[T < Real](
     let mut scratch = plan.make_scratch()
     plan.process_into(&input, &mut out, &mut scratch)
     normalize(&mut out, n, direction, norm)
-    restore(&out, &shape, along, n)
+    restore(&out, shape, along, n)

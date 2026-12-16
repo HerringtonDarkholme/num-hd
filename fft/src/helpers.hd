@@ -33,7 +33,7 @@ pub fn rfftfreq[T < Real](n: usize, d: T) -> Array[T]:
 ## Moves the zero-frequency bin to the middle of each axis in `axes`
 ## (every axis by default, as NumPy's `fftshift`): each lane of length
 ## `n` rotated right by `n/2`.
-pub fn fftshift[E, X < ArrayLike[E]](x: &X, axes: List[usize]? = .None) -> Array[E]:
+pub fn fftshift[E < Copy, X < ArrayLike[E]](x: &X, axes: List[usize]? = .None) -> Array[E]:
     x := &x.to_array()
     let mut out = x.to_standard()
     for axis in chosen_axes(x, axes):
@@ -42,7 +42,7 @@ pub fn fftshift[E, X < ArrayLike[E]](x: &X, axes: List[usize]? = .None) -> Array
 
 ## Undoes `fftshift` over the same `axes` (every axis by default): each
 ## lane of length `n` rotated left by `n/2`.
-pub fn ifftshift[E, X < ArrayLike[E]](x: &X, axes: List[usize]? = .None) -> Array[E]:
+pub fn ifftshift[E < Copy, X < ArrayLike[E]](x: &X, axes: List[usize]? = .None) -> Array[E]:
     x := &x.to_array()
     let mut out = x.to_standard()
     for axis in chosen_axes(x, axes):
@@ -54,16 +54,16 @@ fn chosen_axes[X](x: &Array[X], axes: List[usize]?) -> List[usize]:
     which := match axes:
         .Some(a) => a
         .None => [for k in 0..rank => k]
-    for a in which:
+    for a in &which:
         require("each axis exists"):
             a < rank
     which
 
-fn shifted_right[X](lane: &List[X]) -> List[X]:
+fn shifted_right[X < Copy](lane: &List[X]) -> List[X]:
     n := lane.len()
     [for j in 0..n => lane[(j + n - n / 2) % n]]
 
-fn shifted_left[X](lane: &List[X]) -> List[X]:
+fn shifted_left[X < Copy](lane: &List[X]) -> List[X]:
     n := lane.len()
     [for j in 0..n => lane[(j + n / 2) % n]]
 

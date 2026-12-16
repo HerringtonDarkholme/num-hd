@@ -17,18 +17,20 @@ pub struct MixedRadix[T < Real]:
     pub len: usize
     ## The sign of the exponent, as a number: −1 forward, +1 inverse.
     sign: T
-    ## The radix of each pass, in the order the passes run.
-    radix: List[usize]
+    ## The radix of each pass, in the order the passes run. This and the
+    ## other tables but the twiddles are boxed: the plan for the other
+    ## direction shares them.
+    radix: *List[usize]
     ## Per pass, `W_L^(q·k)` for `k` in `0..m`, `q` in `1..r`, at
     ## `tw_start[pass] + k·(r − 1) + q − 1`, where `L = r·m`.
     twiddles: List[Complex[T]]
-    tw_start: List[usize]
+    tw_start: *List[usize]
     ## Digit-reversed order: position `k` takes input element `order[k]`.
-    pub order: List[usize]
+    pub order: *List[usize]
     ## The cycles of `order`, one after another; `cycle_ends[c]` is one past
     ## the end of cycle `c`. Fixed points are left out.
-    cycles: List[usize]
-    cycle_ends: List[usize]
+    cycles: *List[usize]
+    cycle_ends: *List[usize]
 
 impl[T < Real] MixedRadix[T]:
     pub fn new(len: usize, inverse: bool) -> MixedRadix[T]:
@@ -42,12 +44,12 @@ impl[T < Real] MixedRadix[T]:
         let mut twiddles: List[Complex[T]] = []
         let mut tw_start: List[usize] = []
         let m = 1
-        for r in radix:
+        for r in &radix:
             l := r * m
             stride := len / l
             tw_start.push(twiddles.len())
             for k in 0..m:
-                for q in 1..r:
+                for q in 1..*r:
                     # q·k < l, so no reduction mod l is needed.
                     w := table[q * k * stride]
                     twiddles.push(Complex { re: T::from_f64(w.re), im: T::from_f64(-sign * w.im) })
@@ -57,12 +59,12 @@ impl[T < Real] MixedRadix[T]:
         MixedRadix {
             len,
             sign: T::from_f64(sign),
-            radix,
+            radix: box(radix),
             twiddles,
-            tw_start,
-            order,
-            cycles,
-            cycle_ends,
+            tw_start: box(tw_start),
+            order: box(order),
+            cycles: box(cycles),
+            cycle_ends: box(cycle_ends),
         }
 
     ## The plan for the opposite direction: the same passes, order and
@@ -72,7 +74,7 @@ impl[T < Real] MixedRadix[T]:
             len: self.len,
             sign: -self.sign,
             radix: self.radix,
-            twiddles: [for w in self.twiddles => w.conj()],
+            twiddles: [for w in &self.twiddles => w.conj()],
             tw_start: self.tw_start,
             order: self.order,
             cycles: self.cycles,
@@ -93,31 +95,35 @@ impl[T < Real] MixedRadix[T]:
         out: &mut List[Complex[T]],
         out_off: usize,
     ) -> void:
+        order := &*self.order
         let k = 0
         while k < self.len:
-            out[out_off + k] = input[in_off + self.order[k]]
+            out[out_off + k] = input[in_off + order[k]]
             k += 1
         self.passes(out, out_off)
 
     ## Puts `buf[off..off + len]` in digit-reversed order, by cycles.
     pub fn permute(&self, buf: &mut List[Complex[T]], off: usize) -> void:
+        cycles := &*self.cycles
         let start = 0
-        for end in self.cycle_ends:
-            first := buf[off + self.cycles[start]]
+        for end in &*self.cycle_ends:
+            first := buf[off + cycles[start]]
             let i = start
             while i + 1 < end:
-                buf[off + self.cycles[i]] = buf[off + self.cycles[i + 1]]
+                buf[off + cycles[i]] = buf[off + cycles[i + 1]]
                 i += 1
-            buf[off + self.cycles[end - 1]] = first
-            start = end
+            buf[off + cycles[end - 1]] = first
+            start = *end
 
     ## Runs the passes over `buf[off..off + len]`, already in
     ## digit-reversed order, leaving the transform in natural order.
     pub fn passes(&self, buf: &mut List[Complex[T]], off: usize) -> void:
         let m = 1
-        for p in 0..self.radix.len():
-            r := self.radix[p]
-            t := self.tw_start[p]
+        radix := &*self.radix
+        tw_start := &*self.tw_start
+        for p in 0..radix.len():
+            r := radix[p]
+            t := tw_start[p]
             match r:
                 4 => self.pass4(buf, off, m, t)
                 2 => self.pass2(buf, off, m, t)
@@ -344,7 +350,7 @@ fn digit_reversal(n: usize, radix: &List[usize]) -> List[usize]:
         grown.reserve(next)
         for i in 0..size:
             base := pos[i]
-            for d in 0..r:
+            for d in 0..*r:
                 grown.push(base + d * size)
         pos = grown
         size = next
@@ -378,10 +384,12 @@ tests:
         for n in [1, 2, 6, 12, 30, 60, 64, 90, 1000]:
             for inverse in [false, true]:
                 built := MixedRadix::[f64]::new(n, !inverse)
-                flipped := MixedRadix::[f64]::new(n, inverse).reversed()
+                plan := MixedRadix::[f64]::new(n, inverse)
+                flipped := plan.reversed()
                 assert(flipped.sign == built.sign, reason="n = $n")
-                assert_equal(flipped.order, built.order, reason="n = $n")
-                assert_equal(flipped.cycles, built.cycles, reason="n = $n")
+                assert_equal(&*flipped.order, &*built.order, reason="n = $n")
+                assert_equal(&*flipped.cycles, &*built.cycles, reason="n = $n")
+                assert(flipped.order is plan.order, reason="the order is shared, n = $n")
                 assert(flipped.twiddles == built.twiddles, reason="n = $n")
 
     it("permutes in place the same as gathering"):

@@ -23,10 +23,10 @@ fn case(c: &mut Choices) -> Case:
     rows := c.int(1usize..=6)
     cols := c.int(1usize..=9)
     values := [for _ in 0..rows * cols => Complex::new(c.float(-1.0..=1.0), c.float(-1.0..=1.0))]
-    Case { values, rows, cols, norm: c.choose(NORMS), odd: c.bool() }
+    Case { values, rows, cols, norm: c.choose(NORMS.clone()), odd: c.bool() }
 
 fn grid(input: &Case) -> Array[Complex[f64]]:
-    Array::from_list(input.values, [input.rows, input.cols])
+    Array::from_list(input.values.clone(), [input.rows, input.cols])
 
 # irfft's `n` for `bins` bins: `2·(bins − 1)`, plus one when odd (always
 # for one bin, since `n` is at least 1).
@@ -115,16 +115,16 @@ it_prop_with("a transposed input gives its contiguous copy's numbers", gen=case,
 )
 
 it("the one-call forms take lists as they take arrays"):
-    xs := [1.0, 2.0, 0.0, -1.0, 3.0]
-    a := Array::vector(xs)
-    assert_equal(rfft(&xs).to_list(), rfft(&a).to_list())
-    zs := [for v in xs => Complex::new(v, -v)]
-    z := Array::vector(zs)
-    assert_equal(fft(&zs).to_list(), fft(&z).to_list())
-    assert_equal(ifft(&zs).to_list(), ifft(&z).to_list())
-    assert_equal(dft(&zs).to_list(), dft(&z).to_list())
-    bins := rfft(&a).to_list()
-    assert_equal(irfft(&bins, 5).to_list(), irfft(&Array::vector(bins), 5).to_list())
+    a := Array::vector([1.0, 2.0, 0.0, -1.0, 3.0])
+    xs := a.as_list()
+    assert_equal(rfft(xs).to_list(), rfft(&a).to_list())
+    z := Array::vector([for v in xs => Complex::new(*v, -v)])
+    zs := z.as_list()
+    assert_equal(fft(zs).to_list(), fft(&z).to_list())
+    assert_equal(ifft(zs).to_list(), ifft(&z).to_list())
+    assert_equal(dft(zs).to_list(), dft(&z).to_list())
+    b := rfft(&a)
+    assert_equal(irfft(b.as_list(), 5).to_list(), irfft(&b, 5).to_list())
     assert_equal(fftshift(&[0, 1, 2, 3, 4]).to_list(), [3, 4, 0, 1, 2])
     assert_equal(ifftshift(&[3, 4, 0, 1, 2]).to_list(), [0, 1, 2, 3, 4])
     # f32 samples give f32 bins.

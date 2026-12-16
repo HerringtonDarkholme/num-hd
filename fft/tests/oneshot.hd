@@ -4,7 +4,6 @@
 
 use pkg.{Complex, Norm}
 use pkg.{fft as fft_array, ifft as ifft_array, irfft as irfft_array, rfft as rfft_array}
-use dep.ndarray.{IntoArray}
 use std.testing.{Choices, it_prop_with}
 
 NORMS := [Norm.Backward, Norm.Ortho, Norm.Forward]
@@ -12,16 +11,16 @@ NORMS := [Norm.Backward, Norm.Ortho, Norm.Forward]
 # The transforms on one-axis arrays, converted at this boundary so the
 # properties below read as list arithmetic.
 fn fft(x: &List[Complex[f64]], norm: Norm = .Backward) -> List[Complex[f64]]:
-    fft_array(&x.into(), norm=norm).to_list()
+    fft_array(x, norm=norm).into_list()
 
 fn ifft(x: &List[Complex[f64]], norm: Norm = .Backward) -> List[Complex[f64]]:
-    ifft_array(&x.into(), norm=norm).to_list()
+    ifft_array(x, norm=norm).into_list()
 
 fn rfft(x: &List[f64], norm: Norm = .Backward) -> List[Complex[f64]]:
-    rfft_array(&x.into(), norm=norm).to_list()
+    rfft_array(x, norm=norm).into_list()
 
 fn irfft(x: &List[Complex[f64]], n: usize, norm: Norm = .Backward) -> List[f64]:
-    irfft_array(&x.into(), n, norm=norm).to_list()
+    irfft_array(x, n, norm=norm).into_list()
 
 # A short or a long signal and a norm. Long signals draw a seed: a case
 # may draw at most 256 values.
@@ -39,7 +38,7 @@ fn case(c: &mut Choices) -> (List[Complex[f64]], Norm):
             state = state ^ (state << 17)
             re := f64(state >> 11) / 4503599627370496.0 - 1.0
             xs.push(Complex::new(re, f64((state >> 3) % 2001) / 1000.0 - 1.0))
-    (xs, c.choose(NORMS))
+    (xs, c.choose(NORMS.clone()))
 
 fn l1(x: &List[Complex[f64]]) -> f64:
     let mut total = 0.0
@@ -87,7 +86,7 @@ it_prop_with("irfft(rfft(x), n) = x under every norm", gen=case, cases=60, prop=
 it_prop_with("Ortho keeps energy", gen=case, cases=60, prop=fn!(input: (List[Complex[f64]], Norm)):
     let (x, _) = input
     let mut before = 0.0
-    for z in x:
+    for z in &x:
         before += z.norm_sqr()
     let mut after = 0.0
     for z in fft(&x, norm=.Ortho):
@@ -105,8 +104,8 @@ it_prop_with("the norms differ by their scale only", gen=case, cases=60, prop=fn
     ortho := fft(&x, norm=.Ortho)
     forward := fft(&x, norm=.Forward)
     big := l1(&x) + 1.0
-    assert(max_diff(&[for z in backward => z.scale(1.0 / n.sqrt())], &ortho) <= 1.0e-14 * big)
-    assert(max_diff(&[for z in backward => z.scale(1.0 / n)], &forward) <= 1.0e-14 * big)
+    assert(max_diff(&[for z in &backward => z.scale(1.0 / n.sqrt())], &ortho) <= 1.0e-14 * big)
+    assert(max_diff(&[for z in &backward => z.scale(1.0 / n)], &forward) <= 1.0e-14 * big)
     # And the inverse scales the other way: ifft with Forward divides by nothing.
     assert(
         max_diff(&[for z in ifft(&x, norm=.Forward) => z.scale(1.0 / n)], &ifft(&x))

@@ -23,20 +23,25 @@ pub fn resolve_axis[X](x: &Array[X], axis: usize?) -> usize:
     along
 
 ## The lanes of `x` along `along`, one after another in a one-axis array.
-pub fn lanes[X](x: &Array[X], along: usize) -> Array[X]:
-    Array::vector(x.permute_axes(&last_order(x.ndim(), along)).to_list())
+pub fn lanes[X < Copy](x: &Array[X], along: usize) -> Array[X]:
+    x.permute_axes(&last_order(x.ndim(), along)).to_standard().flatten()
 
 ## The lanes in `flat`, each `width` long, put back as an array of
 ## `shape` whose axis `along` is `width` long.
-pub fn restore[X](flat: &Array[X], shape: &List[usize], along: usize, width: usize) -> Array[X]:
+pub fn restore[X < Copy](
+    flat: &Array[X],
+    shape: &List[usize],
+    along: usize,
+    width: usize,
+) -> Array[X]:
     rank := shape.len()
     order := last_order(rank, along)
-    let mut moved = [for k in order => shape[k]]
+    let mut moved = [for k in &order => shape[*k]]
     moved[rank - 1] = width
     let mut back = [for _ in 0..rank => 0usize]
     for k in 0..rank:
         back[order[k]] = k
-    Array::from_list(flat.to_list(), moved).permute_axes(&back).to_standard()
+    flat.reshape(moved).permute_axes(&back).to_standard()
 
 # Every axis but `along`, then `along`.
 fn last_order(rank: usize, along: usize) -> List[usize]:

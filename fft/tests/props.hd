@@ -3,14 +3,14 @@
 # transforms agree with the complex ones.
 
 use pkg.{Complex, Direction, Fft, Planner, Real, RealFft, dft, zeros}
-use dep.ndarray.{Array, IntoArray}
+use dep.ndarray.{Array, ArrayLike, IntoArray}
 use std.testing.{Choices, it_prop_with}
 
 # Lengths past 64: primes and other Bluestein lengths, and smooth ones.
 LONG := [67, 97, 101, 127, 128, 243, 250, 256, 257, 625, 1000, 1009]
 
 fn length(c: &mut Choices) -> usize:
-    if c.bool(): c.int(1..=64) else: c.choose(LONG)
+    if c.bool(): c.int(1..=64) else: c.choose(LONG.clone())
 
 # Short signals draw every value, so a failure shrinks value by value. A
 # case may draw at most 256 values (std.testing's draw limit) and is
@@ -100,7 +100,7 @@ fn forward[T < Real](x: &List[Complex[T]]) -> List[Complex[T]]:
     plan := Planner::[T]::new().plan(x.len(), .Forward)
     let mut out = zeros(x.len())
     let mut scratch = plan.make_scratch()
-    plan.process_into(&x.into(), &mut out, &mut scratch)
+    plan.process_into(&x.to_array(), &mut out, &mut scratch)
     out.to_list()
 
 fn matches_dft[T < Real](xs: &List[(f64, f64)]) -> void:
@@ -109,7 +109,8 @@ fn matches_dft[T < Real](xs: &List[(f64, f64)]) -> void:
     assert_close(&forward(&x), &exact, &widen(&x), "forward")
     # The inverse is the forward transform of the conjugate, conjugated.
     plan := Planner::[T]::new().plan(x.len(), .Inverse)
-    let mut back: Array[Complex[T]] = x.into()
+    # A copy: `back` is transformed in place and `x` is read below.
+    let mut back = x.to_array()
     let mut scratch = plan.make_scratch()
     plan.process(&mut back, &mut scratch)
     conj_exact := [for z in dft(&[for z in widen(&x) => z.conj()].into()).to_list() => z.conj()]
@@ -144,7 +145,7 @@ fn round_trips[T < Real](xs: &List[(f64, f64)]) -> void:
     let mut scratch = zeros(
         if there.scratch_len() > back.scratch_len(): there.scratch_len() else: back.scratch_len()
     )
-    let mut data: Array[Complex[T]] = x.into()
+    let mut data = x.to_array()
     there.process(&mut data, &mut scratch)
     back.process(&mut data, &mut scratch)
     nx := [for z in widen(&x) => z.scale(f64(n))]
@@ -155,7 +156,7 @@ fn keeps_energy[T < Real](xs: &List[(f64, f64)]) -> void:
     n := x.len()
     wide := widen(&x)
     let mut energy = 0.0
-    for z in wide:
+    for z in &wide:
         energy += z.norm_sqr()
     let mut spectrum_energy = 0.0
     for z in widen(&forward(&x)):
@@ -229,13 +230,16 @@ fn batches[T < Real & Debug](xs: &List[(f64, f64)]) -> void:
     let x: List[Complex[T]] = complex_of(xs)
     n := x.len()
     # Three chunks: x, its conjugate, and x reversed.
-    second := [for z in x => z.conj()]
+    second := [for z in &x => z.conj()]
     third := x.reversed()
-    let data: Array[Complex[T]] = [x..., second..., third...].into()
+    all := [x..., second..., third...]
+    # An independent copy, to check below that no transform wrote to it.
+    let data: Array[Complex[T]] = all.clone().into()
     for direction in [Direction.Forward, Direction.Inverse]:
         plan := Planner::[T]::new().plan(n, direction)
         let mut scratch = plan.make_scratch()
-        let mut batch = data
+        # Shares `data`'s buffer: processing it must copy, not write through.
+        let mut batch = data.clone()
         plan.process(&mut batch, &mut scratch)
         let mut into = zeros(3 * n)
         plan.process_into(&data, &mut into, &mut scratch)
@@ -254,7 +258,7 @@ fn batches[T < Real & Debug](xs: &List[(f64, f64)]) -> void:
             )
     assert_equal(
         data.to_list(),
-        [x..., second..., third...],
+        all,
         reason="process and process_into leave the batch's other owners alone",
     )
 
@@ -276,17 +280,17 @@ it_prop_with(
 fn real_matches_complex[T < Real](xs: &List[(f64, f64)]) -> void:
     let x: List[T] = real_of(xs)
     n := x.len()
-    as_complex := [for v in x => Complex::new(v, T::zero())]
+    as_complex := [for v in &x => Complex::new(*v, T::zero())]
     full := widen(&forward(&as_complex))
     plan := Planner::[T]::new().plan_real(n)
     assert_equal(plan.spectrum_len(), n / 2 + 1)
     let mut scratch = plan.make_scratch()
     let mut bins = zeros(n / 2 + 1)
-    plan.forward(&x.into(), &mut bins, &mut scratch)
+    plan.forward(&x.to_array(), &mut bins, &mut scratch)
     assert_close(&bins.to_list(), &full.slice(0, n / 2 + 1), &widen(&as_complex), "real forward")
     let mut back: Array[T] = [for _ in 0..n => T::zero()].into()
     plan.inverse(&bins, &mut back, &mut scratch)
-    nx := [for v in x => Complex::new(v.to_f64() * f64(n), 0.0)]
+    nx := [for v in &x => Complex::new(v.to_f64() * f64(n), 0.0)]
     assert_close(
         &[for v in back.to_list() => Complex::new(v, T::zero())],
         &nx,
@@ -319,7 +323,8 @@ fn real_batches[T < Real & Debug](xs: &List[(f64, f64)]) -> void:
     let x: List[T] = real_of(xs)
     n := x.len()
     s := n / 2 + 1
-    let data: Array[T] = [x..., x.reversed()...].into()
+    reversed := x.reversed()
+    let data: Array[T] = [x..., reversed...].into()
     plan := Planner::[T]::new().plan_real(n)
     let mut scratch = plan.make_scratch()
     let mut bins = zeros(2 * s)

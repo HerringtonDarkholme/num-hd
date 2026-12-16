@@ -56,9 +56,9 @@ it("matches NumPy and SciPy"):
         what := "${c.op} n=${c.n} norm=${c.norm}"
         expected := complex_list(&c.out_re, &c.out_im)
         let mut scale = 0.0
-        for v in c.in_re:
+        for v in &c.in_re:
             scale += v.abs()
-        for v in c.in_im:
+        for v in &c.in_im:
             scale += v.abs()
         match c.op:
             "fft" =>

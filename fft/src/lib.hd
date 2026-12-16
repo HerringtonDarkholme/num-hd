@@ -43,11 +43,11 @@
 ##
 ## x := Array::from_list([1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], [2, 4])
 ## bins := rfft(&x)
-## assert_equal(bins.shape(), [2, 3])
+## assert_equal(bins.shape(), &[2, 3])
 ## assert_equal(bins.get(&[1, 0]), Complex::new(4.0, 0.0))
 ## z := x.map(fn(v: f64) -> Complex[f64]: Complex::new(v, 0.0))
 ## down := fft(&z, axis=.Some(0))
-## assert_equal(down.shape(), [2, 4])
+## assert_equal(down.shape(), &[2, 4])
 ## assert_equal(down.get(&[1, 0]), Complex::new(0.0, 0.0))
 ## ```
 
