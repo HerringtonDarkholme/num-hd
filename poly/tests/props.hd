@@ -143,20 +143,20 @@ it_prop_with("an n-point Gauss rule integrates P₀ … P₂ₙ₋₁ exactly", 
     let (basis, n) = input
     let (x, w) = gauss::[f64](basis, n).unwrap()
     total := basis.weight_total().unwrap()
+    # ‖Pₖ‖² = ∫ w·Pₖ², from the recurrence: ‖Pₖ‖² = αₖ₋₁·γₖ/αₖ · ‖Pₖ₋₁‖².
+    let norm = total
     for k in 0..2 * n:
+        if k > 0:
+            let (prev, _, _) = basis.recurrence(k - 1)
+            let (alpha, _, gamma) = basis.recurrence(k)
+            norm *= prev * gamma / alpha
         let mut c = [for _ in 0..k + 1 => 0.0]
         c[k] = 1.0
         p := Series::new(basis, c.into())
         let sum = 0.0
         for i in 0..n:
             sum += w[i] * p.eval(x[i])
-        # ∫ w·Pₖ = 0 for k ≥ 1 by orthogonality. The error scales with
-        # ‖Pₖ‖ = √(∫ w·Pₖ²), from a rule exact for it.
-        let (xs, ws) = gauss::[f64](basis, k + 1).unwrap()
-        let norm = 0.0
-        for i in 0..k + 1:
-            v := p.eval(xs[i])
-            norm += ws[i] * v * v
+        # ∫ w·Pₖ = 0 for k ≥ 1 by orthogonality. The error scales with ‖Pₖ‖.
         want := if k == 0: total else: 0.0
         assert(
             (sum - want).abs() <= 1.0e-14 * (total * norm).sqrt().max(1.0),
